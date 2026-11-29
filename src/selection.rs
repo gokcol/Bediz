@@ -22,6 +22,93 @@ pub struct PixelRect {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FourCornerSelection {
+    canvas: PixelRect,
+    corners: [[f64; 2]; 4],
+}
+
+impl FourCornerSelection {
+    pub fn from_view(
+        corners: [[f32; 2]; 4],
+        [min, max]: [[f32; 2]; 2],
+        view_size: [f32; 2],
+        image_size: [u32; 2],
+    ) -> Option<Self> {
+        let canvas = selection_to_pixels(min, max, view_size, image_size)?;
+        if corners.iter().any(|point| {
+            (0..2).any(|axis| {
+                !point[axis].is_finite() || !(min[axis]..=max[axis]).contains(&point[axis])
+            })
+        }) {
+            return None;
+        }
+        let corners = corners.map(|point| {
+            std::array::from_fn(|axis| {
+                f64::from(point[axis].clamp(0., view_size[axis])) / f64::from(view_size[axis])
+                    * f64::from(image_size[axis])
+            })
+        });
+        let turns: [f64; 4] = std::array::from_fn(|i| {
+            let [a, b, c] = [corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4]];
+            (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+        });
+        if !turns.iter().all(|&turn| turn > 0.) && !turns.iter().all(|&turn| turn < 0.) {
+            return None;
+        }
+        Some(Self { canvas, corners })
+    }
+
+    /// Keep the enclosing canvas and copy the source bytes inside the outline.
+    pub fn crop(self, image: &RgbaImage) -> Result<RgbaImage, String> {
+        let PixelRect {
+            x,
+            y,
+            width,
+            height,
+        } = self.canvas;
+        crate::document::validate_dimensions(width, height)?;
+        let right = x.checked_add(width).filter(|&end| end <= image.width());
+        let bottom = y.checked_add(height).filter(|&end| end <= image.height());
+        let (Some(right), Some(bottom)) = (right, bottom) else {
+            return Err("The capture selection extends beyond the screenshot.".into());
+        };
+        let mut result = RgbaImage::new(width, height);
+        let mut copied = false;
+        for source_y in y..bottom {
+            let py = f64::from(source_y) + 0.5;
+            let mut left = f64::INFINITY;
+            let mut end = f64::NEG_INFINITY;
+            // A convex outline intersects each row in at most one span. Test
+            // pixel centers and leave the rest of the output at zero RGBA.
+            for i in 0..4 {
+                let a = self.corners[i];
+                let b = self.corners[(i + 1) % 4];
+                if (a[1] > py) != (b[1] > py) {
+                    let px = a[0] + (b[0] - a[0]) * (py - a[1]) / (b[1] - a[1]);
+                    left = left.min(px);
+                    end = end.max(px);
+                }
+            }
+            let start = ((left - 0.5).ceil() as u32).max(x);
+            let end = (((end - 0.5).floor() + 1.) as u32).min(right);
+            if start < end {
+                let source = (source_y as usize * image.width() as usize + start as usize) * 4;
+                let target = ((source_y - y) as usize * width as usize + (start - x) as usize) * 4;
+                let len = (end - start) as usize * 4;
+                result.as_mut()[target..target + len]
+                    .copy_from_slice(&image.as_raw()[source..source + len]);
+                copied = true;
+            }
+        }
+        if copied {
+            Ok(result)
+        } else {
+            Err("The four-corner selection is too small. Move its corners farther apart.".into())
+        }
+    }
+}
+
 /// Convert a drag to a bounded image-pixel rectangle, including partially
 /// selected pixels. Reversed drags and unequal horizontal/vertical scaling are
 /// supported. An empty, fully out-of-bounds, or non-finite selection is rejected.
@@ -230,6 +317,41 @@ fn multiply_alpha(image: &mut RgbaImage, x: u32, y: u32, coverage: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_corners_keep_the_rectangular_canvas_source_positions_and_alpha() {
+        let size = [12, 10];
+        let image = RgbaImage::from_fn(size[0], size[1], |x, y| {
+            image::Rgba([x as u8, y as u8, 55, 170])
+        });
+        let corners = [[4., 2.], [8., 3.], [10., 7.], [2., 6.]];
+        let canvas = [[1., 1.], [11., 9.]];
+        let output = FourCornerSelection::from_view(corners, canvas, [12., 10.], size)
+            .unwrap()
+            .crop(&image)
+            .unwrap();
+        assert_eq!(output.dimensions(), (10, 8));
+        for (x, y, pixel) in output.enumerate_pixels() {
+            let source = *image.get_pixel(x + 1, y + 1);
+            assert!(*pixel == source || pixel.0 == [0; 4]);
+        }
+        assert_eq!(output.get_pixel(4, 3), image.get_pixel(5, 4));
+        assert_eq!(output.get_pixel(0, 0).0, [0; 4]);
+        assert_eq!(output.get_pixel(8, 1).0, [0; 4]);
+        assert_eq!(output.get_pixel(4, 7).0, [0; 4]);
+        let mut reversed = corners;
+        reversed.reverse();
+        assert_eq!(
+            FourCornerSelection::from_view(reversed, canvas, [12., 10.], size)
+                .unwrap()
+                .crop(&image)
+                .unwrap(),
+            output
+        );
+        let mut crossing = corners;
+        crossing.swap(1, 2);
+        assert!(FourCornerSelection::from_view(crossing, canvas, [12., 10.], size).is_none());
+    }
     #[test]
     fn multiple_regions_keep_positions_alpha_and_zero_all_gap_pixels() {
         let image = RgbaImage::from_fn(20, 12, |x, y| image::Rgba([x as u8, y as u8, 55, 123]));

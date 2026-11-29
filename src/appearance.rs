@@ -505,6 +505,7 @@ pub enum Icon {
     Search,
     Effects,
     Fit,
+    FourCorners,
     Close,
     Check,
     Resize,
@@ -1002,6 +1003,19 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                 Stroke::new(1., color),
                 egui::StrokeKind::Inside,
             );
+        }
+        Icon::FourCorners => {
+            let inset = size * 0.19;
+            let corners = [
+                r.left_top() + Vec2::new(inset, 0.),
+                r.right_top() - Vec2::new(inset, 0.),
+                r.right_bottom(),
+                r.left_bottom(),
+            ];
+            p.add(egui::Shape::closed_line(corners.to_vec(), s));
+            for point in corners {
+                p.circle_filled(point, size * 0.1, color);
+            }
         }
         Icon::Close => {
             p.line_segment(

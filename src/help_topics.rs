@@ -69,6 +69,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Confirm the capture",
                 "Click Capture or press Enter. Press Esc to cancel or use the reset arrow to start the selection again. Full screen uses the whole selected display.",
             ),
+            step(
+                "Capture an angled area",
+                "With Region active, click the Four corners icon in the capture toolbar. Click around the outline or draw a rectangle first and move its corners inward. Press Enter to keep the angle and make the space around the outline transparent inside the rectangular image.",
+            ),
         ],
         tip: Some(
             "If macOS asks for access, allow Bediz in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app if prompted.",

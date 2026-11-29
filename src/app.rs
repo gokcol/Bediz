@@ -145,6 +145,7 @@ struct Selection {
     captured_at: DateTime<Local>,
     drag: capture_session::RegionDrag,
     multi: capture_session::MultiRegions,
+    four_corners: Option<capture_session::FourCorners>,
     mode: capture::CaptureMode,
     return_hidden: bool,
     placement_frames: u8,
