@@ -503,13 +503,15 @@ pub(crate) fn validate_text_raster(annotation: &Annotation) -> Result<(), String
 /// The selectable extent in original image pixels, including stroke and arrowhead.
 pub fn annotation_bounds(annotation: &Annotation) -> Rect {
     let mut bounds = unedited_annotation_bounds(annotation);
-    for edit in &annotation.layer.region_edits {
-        if let Some([x, y]) = edit.offset {
-            let source = bounds.intersect(edit.bounds(annotation.start));
-            if source.is_positive() {
-                bounds = bounds.union(source.translate(egui::vec2(x as f32, y as f32)));
-            }
+    if annotation.layer.area_angle != 0 {
+        if let Some([start, end]) = annotation.area_source {
+            bounds = Rect::from_center_size(bounds.center(), pos(end) - pos(start));
         }
+        return crate::rotation::Rotation::new(annotation.layer.area_angle)
+            .bounds(bounds, bounds.center());
+    }
+    for edit in &annotation.layer.region_edits {
+        bounds = edit.output_bounds(bounds, annotation.start);
     }
     bounds
 }
@@ -698,6 +700,7 @@ pub fn paint_document_annotations(
         || document.geometry.effects.active()
         || document.geometry.page.is_some()
         || document.geometry.has_cutouts()
+        || document.geometry.angle != 0
         || document.geometry.canvas.is_some()
         || document
             .annotations
@@ -1336,6 +1339,9 @@ pub fn thumbnail(document: &Document, width: u32, height: u32) -> Result<RgbaIma
     if width == 0 || height == 0 {
         return Err("Thumbnail dimensions must be positive.".into());
     }
+    if document.geometry.angle != 0 {
+        return privacy_thumbnail(document, width, height);
+    }
     if document.geometry.flip_horizontal || document.geometry.flip_vertical {
         let mut unmirrored = document.clone();
         unmirrored.geometry.flip_horizontal = false;
@@ -1441,13 +1447,17 @@ fn privacy_thumbnail(document: &Document, width: u32, height: u32) -> Result<Rgb
     // beneath each filter. Failure propagates: never fall back to the original.
     let composite = privacy_preview(document, width.max(height).saturating_mul(4).min(4096))?;
     let original = [document.image.width(), document.image.height()];
-    if document.geometry.has_cutouts() || document.geometry.canvas.is_some() {
+    if document.geometry.has_cutouts()
+        || document.geometry.canvas.is_some()
+        || document.geometry.angle != 0
+    {
         let [w, h] = fit_dimensions(document.output_size(), width, height);
         let output = document.output_size();
         let bounds = document
             .geometry
             .canvas
             .unwrap_or_else(|| source_bounds(original));
+        let view = document.geometry.view_rect(original);
         return Ok(RgbaImage::from_fn(w, h, |x, y| {
             let p = document.geometry.unwarped().inverse_point(
                 Point {
@@ -1456,6 +1466,14 @@ fn privacy_thumbnail(document: &Document, width: u32, height: u32) -> Result<Rgb
                 },
                 original,
             );
+            if document.geometry.angle != 0
+                && (p.x < view.x as f32
+                    || p.y < view.y as f32
+                    || p.x >= view.x as f32 + view.width as f32
+                    || p.y >= view.y as f32 + view.height as f32)
+            {
+                return image::Rgba([0; 4]);
+            }
             *composite.get_pixel(
                 ((p.x - bounds.x as f32) * composite.width() as f32 / bounds.width as f32)
                     .floor()
@@ -2606,6 +2624,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([280, 100]),
+            ..Default::default()
         };
         let origin = egui::pos2(25.0, 35.0);
         for scale in [0.5, 1.0, 2.0] {
@@ -2681,6 +2700,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([280, 100]),
+            ..Default::default()
         };
         assert_eq!(flatten(&doc).unwrap(), doc.geometry.apply(&full).unwrap());
         let thumbnail = thumbnail(&doc, 280, 100).unwrap();
@@ -2947,6 +2967,7 @@ mod tests {
                 }),
                 quarter_turns: turns,
                 resize: Some([310, 210]),
+                ..Default::default()
             };
             for scale in [0.5, 1.0, 2.0] {
                 let ctx = egui::Context::default();
@@ -3026,6 +3047,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([65, 120]),
+            ..Default::default()
         };
         let state = document.edit_state();
         let original = document.image.clone();
@@ -3059,6 +3081,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: None,
+            ..Default::default()
         };
         assert_eq!(
             thumbnail(&document, 384, 256).unwrap(),
@@ -3149,6 +3172,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([80, 110]),
+            ..Default::default()
         };
         let state = doc.edit_state();
         assert_eq!(privacy_preview(&doc, 2048).unwrap(), pixels);

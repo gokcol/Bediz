@@ -125,7 +125,15 @@ pub fn copy_bounds(document: &Document, rect: Rect) -> Result<crate::geometry::C
         let p = document.geometry.map_point(Point { x: p.x, y: p.y }, size);
         Pos2::new(p.x, p.y)
     };
-    let mapped = Rect::from_two_pos(map(rect.min), map(rect.max));
+    let mapped = Rect::from_points(
+        &[
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ]
+        .map(map),
+    );
     let left = mapped.left().floor().max(0.) as u32;
     let top = mapped.top().floor().max(0.) as u32;
     let right = (mapped.right().ceil().max(0.) as u32).min(width);
@@ -162,7 +170,10 @@ pub fn copy_pixels_masked(
     let (left, top) = (crop.x, crop.y);
     let mut result =
         image::imageops::crop_imm(flat.as_ref(), left, top, crop.width, crop.height).to_image();
-    if !mask.is_empty() || pixel_mask.is_some() {
+    if !mask.is_empty() || pixel_mask.is_some() || document.geometry.angle != 0 {
+        let needs_full_inverse = document.geometry.angle != 0
+            && (document.geometry.has_cutouts()
+                || document.geometry.effects.styles.perspective != [0; 2]);
         let base = document.geometry.inverse_point(
             Point {
                 x: left as f32,
@@ -194,9 +205,19 @@ pub fn copy_pixels_masked(
             .collect();
         for y in 0..result.height() {
             for x in 0..result.width() {
-                let p = Point {
-                    x: xs[x as usize].x + ys[y as usize].x - base.x,
-                    y: xs[x as usize].y + ys[y as usize].y - base.y,
+                let p = if needs_full_inverse {
+                    document.geometry.inverse_point(
+                        Point {
+                            x: (left + x) as f32 + 0.5,
+                            y: (top + y) as f32 + 0.5,
+                        },
+                        size,
+                    )
+                } else {
+                    Point {
+                        x: xs[x as usize].x + ys[y as usize].x - base.x,
+                        y: xs[x as usize].y + ys[y as usize].y - base.y,
+                    }
                 };
                 let p = egui::pos2(
                     (p.x - rect.left()) / rect.width(),
@@ -204,7 +225,11 @@ pub fn copy_pixels_masked(
                 );
                 let inside_lasso =
                     mask.is_empty() || crate::studio::polygon_contains(&mask, p.x, p.y);
-                if !inside_lasso || pixel_mask.as_ref().is_some_and(|m| !m.contains(p.x, p.y)) {
+                if (document.geometry.angle != 0
+                    && (!(0. ..=1.).contains(&p.x) || !(0. ..=1.).contains(&p.y)))
+                    || !inside_lasso
+                    || pixel_mask.as_ref().is_some_and(|m| !m.contains(p.x, p.y))
+                {
                     result.put_pixel(x, y, image::Rgba([0; 4]));
                 }
             }
@@ -229,14 +254,24 @@ pub fn pasted_raster(
 ) -> Result<(StampSource, Rect), String> {
     let original = [document.image.width(), document.image.height()];
     let [w, h] = document.geometry.output_size(original);
+    image = crate::rotation::pixels(image, -document.geometry.angle)?;
+    let view = document.geometry.with_angle(0);
+    let center = view.map_point(
+        document.geometry.inverse_point(
+            Point {
+                x: w as f32 / 2.,
+                y: h as f32 / 2.,
+            },
+            original,
+        ),
+        original,
+    );
     let rect = Rect::from_center_size(
-        egui::pos2(w as f32 / 2., h as f32 / 2.),
+        egui::pos2(center.x, center.y),
         egui::vec2(image.width() as f32, image.height() as f32),
     );
     let inverse = |p: Pos2| {
-        let p = document
-            .geometry
-            .inverse_point(Point { x: p.x, y: p.y }, original);
+        let p = view.inverse_point(Point { x: p.x, y: p.y }, original);
         egui::pos2(p.x, p.y)
     };
     let bounds = Rect::from_two_pos(inverse(rect.min), inverse(rect.max));
@@ -345,6 +380,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([20, 24]),
+            ..Default::default()
         };
         let original = d.edit_state();
         let full = crate::render::flatten(&d).unwrap();

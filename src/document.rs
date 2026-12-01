@@ -17,6 +17,7 @@
 //! Version 26 adds bold annotation text.
 //! Version 27 adds bundled typefaces for annotations.
 //! Version 28 remembers system typefaces by family name.
+//! Version 29 stores arbitrary canvas and selection rotations.
 
 use crate::geometry::ImageGeometry;
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
@@ -30,7 +31,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"MYIMAGE\0";
-const VERSION: u32 = 28;
+const VERSION: u32 = 29;
 const HEADER_BYTES: u64 = 24;
 pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_METADATA_BYTES: usize = 48 * 1024 * 1024;
@@ -166,6 +167,12 @@ pub const MAX_LAYER_NAME_BYTES: usize = 256;
 pub(crate) struct LayerRegionEdit {
     pub source: [i32; 4],
     pub offset: Option<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "zero_angle")]
+    pub angle: i32,
+}
+
+fn zero_angle(angle: &i32) -> bool {
+    *angle == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +188,9 @@ pub struct LayerSettings {
     // Bottom-of-stack edit on the original image, independent of object layers.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) base_only: bool,
+    /// Clockwise millidegrees for a rotate-in-place area edit.
+    #[serde(skip_serializing_if = "zero_angle")]
+    pub(crate) area_angle: i32,
 }
 
 impl LayerSettings {
@@ -418,14 +428,20 @@ pub(crate) fn validate_annotations(annotations: &[Annotation]) -> Result<(), Str
 pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String> {
     let edits = &annotation.layer.region_edits;
     if annotation.group_layer.base_only
+        || annotation.group_layer.area_angle != 0
         || !annotation.group_layer.region_edits.is_empty()
         || (annotation.layer.base_only && !annotation.kind.is_area_edit())
+        || (annotation.layer.area_angle != 0
+            && (annotation.kind != AnnotationKind::MoveArea
+                || !crate::rotation::valid(annotation.layer.area_angle)))
         || (!edits.is_empty() && !annotation.supports_region_edits())
         || edits.len() > 256
         || edits.iter().any(|edit| {
             let [x, y, right, bottom] = edit.source;
             right <= x
                 || bottom <= y
+                || (edit.angle != 0
+                    && (edit.offset.is_some() || !crate::rotation::valid(edit.angle)))
                 || edit
                     .source
                     .iter()
@@ -697,13 +713,15 @@ fn write_contents(
     json: &[u8],
 ) -> Result<(), String> {
     // Older builds can still read projects that use only existing edits.
-    let version = if document.annotations.iter().any(|a| {
+    let version = if uses_rotation(document.geometry, &document.annotations) {
+        VERSION
+    } else if document.annotations.iter().any(|a| {
         matches!(
             a.text_style.face,
             Some(crate::text_style::FontFace::System(_))
         )
     }) {
-        VERSION
+        28
     } else if document
         .annotations
         .iter()
@@ -761,6 +779,13 @@ fn write_contents(
 
 pub fn load_project(path: &Path) -> Result<Document, String> {
     load_project_with_budget(path, MAX_PROJECT_BYTES)
+}
+
+fn uses_rotation(geometry: ImageGeometry, annotations: &[Annotation]) -> bool {
+    geometry.angle != 0
+        || annotations.iter().any(|a| {
+            a.layer.area_angle != 0 || a.layer.region_edits.iter().any(|edit| edit.angle != 0)
+        })
 }
 
 /// Speculative browsing can impose a smaller decode budget than an explicit open.
@@ -824,6 +849,9 @@ pub(crate) fn read_project_from(
         serde_json::from_slice(&json)
             .map_err(|error| format!("Cannot read project metadata: {error}"))?
     };
+    if version < 29 && uses_rotation(metadata.geometry, &metadata.annotations) {
+        return Err("Free rotation requires Bediz project version 29.".into());
+    }
     if version < 28
         && metadata.annotations.iter().any(|a| {
             matches!(
@@ -1242,6 +1270,7 @@ mod tests {
             }),
             quarter_turns: 3,
             resize: Some([12, 21]),
+            ..Default::default()
         };
         save_project(&original, &first).unwrap();
         assert_eq!(

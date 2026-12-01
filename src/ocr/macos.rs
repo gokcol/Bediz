@@ -97,7 +97,11 @@ pub(super) fn detect_private_text(
     )
 }
 
-pub(super) fn detect_faces(image: &RgbaImage, control: &Control) -> Result<Vec<Finding>, String> {
+pub(super) fn detect_faces(
+    image: &RgbaImage,
+    control: &Control,
+    report: impl FnMut(Vec<Finding>),
+) -> Result<(), String> {
     control.check()?;
     autoreleasepool(|_| {
         // SAFETY: the request is created and used synchronously on this worker.
@@ -110,18 +114,27 @@ pub(super) fn detect_faces(image: &RgbaImage, control: &Control) -> Result<Vec<F
             request.setUsesCPUOnly(true);
         }
         assign_cpu(&request, "face detection")?;
-        perform(image, &request, "face detection", control)?;
-        // SAFETY: perform finished and the results stay owned by this worker.
-        let Some(results) = (unsafe { request.results() }) else {
-            return Ok(Vec::new());
-        };
-        Ok(results
-            .iter()
-            .map(|face| Finding {
-                kind: Kind::Face,
-                bounds: normalized(unsafe { face.boundingBox() }),
-            })
-            .collect())
+        super::scan_face_tiles(
+            image,
+            control,
+            |tile| {
+                autoreleasepool(|_| {
+                    perform(tile, &request, "face detection", control)?;
+                    // SAFETY: perform finished and the results stay owned by this worker.
+                    let Some(results) = (unsafe { request.results() }) else {
+                        return Ok(Vec::new());
+                    };
+                    Ok(results
+                        .iter()
+                        .map(|face| Finding {
+                            kind: Kind::Face,
+                            bounds: normalized(unsafe { face.boundingBox() }),
+                        })
+                        .collect())
+                })
+            },
+            report,
+        )
     })
 }
 

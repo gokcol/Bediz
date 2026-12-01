@@ -107,43 +107,51 @@ pub(super) fn detect_private_text(
     })
 }
 
-pub(super) fn detect_faces(image: &RgbaImage, control: &Control) -> Result<Vec<Finding>, String> {
-    let scan = || -> windows::core::Result<_> {
-        if !FaceDetector::IsSupported()? {
-            return Ok(None);
-        }
-        let (width, height) = image.dimensions();
-        let bitmap = grayscale_bitmap(image, width, height)?;
-        let result = (|| {
-            let detector = FaceDetector::CreateAsync()?.get()?;
-            let faces = detector.DetectFacesAsync(&bitmap)?.get()?;
-            let mut findings = Vec::new();
-            for face in faces {
-                let b = face.FaceBox()?;
-                findings.push(Finding {
-                    kind: Kind::Face,
-                    bounds: normalized(
-                        b.X as f32,
-                        b.Y as f32,
-                        b.Width as f32,
-                        b.Height as f32,
-                        width,
-                        height,
-                    ),
-                });
-            }
-            Ok(Some(findings))
-        })();
-        let _ = bitmap.Close();
-        result
-    };
+pub(super) fn detect_faces(
+    image: &RgbaImage,
+    control: &Control,
+    report: impl FnMut(Vec<Finding>),
+) -> Result<(), String> {
     control.check()?;
     let _apartment = Apartment::new()?;
-    let result = scan();
-    control.check()?;
-    result
-        .map_err(|error| format!("Windows could not detect faces. ({error})"))?
-        .ok_or_else(|| "Face detection is unavailable on this Windows device.".into())
+    let face_error = |error| format!("Windows could not detect faces. ({error})");
+    if !FaceDetector::IsSupported().map_err(face_error)? {
+        return Err("Face detection is unavailable on this Windows device.".into());
+    }
+    let detector = FaceDetector::CreateAsync()
+        .and_then(|operation| operation.get())
+        .map_err(face_error)?;
+    super::scan_face_tiles(
+        image,
+        control,
+        |tile| {
+            let (width, height) = tile.dimensions();
+            let bitmap = grayscale_bitmap(tile, width, height).map_err(face_error)?;
+            let result = (|| -> windows::core::Result<_> {
+                let faces = detector.DetectFacesAsync(&bitmap)?.get()?;
+                let mut findings = Vec::new();
+                for face in faces {
+                    let b = face.FaceBox()?;
+                    findings.push(Finding {
+                        kind: Kind::Face,
+                        bounds: normalized(
+                            b.X as f32,
+                            b.Y as f32,
+                            b.Width as f32,
+                            b.Height as f32,
+                            width,
+                            height,
+                        ),
+                    });
+                }
+                Ok(findings)
+            })();
+            let _ = bitmap.Close();
+            control.check()?;
+            result.map_err(face_error)
+        },
+        report,
+    )
 }
 
 fn normalized(x: f32, y: f32, w: f32, h: f32, width: u32, height: u32) -> Rect {

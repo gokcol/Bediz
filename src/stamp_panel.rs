@@ -1185,6 +1185,7 @@ mod tests {
                 }),
                 quarter_turns: 1,
                 resize: Some([100, 150]),
+                ..Default::default()
             },
         };
         let before = document.edit_state();

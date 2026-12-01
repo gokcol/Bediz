@@ -56,6 +56,8 @@ mod quick_styles;
 mod region_scope;
 #[path = "retouch_tools.rs"]
 mod retouch_tools;
+#[path = "rotation_ui.rs"]
+mod rotation_ui;
 #[path = "select_input.rs"]
 mod select_input;
 #[path = "selection_panel.rs"]
@@ -345,6 +347,7 @@ pub struct EditorState {
     crop: Option<CropDraft>,
     page_correction: Option<page_correction_ui::PageDraft>,
     resize: Option<ResizeDraft>,
+    rotation: Option<rotation_ui::Draft>,
     resize_feedback: Option<([u32; 2], std::time::Instant)>,
     canvas_size: Option<canvas_tools::CanvasDraft>,
     canvas_resize: Option<canvas_handles::CanvasResize>,
@@ -424,6 +427,7 @@ impl Default for EditorState {
             crop: None,
             page_correction: None,
             resize: None,
+            rotation: None,
             resize_feedback: None,
             canvas_size: None,
             canvas_resize: None,
@@ -552,6 +556,10 @@ impl EditorState {
         self.has_non_text_dialog() || self.extra_tools.busy() || self.fill_tool.busy()
     }
 
+    pub fn keeps_capture_workspace(&self) -> bool {
+        self.blocks_capture() || self.rotation.is_some()
+    }
+
     fn has_non_text_dialog(&self) -> bool {
         self.text_extraction.open
             || self.privacy_scan.is_some()
@@ -569,6 +577,7 @@ impl EditorState {
         self.crop = None;
         self.page_correction = None;
         self.resize = None;
+        self.rotation = None;
         self.canvas_size = None;
         self.image_error = None;
         if self.tool == Tool::Crop {
@@ -688,6 +697,13 @@ impl EditorState {
             .memory(|m| m.focused())
             .is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
         if !modal_open && !text_input_focused && self.canvas_resize.is_none() {
+            if self.rotation.is_some()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.is_enabled()
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.rotation = None;
+            }
             // Image history shortcuts also work after menu, toolbar and property
             // controls take focus. Text editors retain their own local undo.
             if ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx()) {
@@ -779,6 +795,7 @@ impl EditorState {
                 })
                 .is_some_and(|pos| ui.ctx().layer_id_at(pos) == Some(ui.layer_id()))
         {
+            self.rotation = None;
             self.inspector.close();
         }
         let inspector_docked =
@@ -833,13 +850,24 @@ impl EditorState {
         {
             self.finish_properties(document, history);
             match action {
-                inspector_panel::HeaderAction::Close => self.inspector.close(),
+                inspector_panel::HeaderAction::Close => {
+                    self.rotation = None;
+                    self.inspector.close();
+                }
                 inspector_panel::HeaderAction::TogglePin => self.inspector.toggle_pin(),
                 inspector_panel::HeaderAction::Show(panel) => {
+                    self.rotation = None;
                     self.show_inspector_panel(panel, document, history);
                 }
             }
             ui.ctx().request_repaint();
+        }
+        if self.rotation.is_some() {
+            egui::ScrollArea::vertical()
+                .id_salt("rotation-properties")
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.rotation_panel(ui, document, history));
+            return;
         }
         if self.inspector.is(InspectorPanel::Effects) {
             egui::ScrollArea::vertical()
@@ -1215,12 +1243,16 @@ impl EditorState {
         if let Some(size) = &mut geometry.resize {
             size.swap(0, 1);
         }
+        if let Some(size) = &mut geometry.rotation_input_size {
+            size.swap(0, 1);
+        }
         self.apply_geometry(document, history, geometry);
     }
 
     fn flip(&mut self, document: &mut Document, history: &mut EditHistory, horizontal: bool) {
         self.finish_gesture(document, history);
         let mut geometry = document.geometry;
+        geometry.angle = -geometry.angle;
         if horizontal {
             geometry.flip_horizontal = !geometry.flip_horizontal;
         } else {
@@ -1447,11 +1479,12 @@ impl EditorState {
                 }
             });
             ui.add_space(4.);
+            if kind == AnnotationKind::Blur {
+                self.privacy_scan_button(ui, document, history, true);
+                ui.add_space(6.);
+            }
             if self.object_controls(ui, kind) {
                 self.apply_inspector(document, history);
-            }
-            if kind == AnnotationKind::Blur {
-                self.privacy_scan_button(ui, document, history);
             }
             if matches!(kind, AnnotationKind::Text | AnnotationKind::Callout) {
                 if let Some(index) = self.selected {
@@ -2020,6 +2053,8 @@ impl EditorState {
                 // for one frame while its replacement preview is being built.
                 if paint_document.geometry.canvas.is_some()
                     || paint_document.geometry.page.is_some()
+                    || (paint_document.geometry.angle != 0
+                        && !paint_document.annotations.is_empty())
                     || (paint_document.geometry.has_cutouts()
                         || paint_document.geometry.effects.active())
                     || paint_document
@@ -2995,6 +3030,17 @@ fn hits_transformed(
 ) -> bool {
     for edit in annotation.layer.region_edits.iter().rev() {
         let source = edit.bounds(annotation.start);
+        if edit.angle != 0 {
+            let start = crate::rotation::Rotation::new(edit.angle)
+                .inverse()
+                .around(point(at), source.center());
+            if source.contains(start) {
+                at = from_pos(start);
+            } else if source.contains(point(at)) {
+                return false;
+            }
+            continue;
+        }
         if let Some([dx, dy]) = edit.offset
             && source
                 .translate(egui::vec2(dx as f32, dy as f32))
@@ -3253,6 +3299,7 @@ fn with_crop(document: &Document, crop: Option<CropRect>) -> ImageGeometry {
     let mut geometry = document.geometry;
     let old_size = geometry.rotated_size(original);
     geometry.crop = crop.filter(|crop| *crop != ImageGeometry::default().crop_rect(original));
+    geometry.retain_rotation_scale(document.geometry, original);
     if let Some(output) = geometry.resize {
         let new_size = geometry.rotated_size(original);
         geometry.resize = Some([
@@ -5885,6 +5932,7 @@ mod tests {
                 }),
                 quarter_turns: 1,
                 resize: Some([240, 50]),
+                ..Default::default()
             },
         }
     }

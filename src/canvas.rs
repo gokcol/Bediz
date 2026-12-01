@@ -159,6 +159,7 @@ pub fn extend_to(document: &mut Document, rect: Rect) -> Result<bool, String> {
         width: (max.x - min.x) as u32,
         height: (max.y - min.y) as u32,
     });
+    next.retain_rotation_scale(old, original);
     next.validate(original)?;
     if let Some(size) = old.resize {
         let before = old.rotated_size(original);
@@ -216,6 +217,7 @@ pub fn set_view_rect(document: &mut Document, rect: Rect) -> Result<bool, String
         height: retained.height() as u32,
     });
     next.viewport = Some(view);
+    next.retain_rotation_scale(old, original);
     if let Some(size) = old.resize {
         let before = old.rotated_size(original);
         let after = next.rotated_size(original);

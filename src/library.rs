@@ -775,6 +775,7 @@ mod tests {
                 }),
                 quarter_turns: 1,
                 resize: Some([600, 300]),
+                ..Default::default()
             },
         };
         document::save_project(&document, &path).unwrap();

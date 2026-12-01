@@ -49,7 +49,8 @@ impl EditorState {
             });
         });
         if self.area.is_some() {
-            self.privacy_scan_button(ui, document, history);
+            let in_panel = !ui.stack().contained_in(egui::UiKind::Menu);
+            self.privacy_scan_button(ui, document, history, in_panel);
         }
         ui.add_enabled_ui(self.can_adjust_pixels(), |ui| {
             if crate::appearance::action_button(
@@ -198,6 +199,9 @@ impl EditorState {
         });
         let has_area = self.area_bounds(document).is_some();
         let editable = has_area && (self.selected.is_none() || self.can_edit_selection(document));
+        if self.can_rotate_region() {
+            self.rotation_menu_item(ui, document, rotation_ui::Target::Region);
+        }
         if has_area {
             ui.add_space(2.);
             self.selection_size_controls(ui, document);

@@ -859,6 +859,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([60, 100]),
+            ..Default::default()
         };
         let project = directory.path().join("editable.myimage");
         save_project(&document, &project).unwrap();
@@ -1030,6 +1031,7 @@ mod tests {
             }),
             quarter_turns: 1,
             resize: Some([420, 620]),
+            ..Default::default()
         };
         save_project(&document, &directory.join("geometry-review.myimage")).unwrap();
         for format in formats() {

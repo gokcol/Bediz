@@ -245,7 +245,12 @@ impl EditorState {
         };
         let mut candidate = document.clone();
         if let Some(layers) = &scope {
-            if let Err(error) = self.edit_region_layers(&mut candidate, layers, rect, None) {
+            if let Err(error) = self.edit_region_layers(
+                &mut candidate,
+                layers,
+                rect,
+                region_scope::RegionEdit::Delete,
+            ) {
                 self.image_error = Some(error);
                 return;
             }
@@ -748,7 +753,7 @@ impl EditorState {
         if self.extract_text_button(ui, document, history) {
             ui.close();
         }
-        if self.privacy_scan_button(ui, document, history) {
+        if self.privacy_scan_button(ui, document, history, false) {
             ui.close();
         }
         if self.selected.is_some()
@@ -1562,6 +1567,7 @@ mod tests {
                 }),
                 quarter_turns: turns,
                 resize: Some([180, 400]),
+                ..Default::default()
             };
             let pasted = pasted_annotations(&text, &d).unwrap();
             let bounds = pasted

@@ -828,7 +828,7 @@ impl MyImageApp {
             || self.pending_action.is_some()
             || self.file_dialog.is_some()
             || self.save_as_panel.open
-            || self.editor.blocks_capture()
+            || self.editor.keeps_capture_workspace()
     }
 
     fn desktop_units_per_point(ctx: &egui::Context) -> f32 {

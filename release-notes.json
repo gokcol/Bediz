@@ -1,8 +1,12 @@
 {
   "version": "4.2.0",
-  "build": 199,
-  "store_version": "4.2.2.0",
+  "build": 203,
+  "store_version": "4.2.3.0",
   "changes": [
+    "Find private details now scans overlapping areas on larger images to catch more small and angled faces. The scan is easier to find at the top of Blur Properties, with a teal scan-and-lock icon.",
+    "Choose Image → Rotate canvas to align the whole composition horizontally or vertically from a straight edge bordering transparency. Preview the turn in Properties and apply it with the layers still editable.",
+    "Draw a region and choose More → Rotate selection. In the Properties panel, drag the preview, enter an angle, or align a straight edge bordering transparency horizontally or vertically. Choose the affected layers and apply the rotation when it looks right.",
+    "Rotate the whole composition from the Image menu, or use Auto-straighten in Four corners to level an edge before capturing.",
     "Use Four corners in Region capture to keep an angled area inside a rectangular image. Pixels outside the four corners become transparent, and the captured area keeps its original angle.",
     "Images that fit open at 100%. Larger images shrink to fit and show their current zoom. Choose Fit to canvas, Actual size, or turn off Shrink large images on open from the zoom menu above Recents.",
     "Open Find private details from Blur properties or a selection’s context menu. Scan for faces and sensitive text on your device, review the suggestions, and apply blur or solid covers to the checked areas.",

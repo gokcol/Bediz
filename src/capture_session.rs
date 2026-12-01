@@ -1018,6 +1018,9 @@ impl MyImageApp {
                                         selection.four_corners = Some(FourCorners::new(selection.drag.bounds()));
                                     }
                                 }
+                                if let Some(draft) = &mut selection.four_corners {
+                                    draft.alignment_menu(ui, ctx.content_rect(), selection.texture.id(), [selection.image.width(), selection.image.height()]);
+                                }
                                 if uses_region_guides(mode)
                                     && capture_icon(ui, "Magnifier · M", appearance::Icon::Search, selection.magnifier).clicked()
                                 {

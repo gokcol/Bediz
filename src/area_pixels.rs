@@ -1,6 +1,8 @@
 //! Reversible area operations sample the composition below them.
 use crate::document::{Annotation, AnnotationKind, LayerRegionEdit, Point};
-use image::{Rgba, RgbaImage};
+use crate::rotation::Rotation;
+use eframe::egui::{Pos2, Rect, Vec2};
+use image::{Pixel, Rgba, RgbaImage};
 
 fn bounds(a: Point, b: Point, scale: [f32; 2]) -> [i64; 4] {
     [
@@ -17,6 +19,13 @@ fn clipped(rect: [i64; 4], image: &RgbaImage) -> [u32; 4] {
         rect[2].clamp(0, image.width() as i64) as u32,
         rect[3].clamp(0, image.height() as i64) as u32,
     ]
+}
+
+fn rect([left, top, right, bottom]: [i64; 4]) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(left as f32, top as f32),
+        Pos2::new(right as f32, bottom as f32),
+    )
 }
 /// Even/odd scan conversion supports concave and self-crossing lassos. Work is
 /// bounded by path points per row, rather than path points per image pixel.
@@ -110,6 +119,17 @@ pub fn apply(image: &mut RgbaImage, edit: &Annotation, scale: [f32; 2]) -> Resul
         return Err("Area move has no source.".into());
     };
     let source = bounds(a, b, scale);
+    if edit.layer.area_angle != 0 {
+        rotate_region(
+            image,
+            source,
+            [rect(source).center(), rect(destination).center()],
+            scale,
+            edit.layer.area_angle,
+            Some(edit),
+        );
+        return Ok(());
+    }
     let [x, y, r, b] = clipped(source, image);
     if r <= x || b <= y || destination[2] <= destination[0] || destination[3] <= destination[1] {
         return Ok(());
@@ -140,6 +160,78 @@ pub fn apply(image: &mut RgbaImage, edit: &Annotation, scale: [f32; 2]) -> Resul
     Ok(())
 }
 
+/// Cut before compositing so a turn around the selection center can overlap its
+/// source. An isolated annotation scratch buffer already stores premultiplied RGBA.
+fn rotate_region(
+    image: &mut RgbaImage,
+    source: [i64; 4],
+    [pivot, center]: [Pos2; 2],
+    scale: [f32; 2],
+    angle: i32,
+    edit: Option<&Annotation>,
+) {
+    let [x, y, right, bottom] = clipped(source, image);
+    if right <= x || bottom <= y {
+        return;
+    }
+    let mut patch = RgbaImage::new(right - x, bottom - y);
+    for py in y..bottom {
+        let spans = edit.map_or_else(
+            || vec![(x, right)],
+            |edit| masked_spans(edit, source, py, x, right),
+        );
+        for (left, end) in spans {
+            for px in left..end {
+                patch.put_pixel(px - x, py - y, *image.get_pixel(px, py));
+                image.put_pixel(px, py, Rgba([0; 4]));
+            }
+        }
+    }
+    let scale = Vec2::from(scale);
+    let source = rect(source);
+    let rotation = Rotation::new(angle);
+    let extent = Rect::from_min_max(
+        ((source.min - pivot) / scale).to_pos2(),
+        ((source.max - pivot) / scale).to_pos2(),
+    );
+    let extent = rotation.bounds(extent, Pos2::ZERO);
+    let extent = Rect::from_min_max(
+        center + extent.min.to_vec2() * scale,
+        center + extent.max.to_vec2() * scale,
+    );
+    let [left, top, right, bottom] = clipped(
+        [
+            extent.left().floor() as i64,
+            extent.top().floor() as i64,
+            extent.right().ceil() as i64,
+            extent.bottom().ceil() as i64,
+        ],
+        image,
+    );
+    let inverse = rotation.inverse();
+    let origin = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+    for py in top..bottom {
+        for px in left..right {
+            let offset = (Pos2::new(px as f32 + 0.5, py as f32 + 0.5) - center) / scale;
+            let p = pivot + inverse.vector(offset) * scale - origin;
+            let sample = crate::image_effects::sample_rgba(&patch, p.x, p.y, edit.is_none());
+            if sample[3] == 0 {
+                continue;
+            }
+            let target = image.get_pixel_mut(px, py);
+            if edit.is_some() {
+                target.blend(&sample);
+            } else {
+                let remain = 255 - u16::from(sample[3]);
+                for channel in 0..4 {
+                    target[channel] = sample[channel]
+                        .saturating_add(((u16::from(target[channel]) * remain + 127) / 255) as u8);
+                }
+            }
+        }
+    }
+}
+
 impl LayerRegionEdit {
     pub(crate) fn bounds(&self, origin: Point) -> eframe::egui::Rect {
         let [left, top, right, bottom] = self.source;
@@ -153,6 +245,21 @@ impl LayerRegionEdit {
                 origin.y.round() + bottom as f32,
             ),
         )
+    }
+
+    pub(crate) fn output_bounds(&self, before: Rect, origin: Point) -> Rect {
+        let region = self.bounds(origin);
+        let source = before.intersect(region);
+        if !source.is_positive() {
+            return before;
+        }
+        if self.angle != 0 {
+            before.union(Rotation::new(self.angle).bounds(source, region.center()))
+        } else if let Some([x, y]) = self.offset {
+            before.union(source.translate(Vec2::new(x as f32, y as f32)))
+        } else {
+            before
+        }
     }
 }
 
@@ -172,6 +279,11 @@ pub(crate) fn edit_isolated_layer(image: &mut RgbaImage, annotation: &Annotation
             },
             scale,
         );
+        if edit.angle != 0 {
+            let pivot = self::rect(source).center();
+            rotate_region(image, source, [pivot; 2], scale, edit.angle, None);
+            continue;
+        }
         let [x, y, right, bottom] = clipped(source, image);
         let patch = edit
             .offset

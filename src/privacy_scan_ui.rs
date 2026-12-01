@@ -1,5 +1,6 @@
 //! Review suggestions before adding editable privacy layers to the image.
 use super::*;
+use crate::appearance::{self, TileTone};
 use crate::privacy_scan::{Finding, Kind};
 use egui::{Align2, FontId};
 use std::{
@@ -75,22 +76,78 @@ enum Action {
     Close,
 }
 
+fn scan_panel_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let palette = appearance::palette(ui.ctx());
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.), egui::Sense::click());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+        if ui.is_rect_visible(rect) {
+            let tone = TileTone::Teal;
+            let ink = appearance::satin_ink(ui.ctx(), tone);
+            let highlighted = response.hovered() || response.has_focus();
+            let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+            painter.rect(
+                rect,
+                8,
+                palette
+                    .surface
+                    .lerp_to_gamma(ink, if highlighted { 0.18 } else { 0.08 }),
+                egui::Stroke::new(
+                    1.,
+                    palette
+                        .border
+                        .lerp_to_gamma(ink, if highlighted { 0.8 } else { 0.38 }),
+                ),
+                egui::StrokeKind::Inside,
+            );
+            appearance::sculpted_icon(
+                &painter,
+                rect.left_center() + Vec2::new(24., 0.),
+                DialogIcon::PrivacyScan,
+                tone,
+                30.,
+                None,
+            );
+            painter.text(
+                rect.left_center() + Vec2::new(47., -8.),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(14.),
+                palette.ink,
+            );
+            painter.text(
+                rect.left_center() + Vec2::new(47., 9.),
+                Align2::LEFT_CENTER,
+                "Faces and sensitive text",
+                FontId::proportional(11.),
+                palette.muted,
+            );
+        }
+        response
+    })
+    .inner
+}
+
 impl EditorState {
     pub(super) fn privacy_scan_button(
         &mut self,
         ui: &mut egui::Ui,
         document: &mut Document,
         history: &mut EditHistory,
+        in_panel: bool,
     ) -> bool {
-        let clicked = crate::appearance::action_button(
-            ui,
-            "Find private details…",
-            DialogIcon::Shield,
-            !self.locked_reference && self.privacy_scan.is_none(),
-            false,
-        )
-        .on_hover_text("Find faces, contact details, card numbers, and labeled private values")
-        .clicked();
+        let label = "Find private details…";
+        let enabled = !self.locked_reference && self.privacy_scan.is_none();
+        let response = if in_panel {
+            scan_panel_button(ui, label, enabled)
+        } else {
+            appearance::action_button(ui, label, DialogIcon::PrivacyScan, enabled, false)
+        };
+        let clicked = response
+            .on_hover_text("Find faces, contact details, card numbers, and labeled private values")
+            .clicked();
         if clicked {
             self.finish_gesture(document, history);
             let selection = self.pixel_area(document).map(|(rect, _)| rect);
@@ -122,7 +179,7 @@ impl EditorState {
         let dialog = Dialog::new(
             "Find private details",
             "Scan and review on this device",
-            DialogIcon::Shield,
+            DialogIcon::PrivacyScan,
             680.,
         )
         .modal(ctx, egui::Id::new("privacy-scan"), |ui| review.contents(ui));

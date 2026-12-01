@@ -19,6 +19,7 @@ pub(super) enum Glyph {
     Lock(bool),
     Remove,
     Help,
+    Align(bool),
     App(appearance::Icon),
     Stack,
     Group(bool),
@@ -134,6 +135,21 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
         p.extend(egui::Shape::dashed_line(&points, s, 3., 2.5));
     };
     match glyph {
+        Glyph::Align(horizontal) => {
+            let offset = |x, y| {
+                c + (if horizontal {
+                    Vec2::new(x, y)
+                } else {
+                    Vec2::new(y, x)
+                }) * size
+            };
+            p.line_segment(
+                [offset(-0.46, 0.), offset(0.46, 0.)],
+                Stroke::new(1.2, color.gamma_multiply(0.48)),
+            );
+            p.line_segment([offset(-0.32, -0.17), offset(0.32, 0.17)], s);
+            p.circle_filled(c, 2.1, color);
+        }
         Glyph::Rectangle | Glyph::All | Glyph::Clear => {
             let frame = r.shrink2(Vec2::new(1., 3.));
             marquee(frame);

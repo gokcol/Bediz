@@ -56,6 +56,7 @@ mod project_store;
 mod recovery;
 mod render;
 mod repair;
+mod rotation;
 mod runtime;
 mod screen_color;
 mod scroll_capture;

@@ -722,6 +722,15 @@ mod tests {
         image_controls: bool,
     }
 
+    #[test]
+    fn blur_properties_offer_the_privacy_scan() {
+        let mut workspace = Workspace::new();
+        workspace.editor.activate_tool(Tool::Blur);
+        workspace.choose_panel(Panel::Styles);
+        workspace.click("Find private details…");
+        assert!(workspace.editor.privacy_scan.is_some());
+    }
+
     impl Workspace {
         fn new() -> Self {
             let ctx = egui::Context::default();
@@ -879,6 +888,61 @@ mod tests {
                 })
                 .flatten()
                 .collect()
+        }
+    }
+
+    #[test]
+    fn more_rotates_the_selected_region_without_rotating_the_canvas() {
+        let mut workspace = Workspace::new();
+        workspace.editor.tool = Tool::Select;
+        let image = Rect::from_points(
+            &workspace
+                .source_quad()
+                .iter()
+                .map(|&(p, _)| p)
+                .collect::<Vec<_>>(),
+        );
+        let start = image.min + image.size() * egui::vec2(0.22, 0.30);
+        let end = image.min + image.size() * egui::vec2(0.43, 0.42);
+        workspace.frame(vec![egui::Event::PointerMoved(start), pointer(start, true)]);
+        workspace.frame(vec![egui::Event::PointerMoved(end), pointer(end, false)]);
+        workspace.settle();
+        assert!(workspace.editor.can_rotate_region());
+        let before = workspace.document.edit_state();
+        workspace.click("More tools");
+        workspace.click("Rotate selection…");
+        assert!(workspace.editor.inspector.is(Panel::Styles));
+        assert!(workspace.editor.inspector.preferences.expanded);
+        assert!(!workspace.editor.has_modal());
+        workspace.click("Turn right 90°");
+        assert_eq!(workspace.document.edit_state(), before);
+        workspace.click("Apply rotation");
+        assert_eq!(workspace.document.geometry.angle, 0);
+        assert_eq!(workspace.document.annotations.len(), 1);
+        assert_eq!(workspace.document.annotations[0].layer.area_angle, 90_000);
+        assert!(workspace.history.undo(&mut workspace.document));
+        assert_eq!(workspace.document.edit_state(), before);
+    }
+
+    #[test]
+    fn canvas_rotation_properties_offer_both_alignment_controls_without_a_selection() {
+        let mut workspace = Workspace::new();
+        workspace.image_controls = true;
+        workspace.click("Image tools · crop, resize, rotate");
+        workspace.click("Rotate canvas…");
+        assert!(workspace.editor.inspector.preferences.expanded);
+        assert!(workspace.editor.area.is_none());
+        let nodes = workspace
+            .settle()
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        for label in ["Align horizontally", "Align vertically", "Apply rotation"] {
+            assert!(
+                nodes.iter().any(|(_, node)| node.label() == Some(label)),
+                "{label}"
+            );
         }
     }
 

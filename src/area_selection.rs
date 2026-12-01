@@ -142,6 +142,13 @@ impl EditorState {
             .then(|| self.area_bounds(document))
             .flatten()
             .and_then(|r| {
+                if let Some(axis_aligned) = unrotated_selection_document(document) {
+                    return AreaHandle::hit(
+                        mapped_bounds(r, &axis_aligned),
+                        output_point(at, &axis_aligned),
+                        self.zoom,
+                    );
+                }
                 AreaHandle::hit(
                     mapped_bounds(r, document),
                     output_point(at, document),
@@ -453,7 +460,12 @@ impl EditorState {
                         let result = if delta == Vec2::ZERO {
                             Ok(Vec::new())
                         } else {
-                            self.edit_region_layers(&mut candidate, layers, initial, Some(delta))
+                            self.edit_region_layers(
+                                &mut candidate,
+                                layers,
+                                initial,
+                                region_scope::RegionEdit::Move(delta),
+                            )
                         };
                         match result {
                             Ok(indices) => {
@@ -676,7 +688,12 @@ impl EditorState {
             match self.scoped_layers(document) {
                 Ok(Some(layers)) => {
                     let mut candidate = document.clone();
-                    match self.edit_region_layers(&mut candidate, &layers, rect, None) {
+                    match self.edit_region_layers(
+                        &mut candidate,
+                        &layers,
+                        rect,
+                        region_scope::RegionEdit::Delete,
+                    ) {
                         Ok(_) => {
                             document.annotations = candidate.annotations;
                             history.commit(before, document);
@@ -776,8 +793,23 @@ impl EditorState {
                 origin + bounds.min.to_vec2() * scale,
                 origin + bounds.max.to_vec2() * scale,
             );
-            for (_, position) in AreaHandle::positions(screen) {
-                if self.tool == Tool::Area {
+            if self.tool == Tool::Area {
+                let handles = unrotated_selection_document(document)
+                    .map(|axis_aligned| {
+                        AreaHandle::positions(mapped_bounds(rect, &axis_aligned)).map(
+                            |(handle, p)| {
+                                let source = axis_aligned
+                                    .geometry
+                                    .inverse_point(from_pos(p), original_size(document));
+                                (
+                                    handle,
+                                    origin + output_point(source, document).to_vec2() * scale,
+                                )
+                            },
+                        )
+                    })
+                    .unwrap_or_else(|| AreaHandle::positions(screen));
+                for (_, position) in handles {
                     let handle = Rect::from_center_size(position, Vec2::splat(6.));
                     painter.rect_filled(handle, 1, Color32::WHITE);
                     painter.rect_stroke(
@@ -849,6 +881,20 @@ impl EditorState {
                 paint_selection_outline(painter, points);
                 return;
             }
+            if document.geometry.angle != 0 {
+                paint_selection_outline(
+                    painter,
+                    [
+                        rect.left_top(),
+                        rect.right_top(),
+                        rect.right_bottom(),
+                        rect.left_bottom(),
+                    ]
+                    .map(|p| origin + output_point(from_pos(p), document).to_vec2() * scale)
+                    .to_vec(),
+                );
+                return;
+            }
             // Keep the complete outline inside the clipped canvas, including
             // Select All at Fit and 100%. Dashes remain the same size at any zoom.
             let screen = screen.shrink(1.5_f32.min(screen.width().min(screen.height()) * 0.25));
@@ -916,6 +962,8 @@ fn adjusted_area(
     ratio: Option<f64>,
     document: &Document,
 ) -> Rect {
+    let axis_aligned = unrotated_selection_document(document);
+    let document = axis_aligned.as_ref().unwrap_or(document);
     let [w, h] = document.output_size();
     let extent = Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32));
     let mut target = crate::image_clipboard::copy_bounds(document, initial)
@@ -965,6 +1013,14 @@ fn adjusted_area(
     }
     target = Rect::from_min_max(target.min.round(), target.max.round());
     selection_size::source_rect(target, document).unwrap_or(initial)
+}
+
+fn unrotated_selection_document(document: &Document) -> Option<Document> {
+    (document.geometry.angle != 0).then(|| Document {
+        image: document.image.clone(),
+        annotations: Vec::new(),
+        geometry: document.geometry.with_angle(0),
+    })
 }
 
 fn paint_selection_outline(painter: &egui::Painter, mut points: Vec<Pos2>) {

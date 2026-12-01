@@ -7,6 +7,8 @@ pub(crate) struct FourCorners {
     canvas: Option<Rect>,
     points: Vec<Pos2>,
     dragging: Option<usize>,
+    straighten: bool,
+    level_edge: Option<usize>,
 }
 
 impl FourCorners {
@@ -24,7 +26,7 @@ impl FourCorners {
         Self {
             canvas,
             points,
-            dragging: None,
+            ..Self::default()
         }
     }
 
@@ -41,12 +43,105 @@ impl FourCorners {
         let corners: [Pos2; 4] = self.points.as_slice().try_into().ok()?;
         let canvas = self.canvas()?;
         let local = |point: Pos2| [point.x - bounds.left(), point.y - bounds.top()];
-        FourCornerSelection::from_view(
+        let selection = FourCornerSelection::from_view(
             corners.map(local),
             [local(canvas.min), local(canvas.max)],
             [bounds.width(), bounds.height()],
             image_size,
-        )
+        )?;
+        Some(if self.straighten {
+            selection.align_edge(self.level_edge.unwrap_or_else(|| selection.top_edge()))
+        } else {
+            selection
+        })
+    }
+
+    pub(super) fn alignment_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        bounds: Rect,
+        texture: egui::TextureId,
+        image_size: [u32; 2],
+    ) {
+        use crate::appearance::Icon;
+        let Some(area) = self.selection(bounds, image_size) else {
+            return;
+        };
+        let button =
+            super::capture_icon(ui, "Four-corner alignment", Icon::Refresh, self.straighten);
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.straighten, false, "Original angle");
+                    ui.selectable_value(&mut self.straighten, true, "Auto-straighten");
+                });
+                let level = self.level_edge.unwrap_or_else(|| area.top_edge());
+                let angle = if self.straighten {
+                    area.align_edge(level).angle()
+                } else {
+                    0
+                };
+                let rotation = crate::rotation::Rotation::new(angle);
+                let canvas = area.canvas();
+                let canvas = Rect::from_min_size(
+                    egui::pos2(canvas.x as f32, canvas.y as f32),
+                    egui::vec2(canvas.width as f32, canvas.height as f32),
+                );
+                let size = rotation.size([canvas.width() as u32, canvas.height() as u32]);
+                let source_size = egui::vec2(size[0] as f32, size[1] as f32);
+                let (frame, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width().max(200.), 108.),
+                    egui::Sense::click(),
+                );
+                let scale = ((frame.width() - 16.) / source_size.x)
+                    .min((frame.height() - 16.) / source_size.y);
+                let mut mesh = egui::Mesh::with_texture(texture);
+                let points = area.corners().map(|[x, y]| {
+                    let offset = egui::pos2(x as f32, y as f32) - canvas.center();
+                    let pos = frame.center() + rotation.vector(offset) * scale;
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos,
+                        uv: egui::pos2(
+                            (x / f64::from(image_size[0])) as f32,
+                            (y / f64::from(image_size[1])) as f32,
+                        ),
+                        color: Color32::WHITE,
+                    });
+                    pos
+                });
+                let a = points[1] - points[0];
+                let b = points[2] - points[1];
+                mesh.indices.extend(if a.x * b.y > a.y * b.x {
+                    [0, 1, 2, 0, 2, 3]
+                } else {
+                    [0, 2, 1, 0, 3, 2]
+                });
+                let painter = ui.painter();
+                painter.rect_filled(frame, 5., crate::appearance::palette(ui.ctx()).navy);
+                painter.add(egui::Shape::mesh(mesh));
+                painter.add(egui::Shape::closed_line(
+                    points.to_vec(),
+                    Stroke::new(1., Color32::WHITE),
+                ));
+                if self.straighten {
+                    painter.line_segment(
+                        [points[level], points[(level + 1) % 4]],
+                        Stroke::new(2., CAPTURE_ACCENT),
+                    );
+                }
+                if response.clicked()
+                    && let Some(at) = response.interact_pointer_pos()
+                {
+                    self.level_edge =
+                        (0..4).min_by(|&a, &b| {
+                            edge_distance(at, points[a], points[(a + 1) % 4])
+                                .total_cmp(&edge_distance(at, points[b], points[(b + 1) % 4]))
+                        });
+                    self.straighten = true;
+                }
+                ui.weak("Click an edge to make it the top.");
+            });
     }
 
     fn handle(&self, at: Pos2) -> Option<usize> {
@@ -188,4 +283,10 @@ impl FourCorners {
             painter.circle_stroke(point, 4., Stroke::new(1., CAPTURE_ACCENT));
         }
     }
+}
+
+fn edge_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let edge = b - a;
+    let t = ((p - a).dot(edge) / edge.length_sq().max(f32::EPSILON)).clamp(0., 1.);
+    p.distance_sq(a + t * edge)
 }

@@ -71,7 +71,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Capture an angled area",
-                "With Region active, click the Four corners icon in the capture toolbar. Click around the outline or draw a rectangle first and move its corners inward. Press Enter to keep the angle and make the space around the outline transparent inside the rectangular image.",
+                "With Region active, click Four corners. Click around the outline or draw a rectangle first and move its corners inward. To level a slanted edge, open Four-corner alignment and choose Auto-straighten. Click a different edge in the preview to make it the top. Press Enter to capture with transparency around the outline.",
             ),
         ],
         tip: Some(

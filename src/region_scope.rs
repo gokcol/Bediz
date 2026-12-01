@@ -9,6 +9,13 @@ pub(super) enum RegionLayer {
     Object(usize),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RegionEdit {
+    Delete,
+    Move(Vec2),
+    Rotate(i32),
+}
+
 #[derive(Clone, Default)]
 enum Scope {
     #[default]
@@ -149,6 +156,14 @@ fn layer_scope_row(
 }
 
 impl RegionScope {
+    pub(super) fn label(&self) -> String {
+        match &self.scope {
+            Scope::Visible => "Visible image".into(),
+            Scope::Active => "Active layer".into(),
+            Scope::Checked(layers) => format!("{} checked", layers.len()),
+        }
+    }
+
     pub(super) fn for_region(active: Option<usize>) -> Self {
         Self {
             active,
@@ -225,8 +240,14 @@ impl EditorState {
         document: &mut Document,
         layers: &[RegionLayer],
         source: Rect,
-        offset: Option<Vec2>,
+        operation: RegionEdit,
     ) -> Result<Vec<usize>, String> {
+        let (offset, angle, name) = match operation {
+            RegionEdit::Delete => (None, 0, "Base image delete"),
+            RegionEdit::Move(delta) => (Some(delta), 0, "Base image move"),
+            RegionEdit::Rotate(angle) => (None, angle, "Base image rotation"),
+        };
+        let moves = offset.is_some() || angle != 0;
         let mut edited = Vec::with_capacity(layers.len());
         for &layer in layers {
             if !layer.available(document) {
@@ -235,29 +256,28 @@ impl EditorState {
             match layer {
                 RegionLayer::Image => {
                     let dest = source.translate(offset.unwrap_or_default());
-                    let kind = if offset.is_some() {
+                    let kind = if moves {
                         AnnotationKind::MoveArea
                     } else {
                         AnnotationKind::DeleteArea
                     };
                     let mut edit = self.new_annotation(kind, from_pos(dest.min));
                     edit.end = from_pos(dest.max);
-                    edit.area_source = offset.map(|_| [from_pos(source.min), from_pos(source.max)]);
+                    edit.area_source = moves.then(|| [from_pos(source.min), from_pos(source.max)]);
                     edit.layer.base_only = true;
-                    edit.layer.name = if offset.is_some() {
-                        "Base image move".into()
-                    } else {
-                        "Base image delete".into()
-                    };
+                    edit.layer.name = name.into();
+                    edit.layer.area_angle = angle;
                     edited.push(document.annotations.len());
                     document.annotations.push(edit);
                 }
                 RegionLayer::Object(index) => {
                     let annotation = &mut document.annotations[index];
-                    let source = source.intersect(render::annotation_bounds(annotation));
-                    if !source.is_positive() {
+                    let intersection = source.intersect(render::annotation_bounds(annotation));
+                    if !intersection.is_positive() {
                         continue;
                     }
+                    // All checked layers turn about the same selection center.
+                    let source = if angle == 0 { intersection } else { source };
                     let origin = annotation.start;
                     annotation.layer.region_edits.push(LayerRegionEdit {
                         source: [
@@ -267,6 +287,7 @@ impl EditorState {
                             (source.bottom() - origin.y.round()).ceil() as i32,
                         ],
                         offset: offset.map(|v| [v.x.round() as i32, v.y.round() as i32]),
+                        angle,
                     });
                     edited.push(index);
                 }
@@ -328,11 +349,7 @@ impl EditorState {
                 ui.set_opacity(opacity);
                 object_properties::quick_frame(ui).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let label = match &self.region_scope.scope {
-                            Scope::Visible => "Visible image".to_owned(),
-                            Scope::Active => "Active layer".to_owned(),
-                            Scope::Checked(layers) => format!("{} checked", layers.len()),
-                        };
+                        let label = self.region_scope.label();
                         let ink = crate::appearance::palette(ui.ctx()).ink;
                         let button = inspector_widgets::tile(
                             ui,
@@ -352,12 +369,26 @@ impl EditorState {
                             bounds.width().round() as u32,
                             bounds.height().round() as u32
                         ));
+                        if canvas_menu::icon_item(
+                            ui,
+                            "Rotate selection",
+                            canvas_menu::MenuIcon::Rotate(true),
+                        )
+                        .clicked()
+                        {
+                            self.open_rotation(rotation_ui::Target::Region, document);
+                        }
                     });
                 });
             });
     }
 
-    fn region_scope_menu(&mut self, ui: &mut egui::Ui, document: &Document, region: Rect) {
+    pub(super) fn region_scope_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &Document,
+        region: Rect,
+    ) {
         ui.set_width(235.);
         ui.spacing_mut().item_spacing.y = 4.;
         ui.strong("Region layers");
@@ -525,5 +556,31 @@ mod tests {
         assert_eq!(isolated.get_pixel(23, 20).0, [220, 20, 20, 255]);
         assert!(history.undo(&mut document));
         assert_eq!(document.edit_state(), before);
+    }
+
+    #[test]
+    fn rotating_one_checked_layer_keeps_other_layers_and_the_editable_shape() {
+        let editor = EditorState::default();
+        let mut document = fixture(&editor);
+        let before = document.clone();
+        let region = Rect::from_min_max(egui::pos2(8., 8.), egui::pos2(40., 32.));
+        assert_eq!(
+            editor
+                .edit_region_layers(
+                    &mut document,
+                    &[RegionLayer::Object(0)],
+                    region,
+                    RegionEdit::Rotate(90_000),
+                )
+                .unwrap(),
+            vec![0]
+        );
+        assert_eq!(document.annotations[1], before.annotations[1]);
+        assert_eq!(document.annotations[0].start, before.annotations[0].start);
+        assert_eq!(document.annotations[0].end, before.annotations[0].end);
+        let pixels = render::flatten(&document).unwrap();
+        assert_eq!(pixels.get_pixel(12, 12).0, [255; 4]);
+        assert_eq!(pixels.get_pixel(25, 17).0, [20, 20, 220, 255]);
+        assert_eq!(pixels.get_pixel(30, 12).0, [220, 20, 20, 255]);
     }
 }

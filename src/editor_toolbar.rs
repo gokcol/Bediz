@@ -460,6 +460,14 @@ impl EditorState {
         egui::Popup::menu(&overflow).show(|ui| {
             ui.set_width(196.);
             ui.spacing_mut().item_spacing.y = 1.;
+            if !self.locked_reference {
+                let target = if self.can_rotate_region() {
+                    rotation_ui::Target::Region
+                } else {
+                    rotation_ui::Target::Canvas
+                };
+                self.rotation_menu_item(ui, document, target);
+            }
             for &(tool, label, hint) in &tools {
                 if visible.iter().any(|(t, _, _)| *t == tool) {
                     continue;
@@ -492,6 +500,7 @@ impl EditorState {
         if properties.clicked() {
             self.finish_properties(document, history);
             if self.inspector.preferences.expanded {
+                self.rotation = None;
                 self.inspector.close();
             } else {
                 self.inspector.show(self.inspector.preferences.panel);

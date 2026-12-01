@@ -1,6 +1,8 @@
 //! Reversible image geometry. Annotation coordinates always belong to the original image.
 
 use crate::document::{Point, validate_dimensions};
+use crate::rotation::Rotation;
+use eframe::egui::Vec2;
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::VecDeque;
@@ -41,7 +43,11 @@ fn no_cutouts(cuts: &[Option<Cutout>; 16]) -> bool {
     cuts.iter().all(Option::is_none)
 }
 
-/// Crop original pixels, remove strips, rotate clockwise, mirror, then resize to the requested output size.
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
+/// Crop, remove strips, orient, apply free rotation, then size the final image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageGeometry {
@@ -64,6 +70,11 @@ pub struct ImageGeometry {
     #[serde(deserialize_with = "required_option")]
     pub crop: Option<CropRect>,
     pub quarter_turns: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle: i32,
+    /// Preserve the displayed aspect ratio when rotating a previously resized canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_input_size: Option<[u32; 2]>,
     #[serde(deserialize_with = "required_option")]
     pub resize: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "no_cutouts")]
@@ -192,6 +203,11 @@ impl ImageGeometry {
         if self.quarter_turns > 3 {
             return Err("The image rotation must be 0, 90, 180, or 270 degrees.".into());
         }
+        if !crate::rotation::valid(self.angle)
+            || (self.angle == 0 && self.rotation_input_size.is_some())
+        {
+            return Err("Invalid canvas rotation.".into());
+        }
         let crop = self.crop_rect(original);
         if let Some(canvas) = self.canvas {
             validate_dimensions(canvas.width, canvas.height)?;
@@ -244,6 +260,12 @@ impl ImageGeometry {
         if self.compact_size(original).contains(&0) {
             return Err("A cut out must leave at least one row and column.".into());
         }
+        if self.angle != 0 {
+            let [w, h] = self.rotation_input_size(original);
+            validate_dimensions(w, h)?;
+            let [w, h] = self.rotated_size(original);
+            validate_dimensions(w, h)?;
+        }
         if let Some([width, height]) = self.resize {
             validate_dimensions(width, height)?;
         }
@@ -259,12 +281,50 @@ impl ImageGeometry {
         })
     }
 
-    pub fn rotated_size(self, original: [u32; 2]) -> [u32; 2] {
+    fn oriented_size(self, original: [u32; 2]) -> [u32; 2] {
         let [w, h] = self.compact_size(original);
         if self.quarter_turns.is_multiple_of(2) {
             [w, h]
         } else {
             [h, w]
+        }
+    }
+
+    fn rotation_input_size(self, original: [u32; 2]) -> [u32; 2] {
+        self.rotation_input_size
+            .unwrap_or_else(|| self.oriented_size(original))
+    }
+
+    pub fn rotated_size(self, original: [u32; 2]) -> [u32; 2] {
+        let size = self.rotation_input_size(original);
+        if self.angle == 0 {
+            size
+        } else {
+            Rotation::new(self.angle).size(size)
+        }
+    }
+
+    pub(crate) fn with_angle(mut self, angle: i32) -> Self {
+        if self.angle == 0 && angle != 0 {
+            self.rotation_input_size = self.resize.take();
+        } else if angle == 0 {
+            let input = self.rotation_input_size.take();
+            self.resize = self.resize.or(input);
+        }
+        self.angle = angle;
+        self
+    }
+
+    /// Keep the pre-rotation pixel scale when the source canvas changes size.
+    pub(crate) fn retain_rotation_scale(&mut self, previous: Self, original: [u32; 2]) {
+        if let Some(input) = previous.rotation_input_size {
+            let before = previous.oriented_size(original);
+            let after = self.oriented_size(original);
+            self.rotation_input_size = Some([0, 1].map(|axis| {
+                (f64::from(input[axis]) * f64::from(after[axis]) / f64::from(before[axis]))
+                    .round()
+                    .max(1.) as u32
+            }));
         }
     }
 
@@ -306,17 +366,30 @@ impl ImageGeometry {
             3 => (y, width as f32 - x),
             _ => (x, y),
         };
+        let oriented = self.oriented_size(original);
+        let input = self.rotation_input_size(original);
         let rotated = self.rotated_size(original);
         let output = self.output_size(original);
         let x = if self.flip_horizontal {
-            rotated[0] as f32 - x
+            oriented[0] as f32 - x
         } else {
             x
         };
         let y = if self.flip_vertical {
-            rotated[1] as f32 - y
+            oriented[1] as f32 - y
         } else {
             y
+        };
+        let (x, y) = if self.angle == 0 {
+            (x, y)
+        } else {
+            let center = half_size(input);
+            let p = Vec2::new(
+                x / oriented[0] as f32 * input[0] as f32,
+                y / oriented[1] as f32 * input[1] as f32,
+            );
+            let p = Rotation::new(self.angle).vector(p - center) + half_size(rotated);
+            (p.x, p.y)
         };
         Point {
             x: x * output[0] as f32 / rotated[0] as f32,
@@ -326,19 +399,33 @@ impl ImageGeometry {
 
     pub fn inverse_point(self, point: Point, original: [u32; 2]) -> Point {
         let [width, height] = self.compact_size(original);
+        let oriented = self.oriented_size(original);
         let rotated = self.rotated_size(original);
         let output = self.output_size(original);
         let (x, y) = (
             point.x * rotated[0] as f32 / output[0] as f32,
             point.y * rotated[1] as f32 / output[1] as f32,
         );
+        let (x, y) = if self.angle == 0 {
+            (x, y)
+        } else {
+            let input = self.rotation_input_size(original);
+            let p = Rotation::new(self.angle)
+                .inverse()
+                .vector(Vec2::new(x, y) - half_size(rotated))
+                + half_size(input);
+            (
+                p.x / input[0] as f32 * oriented[0] as f32,
+                p.y / input[1] as f32 * oriented[1] as f32,
+            )
+        };
         let x = if self.flip_horizontal {
-            rotated[0] as f32 - x
+            oriented[0] as f32 - x
         } else {
             x
         };
         let y = if self.flip_vertical {
-            rotated[1] as f32 - y
+            oriented[1] as f32 - y
         } else {
             y
         };
@@ -375,7 +462,7 @@ impl ImageGeometry {
             .into_iter()
             .flat_map(|(a, b)| a..b)
             .collect();
-        let [w, h] = self.rotated_size(dimensions);
+        let [w, h] = self.oriented_size(dimensions);
         let rotated = RgbaImage::from_fn(w, h, |x, y| {
             let x = if self.flip_horizontal { w - 1 - x } else { x };
             let y = if self.flip_vertical { h - 1 - y } else { y };
@@ -387,12 +474,23 @@ impl ImageGeometry {
             };
             *original.get_pixel(xs[x as usize] as u32, ys[y as usize] as u32)
         });
+        let [input_w, input_h] = self.rotation_input_size(dimensions);
+        let input = if [w, h] == [input_w, input_h] {
+            rotated
+        } else {
+            resize_premultiplied(&rotated, input_w, input_h)
+        };
+        let rotated = crate::rotation::pixels(input, self.angle)?;
         let [width, height] = self.output_size(dimensions);
         if rotated.dimensions() == (width, height) {
             return Ok(rotated);
         }
         Ok(resize_premultiplied(&rotated, width, height))
     }
+}
+
+fn half_size([width, height]: [u32; 2]) -> Vec2 {
+    Vec2::new(width as f32, height as f32) * 0.5
 }
 
 /// Triangle filtering with a wider footprint when downsampling. Keep only a few
@@ -523,6 +621,7 @@ mod tests {
                 }),
                 quarter_turns,
                 resize: None,
+                ..Default::default()
             };
             for (point, (x, y)) in [Point { x: 10.0, y: 20.0 }, Point { x: 90.0, y: 80.0 }]
                 .into_iter()

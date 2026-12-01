@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "image_effect_styles.rs"]
 mod styles;
-pub(crate) use styles::sample;
 pub use styles::{ColorFilter, EffectStyles};
+pub(crate) use styles::{sample, sample_rgba};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EdgeStyle {

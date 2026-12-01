@@ -537,6 +537,7 @@ pub enum Icon {
     Volume,
     Timer,
     Scan,
+    PrivacyScan,
     Library,
     Album,
     View,
@@ -794,7 +795,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
             );
             p.circle_stroke(point(0.50, 0.56), size * 0.17, s);
         }
-        Icon::Scan => {
+        Icon::Scan | Icon::PrivacyScan => {
             for (corner, x, y) in [
                 (r.left_top(), 1., 1.),
                 (r.right_top(), -1., 1.),
@@ -808,6 +809,25 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                         corner + Vec2::new(0., y * size * 0.27),
                     ],
                     s,
+                );
+            }
+            if matches!(kind, Icon::PrivacyScan) {
+                p.line(
+                    vec![
+                        point(0.37, 0.48),
+                        point(0.37, 0.35),
+                        point(0.44, 0.28),
+                        point(0.56, 0.28),
+                        point(0.63, 0.35),
+                        point(0.63, 0.48),
+                    ],
+                    s,
+                );
+                p.rect_stroke(
+                    Rect::from_min_max(point(0.29, 0.48), point(0.71, 0.78)),
+                    2,
+                    s,
+                    egui::StrokeKind::Middle,
                 );
             }
         }

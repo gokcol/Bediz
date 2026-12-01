@@ -125,7 +125,7 @@ pub(super) fn item(
     })
     .inner
 }
-fn icon_item(ui: &mut egui::Ui, label: &str, icon: MenuIcon) -> egui::Response {
+pub(super) fn icon_item(ui: &mut egui::Ui, label: &str, icon: MenuIcon) -> egui::Response {
     let response = ui.add_sized([28., 24.], egui::Button::new(""));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -313,6 +313,7 @@ impl EditorState {
                 ui.close();
             }
         });
+        self.rotation_menu_item(ui, document, rotation_ui::Target::Canvas);
         ui.horizontal(|ui| {
             ui.label("Flip:");
             for (horizontal, label) in [(true, "Flip horizontal"), (false, "Flip vertical")] {
@@ -448,6 +449,9 @@ impl EditorState {
         }
         ui.separator();
         if self.area.is_some() || self.selected.is_some() {
+            if self.can_rotate_region() {
+                self.rotation_menu_item(ui, document, rotation_ui::Target::Region);
+            }
             if self.can_adjust_pixels()
                 && item(
                     ui,

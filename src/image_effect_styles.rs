@@ -172,6 +172,10 @@ impl EffectStyles {
 
 // Interpolate premultiplied channels to avoid dark fringes on transparent edges.
 pub(crate) fn sample(source: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
+    sample_rgba(source, x, y, false)
+}
+
+pub(crate) fn sample_rgba(source: &RgbaImage, x: f32, y: f32, premultiplied: bool) -> Rgba<u8> {
     if !x.is_finite()
         || !y.is_finite()
         || x < -1.
@@ -198,16 +202,12 @@ pub(crate) fn sample(source: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
         let alpha = p[3] as f32 * weight;
         sum[3] += alpha;
         for c in 0..3 {
-            sum[c] += p[c] as f32 * alpha;
+            sum[c] += p[c] as f32 * if premultiplied { weight } else { alpha };
         }
     }
     if sum[3] < 0.5 {
         return Rgba([0; 4]);
     }
-    Rgba([
-        (sum[0] / sum[3]).round() as u8,
-        (sum[1] / sum[3]).round() as u8,
-        (sum[2] / sum[3]).round() as u8,
-        sum[3].round() as u8,
-    ])
+    let divisor = if premultiplied { 1. } else { sum[3] };
+    Rgba([0, 1, 2, 3].map(|c| (sum[c] / if c == 3 { 1. } else { divisor }).round() as u8))
 }

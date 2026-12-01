@@ -26,6 +26,7 @@ pub struct PixelRect {
 pub struct FourCornerSelection {
     canvas: PixelRect,
     corners: [[f64; 2]; 4],
+    angle: i32,
 }
 
 impl FourCornerSelection {
@@ -56,7 +57,50 @@ impl FourCornerSelection {
         if !turns.iter().all(|&turn| turn > 0.) && !turns.iter().all(|&turn| turn < 0.) {
             return None;
         }
-        Some(Self { canvas, corners })
+        Some(Self {
+            canvas,
+            corners,
+            angle: 0,
+        })
+    }
+
+    pub(crate) fn top_edge(self) -> usize {
+        let horizontal = |i| {
+            let [dx, dy] = self.edge(i);
+            dx.abs() / dx.hypot(dy)
+        };
+        let a = usize::from(horizontal(0) + horizontal(2) < horizontal(1) + horizontal(3));
+        let b = a + 2;
+        let height = |i: usize| self.corners[i][1] + self.corners[(i + 1) % 4][1];
+        if height(a) <= height(b) { a } else { b }
+    }
+
+    fn edge(self, i: usize) -> [f64; 2] {
+        let a = self.corners[i];
+        let b = self.corners[(i + 1) % 4];
+        [b[0] - a[0], b[1] - a[1]]
+    }
+
+    pub(crate) fn align_edge(mut self, i: usize) -> Self {
+        let [ax, ay] = self.edge(0);
+        let [bx, by] = self.edge(1);
+        let winding = (ax * by - ay * bx).signum();
+        let [dx, dy] = self.edge(i);
+        self.angle =
+            crate::rotation::degrees(-(winding * dy).atan2(winding * dx).to_degrees() as f32);
+        self
+    }
+
+    pub(crate) fn angle(self) -> i32 {
+        self.angle
+    }
+
+    pub(crate) fn corners(self) -> [[f64; 2]; 4] {
+        self.corners
+    }
+
+    pub(crate) fn canvas(self) -> PixelRect {
+        self.canvas
     }
 
     /// Keep the enclosing canvas and copy the source bytes inside the outline.
@@ -102,7 +146,7 @@ impl FourCornerSelection {
             }
         }
         if copied {
-            Ok(result)
+            crate::rotation::pixels(result, self.angle)
         } else {
             Err("The four-corner selection is too small. Move its corners farther apart.".into())
         }
@@ -351,6 +395,29 @@ mod tests {
         let mut crossing = corners;
         crossing.swap(1, 2);
         assert!(FourCornerSelection::from_view(crossing, canvas, [12., 10.], size).is_none());
+    }
+
+    #[test]
+    fn four_corner_alignment_levels_the_chosen_edge_in_either_winding() {
+        let size = [80, 60];
+        let image = RgbaImage::from_pixel(size[0], size[1], image::Rgba([20, 80, 150, 255]));
+        let corners = [[15., 10.], [55., 20.], [58., 42.], [10., 34.]];
+        for corners in [corners, [corners[2], corners[1], corners[0], corners[3]]] {
+            let selection =
+                FourCornerSelection::from_view(corners, [[8., 8.], [60., 45.]], [80., 60.], size)
+                    .unwrap();
+            assert_eq!(selection.angle(), 0);
+            let top = selection.top_edge();
+            let aligned = selection.align_edge(top);
+            assert_eq!(aligned.angle(), -14_036);
+            let [dx, dy] = selection.edge(top);
+            let leveled = crate::rotation::Rotation::new(aligned.angle())
+                .vector(eframe::egui::vec2(dx as f32, dy as f32));
+            assert!(leveled.y.abs() < 0.001);
+            let pixels = aligned.crop(&image).unwrap();
+            assert_eq!(pixels.get_pixel(0, 0).0, [0; 4]);
+            assert!(pixels.pixels().any(|p| p.0 == [20, 80, 150, 255]));
+        }
     }
     #[test]
     fn multiple_regions_keep_positions_alpha_and_zero_all_gap_pixels() {
