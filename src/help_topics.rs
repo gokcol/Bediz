@@ -154,6 +154,29 @@ pub(super) const LESSONS: &[Lesson] = &[
     },
     Lesson {
         chapter: Capture,
+        title: "Capture a wide panorama",
+        overview: "Stitch a horizontally scrolling spreadsheet, diagram, or timeline into one image.",
+        steps: &[
+            step(
+                "Frame the content",
+                "Choose Region or Window and select the visible area. Click the Panorama icon beside Scrolling capture.",
+            ),
+            step(
+                "Pan left or right",
+                "Move in small steps and keep about half of the previous view visible. Keep the zoom and viewport size steady. The preview grows as Bediz finds new columns.",
+            ),
+            step(
+                "Check the preview and finish",
+                "If alignment stops, pan back to the last area Bediz matched and resume. Choose Done to send the panorama to the selected capture destination.",
+            ),
+        ],
+        tip: Some(
+            "For a window with a fixed sidebar or pinned columns, draw a Region around the part that scrolls. Turn off Capture immediately after selection if you need time to choose Panorama.",
+        ),
+        show_shortcut: false,
+    },
+    Lesson {
+        chapter: Capture,
         title: "Extract text from the screen",
         overview: "Copy text from a screenshot, scanned page, or an app that prevents normal text selection.",
         steps: &[

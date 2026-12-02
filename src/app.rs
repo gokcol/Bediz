@@ -45,7 +45,7 @@ use crate::{
     storage::{self, Settings},
 };
 use capture_output::CaptureOutput;
-use capture_session::{CapturedFrame, ScrollSession, SelectionSession};
+use capture_session::{CapturedFrame, ScrollMode, ScrollSession, SelectionSession};
 use chrono::{DateTime, Local};
 use eframe::egui::{
     self, Color32, Pos2, Rect, Stroke, Vec2, ViewportCommand, viewport::WindowLevel,
@@ -957,7 +957,7 @@ impl MyImageApp {
             return;
         }
         if selection.mode == capture::CaptureMode::Scrolling {
-            self.start_scroll_session(ctx, selection, rect);
+            self.start_scroll_session(ctx, selection, rect, ScrollMode::Vertical);
             return;
         }
         if selection.mode == capture::CaptureMode::Video {
@@ -1561,8 +1561,8 @@ impl MyImageApp {
                         continue;
                     };
                     self.capture_cancel = None;
-                    match result {
-                        Ok(image) if request.scrolling => self.start_window_scroll(
+                    match (result, request.scroll) {
+                        (Ok(image), Some(mode)) => self.start_window_scroll(
                             ctx,
                             display,
                             request.id,
@@ -1570,12 +1570,13 @@ impl MyImageApp {
                                 crop: request.crop,
                                 bounds,
                                 return_hidden,
+                                mode,
                             },
                             image,
                             at,
                         ),
-                        Ok(image) => self.save_captured_image(ctx, image, at),
-                        Err(error) => {
+                        (Ok(image), None) => self.save_captured_image(ctx, image, at),
+                        (Err(error), _) => {
                             self.restore_window(ctx, false);
                             self.error = Some(error);
                             if !self.capture_keeps_workspace() {
@@ -1595,19 +1596,21 @@ impl MyImageApp {
                     if let Some(session) = &mut self.scroll_session {
                         match result {
                             Ok(true) => {
-                                session.message =
-                                    "Section added. Keep scrolling down, or choose Done.".into();
+                                session.message = match session.mode {
+                                    ScrollMode::Panorama => {
+                                        "Panorama extended. Keep panning, or choose Done."
+                                    }
+                                    ScrollMode::Vertical => {
+                                        "Section added. Keep scrolling down, or choose Done."
+                                    }
+                                }
+                                .into();
                                 session.texture = None;
                                 session.single_frame_warning = false;
                             }
                             Ok(false) => {
                                 if !session.paused {
-                                    session.message = if session.captures_whole_window() {
-                                        "Scroll each pane down in turn. Done combines them."
-                                    } else {
-                                        "Scroll down slowly. Sections are collected automatically."
-                                    }
-                                    .into();
+                                    session.message = session.guidance().into();
                                 }
                             }
                             Err(error) => {
@@ -1621,7 +1624,7 @@ impl MyImageApp {
                         if final_sample && failed {
                             session.finish_requested = false;
                             session.message.push_str(
-                                " Resume to retry, or Finish to keep the accepted sections.",
+                                " Resume to retry, or choose Done to keep the accepted sections.",
                             );
                         }
                         finish = session.finish_requested && final_sample;

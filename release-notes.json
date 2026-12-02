@@ -1,8 +1,9 @@
 {
   "version": "4.2.0",
-  "build": 203,
+  "build": 204,
   "store_version": "4.2.3.0",
   "changes": [
+    "Choose Panorama after selecting a Region or Window to stitch a wide screenshot. Pan left or right with overlapping views and choose Done when the preview contains what you need.",
     "Find private details now scans overlapping areas on larger images to catch more small and angled faces. The scan is easier to find at the top of Blur Properties, with a teal scan-and-lock icon.",
     "Choose Image → Rotate canvas to align the whole composition horizontally or vertically from a straight edge bordering transparency. Preview the turn in Properties and apply it with the layers still editable.",
     "Draw a region and choose More → Rotate selection. In the Properties panel, drag the preview, enter an angle, or align a straight edge bordering transparency horizontally or vertically. Choose the affected layers and apply the rotation when it looks right.",

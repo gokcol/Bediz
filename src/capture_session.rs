@@ -606,23 +606,58 @@ enum SelectionAction {
     Regions(Vec<selection::PixelRect>),
     FourCorners(selection::FourCornerSelection),
     Region(selection::PixelRect),
-    Scroll(selection::PixelRect),
+    Scroll(selection::PixelRect, ScrollMode),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScrollMode {
+    Vertical,
+    Panorama,
+}
+
+impl ScrollMode {
+    fn guidance(self, whole_window: bool) -> &'static str {
+        match self {
+            Self::Panorama => {
+                "Scroll left or right slowly. Keep about half the previous view visible."
+            }
+            Self::Vertical if whole_window => "Scroll each pane down in turn. Done combines them.",
+            Self::Vertical => "Scroll down slowly. Sections are collected automatically.",
+        }
+    }
+
+    fn minimum_size(self) -> (u32, u32) {
+        match self {
+            Self::Vertical => (32, 48),
+            Self::Panorama => (48, 32),
+        }
+    }
+
+    fn stitcher(self, image: image::RgbaImage, whole_window: bool) -> Stitcher {
+        match self {
+            Self::Panorama => Stitcher::panorama(image, whole_window),
+            Self::Vertical if whole_window => Stitcher::window(image),
+            Self::Vertical => Stitcher::region(image),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WindowCaptureRequest {
     pub id: u32,
     pub crop: Option<[f32; 4]>,
-    pub scrolling: bool,
+    pub scroll: Option<ScrollMode>,
 }
 
 pub(super) struct WindowScrollArea {
     pub crop: Option<[f32; 4]>,
     pub bounds: Rect,
     pub return_hidden: bool,
+    pub mode: ScrollMode,
 }
 
 pub(super) struct ScrollSession {
+    pub mode: ScrollMode,
     display: DisplayInfo,
     rect: selection::PixelRect,
     capture_size: (u32, u32),
@@ -796,7 +831,9 @@ impl MyImageApp {
                     });
                 }
                 SelectionAction::Region(rect) => self.accept_selection(ctx, screen, rect),
-                SelectionAction::Scroll(rect) => self.start_scroll_session(ctx, screen, rect),
+                SelectionAction::Scroll(rect, mode) => {
+                    self.start_scroll_session(ctx, screen, rect, mode)
+                }
             }
         } else {
             self.selection = Some(session);
@@ -897,7 +934,7 @@ impl MyImageApp {
         let mut accepted = None;
         let mut accepted_four_corners = None;
         let mut cancel = false;
-        let mut scroll = false;
+        let mut scroll = None;
         let mut accepted_regions = Vec::new();
         let mut window = None;
         // Place the controller before the canvas so its hit region takes priority.
@@ -1045,14 +1082,21 @@ impl MyImageApp {
                                     }
                                 }
                                 if matches!(mode, CaptureMode::Region | CaptureMode::Window) && selection.four_corners.is_none() {
-                                    let response = ui.add_enabled_ui(selection.drag.bounds().is_some(), |ui| {
+                                    ui.add_enabled_ui(selection.drag.bounds().is_some(), |ui| {
                                         let response = ui.add_sized([30., 30.], egui::Button::new(""));
                                         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Scrolling capture"));
                                         crate::capture_panel::mode_icon(ui.painter(), CaptureMode::Scrolling,
                                             Rect::from_center_size(response.rect.center(), Vec2::splat(18.)), ui.style().interact(&response).fg_stroke.color);
-                                        response.on_hover_text("Scroll the selected area · Scroll slowly, then choose Done")
-                                    }).inner;
-                                    if response.clicked() { scroll = true; }
+                                        if response.on_hover_text("Scrolling capture · Scroll down, then choose Done").clicked() {
+                                            scroll = Some(ScrollMode::Vertical);
+                                        }
+                                    });
+                                    if selection.drag.bounds().is_some() && !selection.drag.active
+                                        && capture_icon(ui, "Panorama", Icon::Panorama, false)
+                                            .on_hover_text("Scroll left or right to capture a wider image").clicked()
+                                    {
+                                        scroll = Some(ScrollMode::Panorama);
+                                    }
                                 }
                                 let full_video = mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::FullScreen;
                                 let ready = if mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::MultipleWindows {
@@ -1175,7 +1219,7 @@ impl MyImageApp {
         if window_video && !multi_video {
             selection.window_id = video_windows.single;
         }
-        let mut confirm = scroll
+        let mut confirm = scroll.is_some()
             || accepted.take().is_some()
             || (!menu_interaction && ctx.input(|i| i.key_pressed(egui::Key::Enter)));
         egui::CentralPanel::default()
@@ -1546,7 +1590,7 @@ impl MyImageApp {
                 } else if self.settings.capture_on_release && mode == CaptureMode::Window {
                     "Click a window to capture · Tab cycles overlapping windows · Esc cancels"
                 } else if mode == CaptureMode::Window {
-                    if has_selection { "Enter captures · Use Scroll for a longer capture" }
+                    if has_selection { "Enter captures · Scroll or Panorama extends the capture" }
                     else { "Click a window · Tab cycles overlapping windows" }
                 } else if mode == CaptureMode::Scrolling {
                     if has_selection { "Adjust edges, then Start scrolling" }
@@ -1554,7 +1598,7 @@ impl MyImageApp {
                 } else if self.settings.capture_on_release {
                     "Drag and release to capture · M magnifier"
                 } else if has_selection {
-                    "Adjust edges · Enter captures · Use Scroll for a longer capture"
+                    "Adjust edges · Enter captures · Scroll or Panorama extends the capture"
                 } else {
                     "Drag a region or click a window · M magnifier"
                 };
@@ -1566,7 +1610,7 @@ impl MyImageApp {
                         if !draft.is_dragging() {
                             accepted_four_corners = four_corner_area;
                         }
-                    } else if scroll && mode != CaptureMode::Window {
+                    } else if scroll.is_some() && mode != CaptureMode::Window {
                         accepted = chosen.and_then(|rect| selection::selection_to_pixels(
                             [rect.left() - bounds.left(), rect.top() - bounds.top()],
                             [rect.right() - bounds.left(), rect.bottom() - bounds.top()],
@@ -1600,7 +1644,7 @@ impl MyImageApp {
                                 } else {
                                     None
                                 },
-                                scrolling: scroll || mode == CaptureMode::Scrolling,
+                                scroll: scroll.or((mode == CaptureMode::Scrolling).then_some(ScrollMode::Vertical)),
                             });
                         }
                     } else if let Some(rect) = chosen {
@@ -1627,10 +1671,9 @@ impl MyImageApp {
         } else if !accepted_regions.is_empty() {
             Some(SelectionAction::Regions(accepted_regions))
         } else {
-            accepted.map(if scroll {
-                SelectionAction::Scroll
-            } else {
-                SelectionAction::Region
+            accepted.map(|rect| match scroll {
+                Some(mode) => SelectionAction::Scroll(rect, mode),
+                None => SelectionAction::Region(rect),
             })
         }
     }
@@ -1644,11 +1687,7 @@ impl MyImageApp {
         self.pending_capture = Some(selection.return_hidden);
         self.generation += 1;
         let generation = self.generation;
-        let WindowCaptureRequest {
-            id,
-            crop,
-            scrolling,
-        } = request;
+        let WindowCaptureRequest { id, crop, scroll } = request;
         let window = selection.windows.iter().find(|w| w.id == id);
         let bounds = window
             .map(|w| {
@@ -1666,7 +1705,7 @@ impl MyImageApp {
             })
             .unwrap_or(Rect::NOTHING);
         // A moving pointer is not document content and can spoil an overlap.
-        let pointer = self.settings.include_pointer && !scrolling;
+        let pointer = self.settings.include_pointer && scroll.is_none();
         let demo = self.demo;
         let cancel = Arc::new(AtomicBool::new(false));
         self.capture_cancel = Some(cancel.clone());
@@ -1702,7 +1741,7 @@ impl MyImageApp {
                 capture::capture_window(id, pointer)
             };
             let result = result.map(|image| {
-                if demo && scrolling {
+                if demo && scroll.is_some() {
                     image::RgbaImage::from_fn(image.width(), image.height(), demo_scroll_pixel)
                 } else {
                     image
@@ -1725,26 +1764,37 @@ impl MyImageApp {
         ctx: &egui::Context,
         selection: Selection,
         rect: selection::PixelRect,
+        mode: ScrollMode,
     ) {
-        if rect.width < 32 || rect.height < 48 {
-            self.error = Some("Select a scrolling area at least 32 × 48 pixels.".into());
+        let (min_width, min_height) = mode.minimum_size();
+        if rect.width < min_width || rect.height < min_height {
+            self.error = Some(format!(
+                "Select a scrolling area at least {min_width} × {min_height} pixels."
+            ));
             self.restore_window(ctx, false);
             return;
         }
         match selection::crop_selection(&selection.image, rect, CaptureShape::Rectangle, 0) {
-            Ok(image) => {
+            Ok(mut image) => {
+                if self.demo {
+                    // Match the generated scroll samples for the demo viewport.
+                    image = image::RgbaImage::from_fn(rect.width, rect.height, |x, y| {
+                        demo_scroll_pixel(rect.x + x, rect.y + y)
+                    });
+                }
                 let bounds = display_selection_bounds(
                     &selection.display,
                     selection.image.dimensions(),
                     rect,
                 );
                 self.scroll_session = Some(ScrollSession {
+                    mode,
                     capture_size: selection.image.dimensions(),
                     display: selection.display,
                     rect,
                     captured_at: selection.captured_at,
-                    stitcher: Some(Stitcher::region(image)),
-                    message: "Scroll down slowly. Choose Done when you have enough.".into(),
+                    stitcher: Some(mode.stitcher(image, false)),
+                    message: mode.guidance(false).into(),
                     texture: None,
                     placement_frames: 0,
                     demo_offset: 0,
@@ -1789,14 +1839,17 @@ impl MyImageApp {
             width: size.0,
             height: size.1,
         });
-        if rect.width < 32 || rect.height < 48 {
-            self.error = Some("Select a scrolling area at least 32 × 48 pixels.".into());
+        let (min_width, min_height) = area.mode.minimum_size();
+        if rect.width < min_width || rect.height < min_height {
+            self.error = Some(format!(
+                "Select a scrolling area at least {min_width} × {min_height} pixels."
+            ));
             self.restore_window(ctx, false);
             return;
         }
-        let stitcher = if window_crop.is_some() {
+        let pixels = if window_crop.is_some() {
             match selection::crop_selection(&image, rect, CaptureShape::Rectangle, 0) {
-                Ok(area) => Stitcher::region(area),
+                Ok(area) => area,
                 Err(error) => {
                     self.error = Some(error);
                     self.restore_window(ctx, false);
@@ -1804,15 +1857,16 @@ impl MyImageApp {
                 }
             }
         } else {
-            Stitcher::window(image)
+            image
         };
         self.scroll_session = Some(ScrollSession {
+            mode: area.mode,
             display,
             rect,
             capture_size: size,
             captured_at: at,
-            stitcher: Some(stitcher),
-            message: "Scroll each pane down in turn. Done combines them.".into(),
+            stitcher: Some(area.mode.stitcher(pixels, window_crop.is_none())),
+            message: area.mode.guidance(window_crop.is_none()).into(),
             texture: None,
             placement_frames: 0,
             demo_offset: 0,
@@ -1847,11 +1901,16 @@ impl MyImageApp {
         let capture_size = session.capture_size;
         let window_id = session.window_id;
         let window_crop = session.window_crop;
+        let mode = session.mode;
         let final_sample = session.finish_requested;
         let reset = std::mem::take(&mut session.reset_requested);
         let demo = self.demo;
         session.demo_offset += 1;
-        let demo_offset = session.demo_offset.div_ceil(2) * rect.height / 3;
+        let demo_steps = session.demo_offset.div_ceil(2);
+        let (demo_x, demo_y) = match mode {
+            ScrollMode::Vertical => (0, demo_steps * rect.height / 3),
+            ScrollMode::Panorama => (demo_steps * rect.width / 3, 0),
+        };
         let generation = self.generation;
         self.busy = true;
         if window_id.is_none() {
@@ -1866,7 +1925,7 @@ impl MyImageApp {
                     Ok(image::RgbaImage::from_fn(
                         capture_size.0,
                         capture_size.1,
-                        |x, y| demo_scroll_pixel(x, y + demo_offset),
+                        |x, y| demo_scroll_pixel(x + demo_x, y + demo_y),
                     ))
                 } else if let Some(id) = window_id {
                     capture::capture_window(id, false)
@@ -1895,11 +1954,7 @@ impl MyImageApp {
                         None => image,
                     };
                     if std::mem::take(&mut reset) {
-                        stitcher = if area.is_some() {
-                            Stitcher::region(image)
-                        } else {
-                            Stitcher::window(image)
-                        };
+                        stitcher = mode.stitcher(image, area.is_none());
                         Ok(true)
                     } else {
                         stitcher.observe_window(image)
@@ -1931,7 +1986,10 @@ impl MyImageApp {
             session.single_frame_warning = true;
             session.finish_requested = false;
             session.paused = true;
-            session.message = "No additional sections were captured. For a PDF, use continuous scrolling and move down in small steps. Resume to try again, or keep only the visible area.".into();
+            session.message = match session.mode {
+                ScrollMode::Panorama => "No extra width was captured. Resume and pan sideways, or keep only the visible area.",
+                ScrollMode::Vertical => "No additional sections were captured. For a PDF, use continuous scrolling and move down in small steps. Resume to try again, or keep only the visible area.",
+            }.into();
             return;
         }
         let Some(session) = self.scroll_session.take() else {
@@ -1983,7 +2041,11 @@ impl MyImageApp {
             controls_position(screen, selected, control_size),
             control_size,
         );
-        let preview_size = Vec2::new(148., 224.);
+        let preview_size = match session.mode {
+            ScrollMode::Panorama => Vec2::new(264., 132.),
+            ScrollMode::Vertical => Vec2::new(148., 224.),
+        };
+        let preview_image_size = preview_size - Vec2::new(16., 48.);
         let preview = scroll_preview_rect(screen, selected, controls, preview_size);
         let placing = session.placement_frames < 4;
         let look = self.settings.capture_theme.look();
@@ -2034,6 +2096,8 @@ impl MyImageApp {
                             "Finishing…"
                         } else if session.paused {
                             "Paused"
+                        } else if session.mode == ScrollMode::Panorama {
+                            "Panorama"
                         } else {
                             "Scroll slowly ↓"
                         });
@@ -2089,7 +2153,7 @@ impl MyImageApp {
                                 session.message = if session.paused {
                                     "Paused. Done keeps the accepted sections."
                                 } else {
-                                    "Scroll down slowly. Sections are collected automatically."
+                                    session.guidance()
                                 }
                                 .into();
                             }
@@ -2109,7 +2173,11 @@ impl MyImageApp {
         if let Some(stitcher) = &session.stitcher
             && session.texture.is_none()
         {
-            let thumbnail = image::imageops::thumbnail(&stitcher.image, 264, 352);
+            let thumbnail = image::imageops::thumbnail(
+                &stitcher.image,
+                (preview_image_size.x * 2.) as u32,
+                (preview_image_size.y * 2.) as u32,
+            );
             session.texture = Some(load_texture(ctx, "scroll-preview", &thumbnail));
         }
         show_scroll_viewport(ctx, 1, preview, placing, true, |child| {
@@ -2130,7 +2198,7 @@ impl MyImageApp {
                             ui.small("Preview");
                         }
                         let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(132., 176.), egui::Sense::hover());
+                            ui.allocate_exact_size(preview_image_size, egui::Sense::hover());
                         if let Some(texture) = &session.texture {
                             let size = texture.size_vec2();
                             let scale = (rect.width() / size.x).min(rect.height() / size.y);
@@ -2209,8 +2277,9 @@ fn scroll_id(index: usize) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("scroll-capture", index))
 }
 impl ScrollSession {
-    pub fn captures_whole_window(&self) -> bool {
-        self.window_id.is_some() && self.window_crop.is_none()
+    pub fn guidance(&self) -> &'static str {
+        self.mode
+            .guidance(self.window_id.is_some() && self.window_crop.is_none())
     }
     pub fn close(&self, ctx: &egui::Context) {
         for index in 0..6 {
@@ -2398,6 +2467,7 @@ mod tests {
                 width: 400,
                 height: 320,
             },
+            ScrollMode::Vertical,
         );
         app.scroll_session.as_mut().unwrap().paused = true;
         let _ = ctx.run(egui::RawInput::default(), |_| {});
@@ -2697,7 +2767,7 @@ mod tests {
             Some(SelectionAction::Window(WindowCaptureRequest {
                 id: 12,
                 crop: None,
-                scrolling: false,
+                scroll: None,
             })),
         );
         click("Two windows", None);
@@ -2843,7 +2913,7 @@ mod tests {
                 width: 320,
                 height: 300,
             };
-            app.start_scroll_session(&ctx, screen, rect);
+            app.start_scroll_session(&ctx, screen, rect, ScrollMode::Vertical);
             assert!(app.hidden.load(Ordering::Relaxed));
             assert_eq!(app.settings.capture_mode, mode);
             app.capture_scroll_section(&ctx);
@@ -2915,15 +2985,22 @@ mod tests {
     }
 
     #[test]
-    fn window_scroll_button_starts_collection_without_changing_mode() {
-        for return_hidden in [false, true] {
+    fn scrolling_controls_keep_the_selected_capture_mode_and_source() {
+        use CaptureMode::{Region, Window};
+        use ScrollMode::{Panorama, Vertical};
+        for (capture_mode, return_hidden, scroll_mode, label, dimensions) in [
+            (Window, false, Vertical, "Scrolling capture", (400, 400)),
+            (Window, true, Vertical, "Scrolling capture", (400, 400)),
+            (Window, true, Panorama, "Panorama", (533, 300)),
+            (Region, false, Panorama, "Panorama", (533, 300)),
+        ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let mut app =
                 MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
-            app.settings.capture_mode = CaptureMode::Window;
+            app.settings.capture_mode = capture_mode;
             app.settings.capture_on_release = false;
-            let mut screen = test_screens(&ctx, CaptureMode::Window).screens.remove(0);
+            let mut screen = test_screens(&ctx, capture_mode).screens.remove(0);
             screen.return_hidden = return_hidden;
             screen.windows.push(capture::WindowInfo {
                 id: 42,
@@ -2948,7 +3025,8 @@ mod tests {
                     .is_none()
                 );
             }
-            assert_eq!(screen.window_id, Some(42));
+            let window_id = (capture_mode == Window).then_some(42);
+            assert_eq!(screen.window_id, window_id);
             let mut button = None;
             for _ in 0..3 {
                 let output = ctx.run(
@@ -2975,12 +3053,12 @@ mod tests {
                     .nodes
                     .iter()
                     .find_map(|(_, node)| {
-                        (node.label() == Some("Scrolling capture"))
+                        (node.label() == Some(label))
                             .then(|| node.bounds())
                             .flatten()
                     });
             }
-            let button = button.expect("selected Window must offer scrolling");
+            let button = button.expect("a selection must offer the scrolling control");
             let p = Pos2::new(
                 (button.x0 + button.x1) as f32 / 2.,
                 (button.y0 + button.y1) as f32 / 2.,
@@ -2992,13 +3070,23 @@ mod tests {
                 vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
             );
             let action = overlay_frame(&mut app, &ctx, &mut screen, vec![pointer_button(p, false)]);
-            let Some(SelectionAction::Window(request)) = action else {
-                panic!("Window scrolling lost its native target: {action:?}");
-            };
-            assert_eq!(request.id, 42);
-            assert!(request.scrolling);
-            assert_eq!(request.crop, None);
-            app.capture_selected_window(&ctx, screen, request);
+            match (capture_mode, action) {
+                (Window, Some(SelectionAction::Window(request))) => {
+                    assert_eq!(request.id, 42);
+                    assert_eq!(request.scroll, Some(scroll_mode));
+                    assert_eq!(request.crop, None);
+                    app.capture_selected_window(&ctx, screen, request);
+                }
+                (Region, Some(SelectionAction::Scroll(rect, mode))) => {
+                    assert_eq!(mode, scroll_mode);
+                    assert_eq!(
+                        (rect.x, rect.y, rect.width, rect.height),
+                        (100, 80, 400, 300)
+                    );
+                    app.start_scroll_session(&ctx, screen, rect, mode);
+                }
+                (_, other) => panic!("Scrolling lost its selected target: {other:?}"),
+            }
             let until = std::time::Instant::now() + Duration::from_secs(5);
             while app.pending_capture.is_some() && std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
@@ -3007,25 +3095,41 @@ mod tests {
             let session = app
                 .scroll_session
                 .as_ref()
-                .expect("Window scroll must start without changing the saved capture mode");
-            assert_eq!(session.window_id, Some(42));
+                .expect("Scrolling must start without changing the saved capture mode");
+            assert_eq!(session.window_id, window_id);
+            assert_eq!(session.mode, scroll_mode);
             assert_eq!(session.window_crop, None);
-            assert_eq!(session.capture_size, (400, 300));
+            assert_eq!((session.rect.width, session.rect.height), (400, 300));
             assert_eq!(session.return_hidden, return_hidden);
             assert!(
                 app.document.is_none(),
                 "starting scrolling must not deliver a still image"
             );
-            assert_eq!(app.settings.capture_mode, CaptureMode::Window);
+            assert_eq!(app.settings.capture_mode, capture_mode);
             app.capture_scroll_section(&ctx);
             wait_for_scroll_sample(&mut app, &ctx);
             let session = app.scroll_session.as_ref().unwrap();
             assert!(!session.paused);
-            assert_eq!(session.stitcher.as_ref().unwrap().sections, 2);
-            app.cancel_capture(&ctx);
+            let stitcher = session.stitcher.as_ref().unwrap();
+            assert_eq!(stitcher.sections, 2);
+            assert_eq!(stitcher.image.dimensions(), dimensions);
+            if capture_mode == Region {
+                let output = tempfile::tempdir().unwrap();
+                app.settings.output_dir = output.path().to_owned();
+                app.settings.capture_destination = capture::CaptureDestination::Editor;
+                app.finish_scroll_capture(&ctx);
+                wait_for_scroll_sample(&mut app, &ctx);
+                assert!(app.last_path.as_ref().is_some_and(|path| path.is_file()));
+                assert_eq!(
+                    app.document.as_ref().unwrap().image.dimensions(),
+                    dimensions
+                );
+            } else {
+                app.cancel_capture(&ctx);
+                assert_eq!(app.hidden.load(Ordering::Relaxed), return_hidden);
+            }
             assert!(app.scroll_session.is_none());
-            assert_eq!(app.hidden.load(Ordering::Relaxed), return_hidden);
-            assert_eq!(app.settings.capture_mode, CaptureMode::Window);
+            assert_eq!(app.settings.capture_mode, capture_mode);
         }
     }
 
@@ -3044,6 +3148,7 @@ mod tests {
                 width: 320,
                 height: 300,
             },
+            ScrollMode::Vertical,
         );
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         app.desktop_tx.send(DesktopEvent::Reopen).unwrap();
@@ -4045,6 +4150,7 @@ mod tests {
                 crop: Some([0., 0., 1., 1.]),
                 bounds: Rect::from_min_size(Pos2::new(20., 30.), Vec2::new(300., 400.)),
                 return_hidden: false,
+                mode: ScrollMode::Vertical,
             },
             image::RgbaImage::new(300, 400),
             Local::now(),

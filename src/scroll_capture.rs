@@ -1,8 +1,9 @@
-//! Guided vertical capture. Failed/ambiguous matches never modify accepted pixels.
+//! Guided scrolling capture. Failed or ambiguous matches never modify accepted pixels.
 use image::RgbaImage;
 
 #[cfg(test)]
 mod multi_pane_tests;
+mod panorama;
 mod window;
 
 #[derive(Clone)]
@@ -16,6 +17,7 @@ pub struct Stitcher {
     preserve_bounds: bool,
     footer_height: u32,
     window_tracks: Option<window::WindowTracks>,
+    panorama: Option<panorama::Track>,
 }
 impl Stitcher {
     pub fn new(image: RgbaImage) -> Self {
@@ -29,6 +31,7 @@ impl Stitcher {
             preserve_bounds: false,
             footer_height: 0,
             window_tracks: None,
+            panorama: None,
         }
     }
     pub fn window(image: RgbaImage) -> Self {
@@ -67,7 +70,11 @@ impl Stitcher {
             .as_ref()
             .is_some_and(|old| similar_frame(old, &frame));
         self.pending = Some(frame.clone());
-        let result = self.join_window(&frame);
+        let result = if self.panorama.is_some() {
+            self.join_panorama(&frame)
+        } else {
+            self.join_window(&frame)
+        };
         if result.is_err() && !stable {
             Ok(false)
         } else {
@@ -169,33 +176,14 @@ impl Stitcher {
                     .into(),
             );
         }
-        let h = next.height();
         if self.last == next {
             return Ok(false);
         }
-        // A tiny all-white overlap in a PDF margin is not enough evidence to
-        // stitch. Require a useful fraction of the visible page.
-        let mut candidates: Vec<(f64, u32)> = (24.max(h / 4)..h)
-            .map(|overlap| (difference(&self.last, &next, overlap), overlap))
-            .collect();
-        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Refine the strongest offsets using actual edges, not the large blank
-        // margins common in PDFs. Sparse sampling alone can mistake a repeated
-        // line or page margin for an equally good overlap.
-        candidates.truncate(12);
-        for (cost, overlap) in &mut candidates {
-            *cost = edge_difference(&self.last, &next, *overlap);
-        }
-        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (score, overlap) = candidates[0];
-        let ambiguous = candidates
-            .iter()
-            .skip(1)
-            .any(|(cost, other)| overlap.abs_diff(*other) > 3 && *cost < score + 0.6);
-        if !score.is_finite() || score > 12. || ambiguous {
+        let Some(added) = match_offset(&self.last, &next, Axis::Vertical, false) else {
             return Err("Could not align this section. Scroll back to leave at least a third overlapping. Select only the moving content, excluding fixed headers and sidebars.".into());
-        }
-        let added = h - overlap;
+        };
+        let added = added as u32;
+        let overlap = next.height() - added;
         let height = self
             .image
             .height()
@@ -362,16 +350,80 @@ fn moving_regions_with_margin(
         .collect()
 }
 
-fn difference(previous: &RgbaImage, next: &RgbaImage, overlap: u32) -> f64 {
+#[derive(Clone, Copy)]
+enum Axis {
+    Vertical,
+    Horizontal,
+}
+
+impl Axis {
+    fn dimensions(self, image: &RgbaImage) -> (u32, u32) {
+        match self {
+            Self::Vertical => image.dimensions(),
+            Self::Horizontal => (image.height(), image.width()),
+        }
+    }
+
+    fn pixel(self, image: &RgbaImage, across: u32, along: u32) -> &image::Rgba<u8> {
+        match self {
+            Self::Vertical => image.get_pixel(across, along),
+            Self::Horizontal => image.get_pixel(along, across),
+        }
+    }
+}
+
+fn match_offset(
+    previous: &RgbaImage,
+    next: &RgbaImage,
+    axis: Axis,
+    both_directions: bool,
+) -> Option<i32> {
+    let (across, along) = axis.dimensions(next);
+    if across < 32 || along < 48 || previous.dimensions() != next.dimensions() {
+        return None;
+    }
+    // A thin strip or blank margin alone cannot establish a join.
+    let overlaps = 24.max(along / 4)..along;
+    let mut candidates = Vec::with_capacity(overlaps.len() * if both_directions { 2 } else { 1 });
+    for overlap in overlaps {
+        let shift = (along - overlap) as i32;
+        candidates.push((difference(previous, next, axis, overlap), shift));
+        if both_directions {
+            candidates.push((difference(next, previous, axis, overlap), -shift));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Refine the strongest offsets with real edges to distinguish repeated
+    // content and ignore blank areas that otherwise dominate the score.
+    candidates.truncate(12);
+    for (cost, shift) in &mut candidates {
+        let (earlier, later) = if *shift > 0 {
+            (previous, next)
+        } else {
+            (next, previous)
+        };
+        *cost = edge_difference(earlier, later, axis, along - shift.unsigned_abs());
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (score, shift) = candidates[0];
+    let ambiguous = candidates
+        .iter()
+        .skip(1)
+        .any(|(cost, other)| shift.abs_diff(*other) > 3 && *cost < score + 0.6);
+    (score.is_finite() && score <= 12. && !ambiguous).then_some(shift)
+}
+
+fn difference(previous: &RgbaImage, next: &RgbaImage, axis: Axis, overlap: u32) -> f64 {
     let mut total = 0u64;
     let mut count = 0u64;
+    let (across, along) = axis.dimensions(next);
     // Deterministic spread across the overlap; avoid edges and scrollbars.
     for row in 0..64 {
         let y = row * (overlap - 1) / 63;
         for col in 0..48 {
-            let x = (col + 1) * (next.width() - 1) / 49;
-            let a = previous.get_pixel(x, previous.height() - overlap + y);
-            let b = next.get_pixel(x, y);
+            let x = (col + 1) * (across - 1) / 49;
+            let a = axis.pixel(previous, x, along - overlap + y);
+            let b = axis.pixel(next, x, y);
             for c in 0..3 {
                 total += u64::from(a[c].abs_diff(b[c]));
                 count += 1;
@@ -381,19 +433,20 @@ fn difference(previous: &RgbaImage, next: &RgbaImage, overlap: u32) -> f64 {
     total as f64 / count as f64
 }
 
-fn edge_difference(previous: &RgbaImage, next: &RgbaImage, overlap: u32) -> f64 {
+fn edge_difference(previous: &RgbaImage, next: &RgbaImage, axis: Axis, overlap: u32) -> f64 {
     let mut total = 0u64;
     let mut count = 0u64;
-    let offset = previous.height() - overlap;
+    let (across, along) = axis.dimensions(next);
+    let offset = along - overlap;
     // A dense deterministic grid catches small differences such as PDF line
     // numbers. Flat pixels provide no alignment evidence and get no vote.
     for y in (0..overlap - 2).step_by(3) {
-        for x in (2..next.width() - 3).step_by(3) {
-            let a = previous.get_pixel(x, offset + y);
-            let b = next.get_pixel(x, y);
+        for x in (2..across - 3).step_by(3) {
+            let a = axis.pixel(previous, x, offset + y);
+            let b = axis.pixel(next, x, y);
             let edge = |image: &RgbaImage, y, pixel: &image::Rgba<u8>| {
-                let right = image.get_pixel(x + 2, y);
-                let below = image.get_pixel(x, y + 2);
+                let right = axis.pixel(image, x + 2, y);
+                let below = axis.pixel(image, x, y + 2);
                 (0..3).any(|c| pixel[c].abs_diff(right[c]) > 18 || pixel[c].abs_diff(below[c]) > 18)
             };
             if edge(previous, offset + y, a) || edge(next, y, b) {
