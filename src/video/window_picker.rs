@@ -106,7 +106,7 @@ impl WindowPicker {
             (card_height * rows + gap * (rows - 1.)).min((size.y - 206.).clamp(88., 436.));
         let multiple = limit > 1;
         let title = if multiple {
-            "Choose two windows"
+            "Choose windows to record"
         } else {
             "Choose a window"
         };
@@ -242,7 +242,8 @@ impl WindowPicker {
                                 ui,
                                 label,
                                 Icon::View,
-                                self.selected.len() == limit,
+                                (if multiple { 2..=limit } else { 1..=1 })
+                                    .contains(&self.selected.len()),
                                 true,
                             )
                             .clicked()

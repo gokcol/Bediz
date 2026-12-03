@@ -96,7 +96,7 @@ impl CaptureMode {
             Self::Scrolling => {
                 "Click a window or select part of it. Scroll down, then finish. Sections are collected automatically."
             }
-            Self::Video => "Record one window, two windows together, or a full display.",
+            Self::Video => "Record up to four windows together, or a full display.",
             Self::Text => {
                 "Select a screen region and copy its text. No image or project is created."
             }

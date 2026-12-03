@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, vec2};
 use serde::Serialize;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-pub(super) const WINDOW_LIMIT: usize = 2;
+pub(super) const WINDOW_LIMIT: usize = 4;
 pub(crate) const WINDOW_COMPOSITION_SIZE: [u32; 2] = [3840, 2160];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,6 +12,7 @@ enum Layout {
     #[default]
     SideBySide,
     Stacked,
+    Grid,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,11 +112,15 @@ impl Default for WindowSetup {
 
 impl WindowSetup {
     pub(super) fn panel_height(&self) -> f32 {
-        if self.sources.is_empty() { 130. } else { 490. }
+        match self.sources.len() {
+            0 => 130.,
+            1 | 2 => 490.,
+            _ => 590.,
+        }
     }
 
     pub fn ready(&self) -> bool {
-        self.sources.len() >= 2
+        (2..=WINDOW_LIMIT).contains(&self.sources.len())
     }
 
     pub fn contains(&self, id: u32) -> bool {
@@ -142,11 +147,13 @@ impl WindowSetup {
             self.single = self.picker.selected.first().copied();
             return;
         }
+        let previous_count = self.sources.len();
         let mut previous = std::mem::take(&mut self.sources);
         self.sources = self
             .picker
             .selected
             .iter()
+            .take(WINDOW_LIMIT)
             .filter_map(|id| {
                 if let Some(index) = previous.iter().position(|source| source.id == *id) {
                     return Some(previous.remove(index));
@@ -162,6 +169,7 @@ impl WindowSetup {
                 })
             })
             .collect();
+        self.update_layout(previous_count);
     }
 
     pub fn reset(&mut self) {
@@ -276,6 +284,9 @@ impl WindowSetup {
 
         self.update_previews(ui.ctx(), demo);
         ui.horizontal_wrapped(|ui| {
+            if self.sources.len() >= 3 {
+                ui.selectable_value(&mut self.layout, Layout::Grid, "Grid");
+            }
             ui.selectable_value(&mut self.layout, Layout::SideBySide, "Side by side");
             ui.selectable_value(&mut self.layout, Layout::Stacked, "Stacked");
             if self.sources.len() == 2 {
@@ -349,11 +360,21 @@ impl WindowSetup {
             });
         }
         if let Some(index) = remove {
+            let previous_count = self.sources.len();
             self.sources.remove(index);
+            self.update_layout(previous_count);
         } else if let Some(index) = move_up {
             self.sources.swap(index, index - 1);
         }
         change
+    }
+
+    fn update_layout(&mut self, previous_count: usize) {
+        if previous_count < 3 && self.sources.len() >= 3 {
+            self.layout = Layout::Grid;
+        } else if self.sources.len() < 3 && self.layout == Layout::Grid {
+            self.layout = Layout::default();
+        }
     }
 
     fn paint_preview(&self, ui: &mut egui::Ui, output: [u32; 2], tiles: &[WindowTile]) {
@@ -426,7 +447,7 @@ fn grid(width: u32, height: u32, count: usize, layout: Layout, split: u32) -> Ve
         let split_at =
             |length: u32| ((length * split.clamp(30, 70) / 100) & !1).clamp(2, length - 2);
         return match layout {
-            Layout::SideBySide => {
+            Layout::SideBySide | Layout::Grid => {
                 let first = split_at(width);
                 vec![[0, 0, first, height], [first, 0, width - first, height]]
             }
@@ -436,14 +457,21 @@ fn grid(width: u32, height: u32, count: usize, layout: Layout, split: u32) -> Ve
             }
         };
     }
-    let columns = (count as f32).sqrt().ceil() as u32;
-    let rows = (count as u32).div_ceil(columns.max(1));
+    let count = count as u32;
+    let columns = match layout {
+        Layout::SideBySide => count.max(1),
+        Layout::Stacked => 1,
+        Layout::Grid => (count as f32).sqrt().ceil().max(1.) as u32,
+    };
+    let rows = count.div_ceil(columns);
     let edge = |length, index, divisions| (length * index / divisions) & !1;
-    (0..count as u32)
+    (0..count)
         .map(|index| {
-            let x = edge(width, index % columns, columns);
+            // A partial last row fills the available width.
+            let in_row = columns.min(count - index / columns * columns);
+            let x = edge(width, index % columns, in_row);
             let y = edge(height, index / columns, rows);
-            let right = edge(width, index % columns + 1, columns);
+            let right = edge(width, index % columns + 1, in_row);
             let bottom = edge(height, index / columns + 1, rows);
             [x, y, right - x, bottom - y]
         })
@@ -488,9 +516,13 @@ mod tests {
     #[test]
     fn layouts_support_ten_sources_without_overlapping_chroma_blocks() {
         for count in 1..=10 {
-            for layout in [Layout::SideBySide, Layout::Stacked] {
+            for layout in [Layout::SideBySide, Layout::Stacked, Layout::Grid] {
                 let cells = grid(854, 480, count, layout, 65);
                 assert_eq!(cells.len(), count);
+                assert_eq!(
+                    cells.iter().map(|&[_, _, w, h]| w * h).sum::<u32>(),
+                    854 * 480
+                );
                 for (index, &[x, y, w, h]) in cells.iter().enumerate() {
                     assert!([x, y, w, h].into_iter().all(|value| value % 2 == 0));
                     assert!(w > 0 && h > 0 && x + w <= 854 && y + h <= 480);

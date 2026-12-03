@@ -144,8 +144,13 @@ pub(in crate::app) fn show_video_panel(
                 } else {
                     space - 72.
                 };
+                let content_limit = if panel == VideoPanel::Windows {
+                    540.
+                } else {
+                    430.
+                };
                 let (changed, change_windows) = egui::ScrollArea::vertical()
-                    .max_height(content_height.clamp(54., 430.))
+                    .max_height(content_height.clamp(54., content_limit))
                     .auto_shrink([false, true])
                     .show(ui, |ui| match panel {
                         VideoPanel::Recording => {

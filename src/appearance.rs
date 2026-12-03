@@ -537,6 +537,8 @@ pub enum Icon {
     Volume,
     Timer,
     Scan,
+    ScrollCapture,
+    ScrollVertical,
     Panorama,
     PrivacyScan,
     Library,
@@ -713,7 +715,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
     }
     let family = match kind {
         Icon::Open | Icon::OpenProject | Icon::Favorite => Family::Amber,
-        Icon::View | Icon::Eye | Icon::Search | Icon::Album => Family::Teal,
+        Icon::View | Icon::Eye | Icon::Search | Icon::Album | Icon::ScrollCapture => Family::Teal,
         Icon::Create | Icon::Edit | Icon::TextSize => Family::Violet,
         Icon::Home | Icon::Save | Icon::SaveAs => Family::Cobalt,
         _ => Family::Neutral,
@@ -795,6 +797,23 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                 s,
             );
             p.circle_stroke(point(0.50, 0.56), size * 0.17, s);
+        }
+        Icon::ScrollCapture | Icon::ScrollVertical => {
+            let center = point(0.5, 0.5);
+            let directions = [Vec2::Y, -Vec2::Y, Vec2::X, -Vec2::X];
+            let count = if matches!(kind, Icon::ScrollCapture) {
+                4
+            } else {
+                2
+            };
+            for direction in directions.into_iter().take(count) {
+                let tip = center + direction * (size * 0.40);
+                let base = tip - direction * (size * 0.17);
+                let wing = direction.rot90() * (size * 0.15);
+                p.line_segment([center, tip], s);
+                p.line_segment([base + wing, tip], s);
+                p.line_segment([tip, base - wing], s);
+            }
         }
         Icon::Panorama => {
             p.rect_stroke(

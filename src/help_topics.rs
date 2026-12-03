@@ -136,11 +136,15 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Start scrolling capture",
-                "Click the Scrolling capture icon beside Capture. For a window with independently scrolling panes, scroll each pane downward in turn when the capture controller prompts you.",
+                "Choose Scroll Capture → Vertical beside Capture. For a window with independently scrolling panes, scroll each pane downward in turn when the capture controller prompts you.",
             ),
             step(
                 "Scroll in small steps",
                 "Keep about half of the previous view visible so Bediz can line up the overlapping content. Keep the source window and its zoom steady. If matching stalls, scroll back a little and resume.",
+            ),
+            step(
+                "Auto-scroll on Mac",
+                "Choose the up or down arrow to have Bediz scroll the selected window for you. To scroll up, choose an arrow before collecting manual sections. Pause or Resume the scroll, or choose Manual to scroll yourself. Bediz needs Accessibility access for the automatic controls.",
             ),
             step(
                 "Keep the result",
@@ -159,19 +163,23 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Frame the content",
-                "Choose Region or Window and select the visible area. Click the Panorama icon beside Scrolling capture.",
+                "Choose Region or Window and select the visible area. Choose Scroll Capture → Horizontal beside Capture.",
             ),
             step(
                 "Pan left or right",
                 "Move in small steps and keep about half of the previous view visible. Keep the zoom and viewport size steady. The preview grows as Bediz finds new columns.",
             ),
             step(
+                "Auto-scroll on Mac",
+                "Choose the left or right arrow to pan the selected window in small steps. Pause stops movement, Resume continues, and Manual gives you control of the scroll. Bediz needs Accessibility access to move the window’s scrollbar or send a scroll step.",
+            ),
+            step(
                 "Check the preview and finish",
-                "If alignment stops, pan back to the last area Bediz matched and resume. Choose Done to send the panorama to the selected capture destination.",
+                "If you drift up or down, return to the last matched rows. If Bediz paused, return to the last matched view and choose Resume. Choose Done to keep the preview.",
             ),
         ],
         tip: Some(
-            "For a window with a fixed sidebar or pinned columns, draw a Region around the part that scrolls. Turn off Capture immediately after selection if you need time to choose Panorama.",
+            "For a spreadsheet, include the column letters or filled cells. On Mac, granting Bediz Accessibility access in System Settings lets it use the selected app’s scrollbar when available.",
         ),
         show_shortcut: false,
     },
@@ -389,23 +397,23 @@ pub(super) const LESSONS: &[Lesson] = &[
     },
     Lesson {
         chapter: Recording,
-        title: "Record two windows together",
-        overview: "Show two apps in one recording and adjust how each is framed.",
+        title: "Record multiple windows together",
+        overview: "Show up to four windows in one recording and adjust how each is framed.",
         steps: &[
             step(
-                "Choose Two windows",
-                "In Video capture, select Two windows and start the setup. Open the window picker and choose two window previews. Use the title filter if the list is long.",
+                "Choose 2–4 windows",
+                "In Video capture, select 2–4 windows. Choose the window previews from the picker. Use the title filter if the list is long.",
             ),
             step(
                 "Arrange the composite",
-                "Click Arrange windows. Choose a layout, preview both windows, and adjust the options for each window in the arrangement panel.",
+                "Click Arrange windows. Preview the grid, side-by-side, or stacked layout. Adjust each window’s framing, detail, and pointer visibility in the arrangement panel.",
             ),
             step(
                 "Review and record",
-                "Check that both previews show the content you intend to share. Configure the recording’s audio and quality, then click Record. Stop and save when finished.",
+                "Check each preview. Configure the recording’s audio and quality, then click Record. Stop and save when finished.",
             ),
         ],
-        tip: Some("Keep both source windows open throughout the recording."),
+        tip: Some("Keep all selected windows open throughout the recording."),
         show_shortcut: false,
     },
     Lesson {

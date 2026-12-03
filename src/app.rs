@@ -1594,28 +1594,39 @@ impl MyImageApp {
                     let mut collect_final = false;
                     let failed = result.is_err();
                     if let Some(session) = &mut self.scroll_session {
+                        session.clear_pending_pan();
                         match result {
                             Ok(true) => {
-                                session.message = match session.mode {
-                                    ScrollMode::Panorama => {
-                                        "Panorama extended. Keep panning, or choose Done."
-                                    }
-                                    ScrollMode::Vertical => {
-                                        "Section added. Keep scrolling down, or choose Done."
-                                    }
+                                if !session.paused {
+                                    session.message = session.auto_scroll_message().unwrap_or(match session.mode {
+                                        ScrollMode::Panorama => "Panorama extended. Keep panning, or choose Done.",
+                                        ScrollMode::Vertical => "Section added. Keep scrolling down, or choose Done.",
+                                    }).into();
                                 }
-                                .into();
                                 session.texture = None;
                                 session.single_frame_warning = false;
                             }
                             Ok(false) => {
                                 if !session.paused {
-                                    session.message = session.guidance().into();
+                                    session.message = if stitcher.panorama_off_axis() {
+                                        match session.mode {
+                                            ScrollMode::Panorama => "Return to the same rows to continue. Your preview is safe.",
+                                            ScrollMode::Vertical => "Return to the same columns to continue. Your preview is safe.",
+                                        }
+                                    } else if let Some(message) = session.auto_scroll_message() {
+                                        message
+                                    } else {
+                                        session.guidance()
+                                    }
+                                    .into();
                                 }
                             }
                             Err(error) => {
                                 session.message = error;
                                 session.paused = true;
+                                if session.auto_scroll_message().is_some() {
+                                    session.texture = None;
+                                }
                             }
                         }
                         session.stitcher = Some(*stitcher);
@@ -1627,7 +1638,8 @@ impl MyImageApp {
                                 " Resume to retry, or choose Done to keep the accepted sections.",
                             );
                         }
-                        finish = session.finish_requested && final_sample;
+                        finish = session.finish_requested
+                            && (final_sample || session.auto_scroll_message().is_some());
                         collect_final = session.finish_requested && !finish;
                     }
                     if finish {

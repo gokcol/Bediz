@@ -150,9 +150,9 @@ impl VideoTarget {
                 ),
                 (
                     Self::MultipleWindows,
-                    "Two windows",
+                    "2–4 windows",
                     Some(Icon::Layers),
-                    "Record two windows together in one video",
+                    "Record two to four windows together in one video",
                 ),
                 (
                     Self::FullScreen,

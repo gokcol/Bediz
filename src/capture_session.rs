@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::scroll_capture::{ScrollDirection, settled_pan_frames, transpose};
 use crate::{capture::CaptureMode, capture_magnifier::CAPTURE_ACCENT, scroll_capture::Stitcher};
 
 #[path = "four_corner_capture.rs"]
@@ -619,7 +621,7 @@ impl ScrollMode {
     fn guidance(self, whole_window: bool) -> &'static str {
         match self {
             Self::Panorama => {
-                "Scroll left or right slowly. Keep about half the previous view visible."
+                "Pan left or right along the same rows. Keep about half the view visible."
             }
             Self::Vertical if whole_window => "Scroll each pane down in turn. Done combines them.",
             Self::Vertical => "Scroll down slowly. Sections are collected automatically.",
@@ -667,6 +669,14 @@ pub(super) struct ScrollSession {
     pub texture: Option<egui::TextureHandle>,
     pub window_id: Option<u32>,
     window_crop: Option<selection::PixelRect>,
+    #[cfg(target_os = "macos")]
+    pan_signals: Option<crate::capture_window::panorama::Signals>,
+    #[cfg(target_os = "macos")]
+    auto_pan: Option<ScrollDirection>,
+    #[cfg(target_os = "macos")]
+    pending_pan_stop: Option<Arc<AtomicBool>>,
+    #[cfg(target_os = "macos")]
+    vertical_auto_track: bool,
     bounds: Rect,
     return_hidden: bool,
     reset_requested: bool,
@@ -1082,21 +1092,33 @@ impl MyImageApp {
                                     }
                                 }
                                 if matches!(mode, CaptureMode::Region | CaptureMode::Window) && selection.four_corners.is_none() {
-                                    ui.add_enabled_ui(selection.drag.bounds().is_some(), |ui| {
-                                        let response = ui.add_sized([30., 30.], egui::Button::new(""));
-                                        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Scrolling capture"));
-                                        crate::capture_panel::mode_icon(ui.painter(), CaptureMode::Scrolling,
-                                            Rect::from_center_size(response.rect.center(), Vec2::splat(18.)), ui.style().interact(&response).fg_stroke.color);
-                                        if response.on_hover_text("Scrolling capture · Scroll down, then choose Done").clicked() {
-                                            scroll = Some(ScrollMode::Vertical);
-                                        }
+                                    ui.add_enabled_ui(selection.drag.bounds().is_some() && !selection.drag.active, |ui| {
+                                        let button = ui.add_sized([44., 30.], egui::Button::new("     ▾"));
+                                        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), "Scroll Capture"));
+                                        let ink = ui.style().interact(&button).fg_stroke.color;
+                                        appearance::icon(ui.painter(), button.rect.left_center() + Vec2::new(14., 0.),
+                                            Icon::ScrollCapture, ink, 20.);
+                                        egui::Popup::menu(&button).frame(egui::Frame::popup(ui.style())
+                                            .fill(look.palette.surface).stroke(Stroke::new(1., look.palette.border)))
+                                            .width(136.).show(|ui| {
+                                                ui.set_width(136.);
+                                                for (direction, label, tip) in [
+                                                    (ScrollMode::Vertical, "Vertical", "Scroll along rows for a taller image"),
+                                                    (ScrollMode::Panorama, "Horizontal", "Pan left or right for a wider image"),
+                                                ] {
+                                                    if crate::capture_panel::capture_menu_item(ui, label, false, look.palette, |painter, at, ink| {
+                                                        match direction {
+                                                            ScrollMode::Vertical => appearance::icon(painter, at, Icon::ScrollVertical, ink, 15.),
+                                                            ScrollMode::Panorama => appearance::icon(painter, at, Icon::Panorama, ink, 15.),
+                                                        }
+                                                    }).on_hover_text(tip).clicked() {
+                                                        scroll = Some(direction);
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                        button.on_hover_text("Scroll Capture · Choose vertical or horizontal");
                                     });
-                                    if selection.drag.bounds().is_some() && !selection.drag.active
-                                        && capture_icon(ui, "Panorama", Icon::Panorama, false)
-                                            .on_hover_text("Scroll left or right to capture a wider image").clicked()
-                                    {
-                                        scroll = Some(ScrollMode::Panorama);
-                                    }
                                 }
                                 let full_video = mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::FullScreen;
                                 let ready = if mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::MultipleWindows {
@@ -1571,7 +1593,7 @@ impl MyImageApp {
                         if video_windows.ready() {
                             "Adjust each window or choose Record"
                         } else {
-                            "Open Choose windows to pick two thumbnails"
+                        "Choose two to four windows to record together"
                         }
                     } else if free {
                         "Drag the webcam circle to position it · Record or Enter starts video · Esc cancels"
@@ -1590,7 +1612,7 @@ impl MyImageApp {
                 } else if self.settings.capture_on_release && mode == CaptureMode::Window {
                     "Click a window to capture · Tab cycles overlapping windows · Esc cancels"
                 } else if mode == CaptureMode::Window {
-                    if has_selection { "Enter captures · Scroll or Panorama extends the capture" }
+                    if has_selection { "Enter captures · Scroll Capture extends the selected window" }
                     else { "Click a window · Tab cycles overlapping windows" }
                 } else if mode == CaptureMode::Scrolling {
                     if has_selection { "Adjust edges, then Start scrolling" }
@@ -1598,7 +1620,7 @@ impl MyImageApp {
                 } else if self.settings.capture_on_release {
                     "Drag and release to capture · M magnifier"
                 } else if has_selection {
-                    "Adjust edges · Enter captures · Scroll or Panorama extends the capture"
+                    "Adjust edges · Enter captures · Scroll Capture extends the selection"
                 } else {
                     "Drag a region or click a window · M magnifier"
                 };
@@ -1787,6 +1809,27 @@ impl MyImageApp {
                     selection.image.dimensions(),
                     rect,
                 );
+                #[cfg(target_os = "macos")]
+                let pan_signals = (!self.demo)
+                    .then(|| {
+                        let window = selection
+                            .windows
+                            .iter()
+                            .find(|w| {
+                                Rect::from_min_size(
+                                    Pos2::new(w.x as f32, w.y as f32),
+                                    Vec2::new(w.width as f32, w.height as f32),
+                                )
+                                .contains(bounds.center())
+                            })
+                            .map(|w| w.id);
+                        crate::capture_window::panorama::Signals::start(
+                            window,
+                            bounds,
+                            mode == ScrollMode::Panorama,
+                        )
+                    })
+                    .flatten();
                 self.scroll_session = Some(ScrollSession {
                     mode,
                     capture_size: selection.image.dimensions(),
@@ -1800,6 +1843,14 @@ impl MyImageApp {
                     demo_offset: 0,
                     window_id: None,
                     window_crop: None,
+                    #[cfg(target_os = "macos")]
+                    pan_signals,
+                    #[cfg(target_os = "macos")]
+                    auto_pan: None,
+                    #[cfg(target_os = "macos")]
+                    pending_pan_stop: None,
+                    #[cfg(target_os = "macos")]
+                    vertical_auto_track: false,
                     bounds,
                     return_hidden: selection.return_hidden,
                     reset_requested: false,
@@ -1872,6 +1923,22 @@ impl MyImageApp {
             demo_offset: 0,
             window_id: Some(id),
             window_crop,
+            #[cfg(target_os = "macos")]
+            pan_signals: (!self.demo)
+                .then(|| {
+                    crate::capture_window::panorama::Signals::start(
+                        Some(id),
+                        area.bounds,
+                        area.mode == ScrollMode::Panorama,
+                    )
+                })
+                .flatten(),
+            #[cfg(target_os = "macos")]
+            auto_pan: None,
+            #[cfg(target_os = "macos")]
+            pending_pan_stop: None,
+            #[cfg(target_os = "macos")]
+            vertical_auto_track: false,
             bounds: area.bounds,
             return_hidden: area.return_hidden,
             reset_requested: false,
@@ -1904,6 +1971,72 @@ impl MyImageApp {
         let mode = session.mode;
         let final_sample = session.finish_requested;
         let reset = std::mem::take(&mut session.reset_requested);
+        #[cfg(target_os = "macos")]
+        if mode == ScrollMode::Vertical && !session.paused && !final_sample {
+            if reset {
+                session.vertical_auto_track = false;
+            } else if session.auto_pan.is_none()
+                && session.vertical_auto_track
+                && stitcher.sections == 1
+            {
+                stitcher = mode.stitcher(
+                    transpose(&stitcher.image),
+                    window_id.is_some() && window_crop.is_none(),
+                );
+                session.vertical_auto_track = false;
+            } else if session.auto_pan.is_some()
+                && !session.vertical_auto_track
+                && stitcher.sections == 1
+                && session
+                    .pan_signals
+                    .as_ref()
+                    .is_some_and(crate::capture_window::panorama::Signals::can_step)
+            {
+                stitcher = Stitcher::panorama(
+                    transpose(&stitcher.image),
+                    window_id.is_some() && window_crop.is_none(),
+                );
+                session.vertical_auto_track = true;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let vertical_auto_track = session.vertical_auto_track;
+        #[cfg(target_os = "macos")]
+        let sampler = session
+            .pan_signals
+            .as_ref()
+            .map(crate::capture_window::panorama::Signals::sampler);
+        let pan_sample = move || {
+            #[cfg(target_os = "macos")]
+            if let Some(sampler) = &sampler {
+                let pan = sampler();
+                return if vertical_auto_track {
+                    pan.transposed()
+                } else {
+                    pan
+                };
+            }
+            crate::scroll_capture::PanSample::default()
+        };
+        #[cfg(target_os = "macos")]
+        let auto_pan = session
+            .auto_pan
+            .filter(|_| !session.paused && !final_sample && !reset)
+            .map(|direction| {
+                let stop = Arc::new(AtomicBool::new(false));
+                session.pending_pan_stop = Some(stop.clone());
+                let stepper = session
+                    .pan_signals
+                    .as_ref()
+                    .map(crate::capture_window::panorama::Signals::stepper);
+                let length = if direction.horizontal() {
+                    session.bounds.width()
+                } else {
+                    session.bounds.height()
+                };
+                let points = (length / 4.).round().clamp(10., 100.) as i32;
+                (direction, stop, stepper, points)
+            });
         let demo = self.demo;
         session.demo_offset += 1;
         let demo_steps = session.demo_offset.div_ceil(2);
@@ -1933,29 +2066,96 @@ impl MyImageApp {
                     capture::capture_display(display.id, false)
                 }
             };
+            let sample_frame = || {
+                let image = capture()?;
+                if image.dimensions() != capture_size {
+                    return Err(
+                        "The capture area changed size. Choose Done and start another capture."
+                            .into(),
+                    );
+                }
+                let area = if window_id.is_some() {
+                    window_crop
+                } else {
+                    Some(rect)
+                };
+                let image = if let Some(rect) = area {
+                    selection::crop_selection(&image, rect, CaptureShape::Rectangle, 0)?
+                } else {
+                    image
+                };
+                #[cfg(target_os = "macos")]
+                if vertical_auto_track {
+                    return Ok(transpose(&image));
+                }
+                Ok(image)
+            };
+            #[cfg(target_os = "macos")]
+            if let Some((direction, stop, stepper, points)) = auto_pan {
+                let result = (|| {
+                    if stop.load(Ordering::Acquire) {
+                        return Ok(false);
+                    }
+                    let stepper = stepper.ok_or("Auto-scroll needs a visible window and Bediz Accessibility access. Manual panning is available.")?;
+                    let baseline = sample_frame()?;
+                    let follows_manual = mode == ScrollMode::Vertical && !vertical_auto_track;
+                    if follows_manual {
+                        if direction == ScrollDirection::Up {
+                            return Err("Choose Done to keep this capture. Start a new capture to auto-scroll up.".into());
+                        }
+                        stitcher.observe_down_step(&baseline)?;
+                    } else {
+                        stitcher.verify_pan_anchor(&baseline, pan_sample())?;
+                    }
+                    if !stepper(direction, points, stop)? {
+                        return Ok(false);
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                    let mut previous = sample_frame()?;
+                    for _ in 0..4 {
+                        std::thread::sleep(Duration::from_millis(120));
+                        let current = sample_frame()?;
+                        if settled_pan_frames(&previous, &current) {
+                            return if follows_manual {
+                                if stitcher.observe_down_step(&current)? {
+                                    Ok(true)
+                                } else {
+                                    Err("No new rows matched. Choose Manual or Done.".into())
+                                }
+                            } else {
+                                stitcher.observe_pan_step(&current, pan_sample(), direction)
+                            };
+                        }
+                        previous = current;
+                    }
+                    Err(
+                        "The scroll did not settle. Return to the last matched view, then Resume."
+                            .into(),
+                    )
+                })();
+                let _ = tx.send(WorkEvent::ScrollSection(
+                    generation,
+                    Box::new(stitcher),
+                    result,
+                    false,
+                ));
+                crate::runtime::wake_root(&ctx);
+                return;
+            }
             let mut reset = reset;
             let mut observe = || {
-                capture().and_then(|image| {
-                    if image.dimensions() != capture_size {
-                        return Err(
-                            "The capture area changed size. Choose Done and start another capture."
-                                .into(),
-                        );
+                sample_frame().and_then(|image| {
+                    #[cfg(target_os = "macos")]
+                    if vertical_auto_track {
+                        return stitcher.observe(image, pan_sample());
                     }
-                    let area = if window_id.is_some() {
-                        window_crop
-                    } else {
-                        Some(rect)
-                    };
-                    let image = match area {
-                        Some(rect) => {
-                            selection::crop_selection(&image, rect, CaptureShape::Rectangle, 0)?
-                        }
-                        None => image,
-                    };
                     if std::mem::take(&mut reset) {
-                        stitcher = mode.stitcher(image, area.is_none());
+                        stitcher =
+                            mode.stitcher(image, window_id.is_some() && window_crop.is_none());
+                        stitcher.reset_pan_anchor(pan_sample());
                         Ok(true)
+                    } else if mode == ScrollMode::Panorama {
+                        stitcher.observe(image, pan_sample())
                     } else {
                         stitcher.observe_window(image)
                     }
@@ -1987,7 +2187,7 @@ impl MyImageApp {
             session.finish_requested = false;
             session.paused = true;
             session.message = match session.mode {
-                ScrollMode::Panorama => "No extra width was captured. Resume and pan sideways, or keep only the visible area.",
+                ScrollMode::Panorama => "No extra width was captured. Resume and pan sideways, or keep the visible area. For spreadsheets, select the column letters or filled cells.",
                 ScrollMode::Vertical => "No additional sections were captured. For a PDF, use continuous scrolling and move down in small steps. Resume to try again, or keep only the visible area.",
             }.into();
             return;
@@ -1998,7 +2198,14 @@ impl MyImageApp {
         session.close(ctx);
         self.generation += 1;
         if let Some(stitcher) = session.stitcher {
-            self.save_captured_image(ctx, stitcher.image, session.captured_at);
+            let image = stitcher.image;
+            #[cfg(target_os = "macos")]
+            let image = if session.vertical_auto_track {
+                transpose(&image)
+            } else {
+                image
+            };
+            self.save_captured_image(ctx, image, session.captured_at);
         }
     }
 
@@ -2092,15 +2299,73 @@ impl MyImageApp {
                                 |(_, title)| format!("Add to {title}"),
                             ))
                             .clicked();
-                        ui.label(if session.finish_requested {
-                            "Finishing…"
-                        } else if session.paused {
-                            "Paused"
-                        } else if session.mode == ScrollMode::Panorama {
-                            "Panorama"
-                        } else {
-                            "Scroll slowly ↓"
-                        });
+                        #[cfg(target_os = "macos")]
+                        {
+                            ui.add_enabled_ui(!session.finish_requested, |ui| {
+                                ui.small("Auto-scroll");
+                                let directions = if session.mode == ScrollMode::Panorama {
+                                    [
+                                        (
+                                            ScrollDirection::Left,
+                                            "Auto-scroll left",
+                                            appearance::Icon::Back,
+                                        ),
+                                        (
+                                            ScrollDirection::Right,
+                                            "Auto-scroll right",
+                                            appearance::Icon::Forward,
+                                        ),
+                                    ]
+                                } else {
+                                    [
+                                        (
+                                            ScrollDirection::Up,
+                                            "Auto-scroll up",
+                                            appearance::Icon::Up,
+                                        ),
+                                        (
+                                            ScrollDirection::Down,
+                                            "Auto-scroll down",
+                                            appearance::Icon::Down,
+                                        ),
+                                    ]
+                                };
+                                for (direction, label, icon) in directions {
+                                    if capture_icon(
+                                        ui,
+                                        label,
+                                        icon,
+                                        session.auto_pan == Some(direction),
+                                    )
+                                    .clicked()
+                                    {
+                                        session.choose_pan_direction(Some(direction));
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(
+                                        session.auto_pan.is_some(),
+                                        egui::Button::new("Manual"),
+                                    )
+                                    .on_hover_text("Scroll yourself")
+                                    .clicked()
+                                {
+                                    session.choose_pan_direction(None);
+                                }
+                            });
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            ui.label(if session.finish_requested {
+                                "Finishing…"
+                            } else if session.paused {
+                                "Paused"
+                            } else if session.mode == ScrollMode::Panorama {
+                                "Horizontal scroll"
+                            } else {
+                                "Scroll slowly ↓"
+                            });
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             cancel |= capture_icon(
                                 ui,
@@ -2121,6 +2386,11 @@ impl MyImageApp {
                                 .inner
                                 .clicked()
                             {
+                                session.stop_pending_pan();
+                                #[cfg(target_os = "macos")]
+                                {
+                                    session.auto_pan = None;
+                                }
                                 session.reset_requested = true;
                                 session.paused = false;
                                 session.single_frame_warning = false;
@@ -2149,9 +2419,14 @@ impl MyImageApp {
                                 .clicked()
                             {
                                 session.paused = !session.paused;
+                                if session.paused {
+                                    session.stop_pending_pan();
+                                }
                                 session.single_frame_warning = false;
                                 session.message = if session.paused {
                                     "Paused. Done keeps the accepted sections."
+                                } else if let Some(message) = session.auto_scroll_message() {
+                                    message
                                 } else {
                                     session.guidance()
                                 }
@@ -2173,11 +2448,16 @@ impl MyImageApp {
         if let Some(stitcher) = &session.stitcher
             && session.texture.is_none()
         {
-            let thumbnail = image::imageops::thumbnail(
-                &stitcher.image,
-                (preview_image_size.x * 2.) as u32,
-                (preview_image_size.y * 2.) as u32,
-            );
+            let width = (preview_image_size.x * 2.) as u32;
+            let height = (preview_image_size.y * 2.) as u32;
+            #[cfg(target_os = "macos")]
+            let thumbnail = if session.vertical_auto_track {
+                transpose(&image::imageops::thumbnail(&stitcher.image, height, width))
+            } else {
+                image::imageops::thumbnail(&stitcher.image, width, height)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let thumbnail = image::imageops::thumbnail(&stitcher.image, width, height);
             session.texture = Some(load_texture(ctx, "scroll-preview", &thumbnail));
         }
         show_scroll_viewport(ctx, 1, preview, placing, true, |child| {
@@ -2209,9 +2489,6 @@ impl MyImageApp {
                                 Color32::WHITE,
                             );
                         }
-                        if session.stitcher.is_none() {
-                            ui.small("Collecting…");
-                        }
                     });
                 });
         });
@@ -2223,6 +2500,7 @@ impl MyImageApp {
             && !self.demo
             && let Err(error) = crate::capture_window::exclude_scroll_controls()
         {
+            session.stop_pending_pan();
             session.paused = true;
             session.message = error;
         }
@@ -2231,7 +2509,11 @@ impl MyImageApp {
             return;
         }
         if finish {
-            if session.paused && !self.busy && !session.reset_requested {
+            session.stop_pending_pan();
+            if (session.paused || session.auto_scroll_message().is_some())
+                && !self.busy
+                && !session.reset_requested
+            {
                 self.finish_scroll_capture(ctx);
             } else {
                 session.finish_requested = true;
@@ -2281,7 +2563,48 @@ impl ScrollSession {
         self.mode
             .guidance(self.window_id.is_some() && self.window_crop.is_none())
     }
+    #[cfg(target_os = "macos")]
+    fn choose_pan_direction(&mut self, direction: Option<ScrollDirection>) {
+        if self.auto_pan != direction || self.paused {
+            self.stop_pending_pan();
+            self.auto_pan = direction;
+            self.paused = false;
+            self.single_frame_warning = false;
+            self.message = self
+                .auto_scroll_message()
+                .unwrap_or_else(|| self.guidance())
+                .into();
+            self.next_capture = std::time::Instant::now();
+        }
+    }
+    pub fn auto_scroll_message(&self) -> Option<&'static str> {
+        #[cfg(target_os = "macos")]
+        if let Some(direction) = self.auto_pan {
+            return Some(match direction {
+                ScrollDirection::Left => "Auto-scrolling left. Pause or choose Done at any point.",
+                ScrollDirection::Right => {
+                    "Auto-scrolling right. Pause or choose Done at any point."
+                }
+                ScrollDirection::Up => "Auto-scrolling up. Pause or choose Done at any point.",
+                ScrollDirection::Down => "Auto-scrolling down. Pause or choose Done at any point.",
+            });
+        }
+        None
+    }
+    pub fn clear_pending_pan(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.pending_pan_stop = None;
+        }
+    }
+    fn stop_pending_pan(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(stop) = &self.pending_pan_stop {
+            stop.store(true, Ordering::Release);
+        }
+    }
     pub fn close(&self, ctx: &egui::Context) {
+        self.stop_pending_pan();
         for index in 0..6 {
             ctx.send_viewport_cmd_to(scroll_id(index), ViewportCommand::Visible(false));
             ctx.send_viewport_cmd_to(scroll_id(index), ViewportCommand::Close);
@@ -2681,6 +3004,15 @@ mod tests {
 
     #[test]
     fn video_picker_selects_one_window_or_a_pair_with_independent_settings() {
+        exercise_video_picker(2);
+    }
+
+    #[test]
+    fn video_picker_selects_four_windows_and_bounds_the_layout() {
+        exercise_video_picker(4);
+    }
+
+    fn exercise_video_picker(count: usize) {
         let ctx = egui::Context::default();
         let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
         app.settings.capture_mode = CaptureMode::Video;
@@ -2706,6 +3038,21 @@ mod tests {
                 height: 240,
             },
         ];
+        if count == 4 {
+            screen.windows.extend(
+                ["Window three", "Window four", "Window five"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| capture::WindowInfo {
+                        id: 13 + index as u32,
+                        name: name.into(),
+                        x: 30 + index as i32 * 94,
+                        y: 280,
+                        width: 300,
+                        height: 240,
+                    }),
+            );
+        }
         let mut windows = video_session::WindowSetup::default();
         let mut time = 0.;
         let mut frame = |events, expected| {
@@ -2770,24 +3117,41 @@ mod tests {
                 scroll: None,
             })),
         );
-        click("Two windows", None);
+        click("2–4 windows", None);
         click("Arrange windows", None);
         click("Window one", None);
         click("Arrange windows", None);
         click("Window two", None);
+        if count == 4 {
+            click("Window three", None);
+            click("Window four", None);
+            click("Window five", None);
+        }
         click("Arrange windows", None);
         click("Fill", None);
         click("Pointer", None);
-        click("Stacked", None);
+        if count == 2 {
+            click("Stacked", None);
+        }
         click("Record", Some(SelectionAction::WindowComposition));
         let tiles = windows.tiles(1920, 1080);
-        assert_eq!(
-            tiles
-                .iter()
-                .map(|tile| (tile.id, tile.y, tile.fill, tile.cursor))
-                .collect::<Vec<_>>(),
-            [(11, 0, true, true), (12, 540, false, false)]
-        );
+        let actual = tiles
+            .iter()
+            .map(|tile| (tile.id, tile.x, tile.y, tile.fill, tile.cursor))
+            .collect::<Vec<_>>();
+        if count == 2 {
+            assert_eq!(actual, [(11, 0, 0, true, true), (12, 0, 540, false, false)]);
+        } else {
+            assert_eq!(
+                actual,
+                [
+                    (11, 0, 0, true, true),
+                    (12, 960, 0, false, false),
+                    (13, 0, 540, false, false),
+                    (14, 960, 540, false, false)
+                ]
+            );
+        }
     }
 
     #[test]
@@ -2989,10 +3353,10 @@ mod tests {
         use CaptureMode::{Region, Window};
         use ScrollMode::{Panorama, Vertical};
         for (capture_mode, return_hidden, scroll_mode, label, dimensions) in [
-            (Window, false, Vertical, "Scrolling capture", (400, 400)),
-            (Window, true, Vertical, "Scrolling capture", (400, 400)),
-            (Window, true, Panorama, "Panorama", (533, 300)),
-            (Region, false, Panorama, "Panorama", (533, 300)),
+            (Window, false, Vertical, "Vertical", (400, 400)),
+            (Window, true, Vertical, "Vertical", (400, 400)),
+            (Window, true, Panorama, "Horizontal", (533, 300)),
+            (Region, false, Panorama, "Horizontal", (533, 300)),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -3027,42 +3391,60 @@ mod tests {
             }
             let window_id = (capture_mode == Window).then_some(42);
             assert_eq!(screen.window_id, window_id);
-            let mut button = None;
-            for _ in 0..3 {
-                let output = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        assert!(
-                            app.selection_overlay_ui(
-                                ctx,
-                                &mut screen,
-                                None,
-                                &mut Default::default()
-                            )
-                            .is_none()
-                        );
-                    },
+            let control_center = |app: &mut MyImageApp, screen: &mut Selection, label| {
+                let mut button = None;
+                for _ in 0..3 {
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                Pos2::ZERO,
+                                Vec2::new(800., 600.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            assert!(
+                                app.selection_overlay_ui(
+                                    ctx,
+                                    screen,
+                                    None,
+                                    &mut Default::default()
+                                )
+                                .is_none()
+                            );
+                        },
+                    );
+                    button = output
+                        .platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.label() == Some(label))
+                                .then(|| node.bounds())
+                                .flatten()
+                        });
+                }
+                let button = button.unwrap_or_else(|| panic!("Missing scrolling control: {label}"));
+                Pos2::new(
+                    (button.x0 + button.x1) as f32 / 2.,
+                    (button.y0 + button.y1) as f32 / 2.,
+                )
+            };
+            let p = control_center(&mut app, &mut screen, "Scroll Capture");
+            for pressed in [true, false] {
+                assert!(
+                    overlay_frame(
+                        &mut app,
+                        &ctx,
+                        &mut screen,
+                        vec![egui::Event::PointerMoved(p), pointer_button(p, pressed)]
+                    )
+                    .is_none()
                 );
-                button = output
-                    .platform_output
-                    .accesskit_update
-                    .unwrap()
-                    .nodes
-                    .iter()
-                    .find_map(|(_, node)| {
-                        (node.label() == Some(label))
-                            .then(|| node.bounds())
-                            .flatten()
-                    });
             }
-            let button = button.expect("a selection must offer the scrolling control");
-            let p = Pos2::new(
-                (button.x0 + button.x1) as f32 / 2.,
-                (button.y0 + button.y1) as f32 / 2.,
-            );
+            let p = control_center(&mut app, &mut screen, label);
             overlay_frame(
                 &mut app,
                 &ctx,

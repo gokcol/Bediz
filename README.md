@@ -14,15 +14,16 @@ Real capture, rounded PNG saving/viewing, and both physical capture shortcuts we
 
 ## Pick windows for video capture
 
-In **Record video**, choose **Window** or **Two windows**. The picker shows
+In **Record video**, choose **Window** or **2–4 windows**. The picker shows
 thumbnails and window titles. Type in the filter to find a window, then select
 its thumbnail. Choose **Use window** to return to the recording controls.
 
-For two windows, choose **Arrange windows** to preview them side by side or
-stacked. Set Fit or Fill, source detail and pointer visibility for each window.
-Adjust the split or reorder the windows to change the composition. Choose
+Select two to four windows and choose **Arrange windows** to preview them side
+by side, stacked, or in a grid. Set Fit or Fill, source detail, and pointer
+visibility for each window. Adjust the split for two windows or reorder any
+of the windows to change the composition. Choose
 **Change windows** to reopen the picker or **Refresh previews** to refresh the
-selected snapshots. **Record** saves both windows in one MP4.
+selected snapshots. **Record** saves all selected windows in one MP4.
 
 In **Recording options**, set **Frame rate** to 15, 30, 60 or 120 fps, or
 enter a custom value from 1 to 240 fps. The rate applies to the whole MP4.
@@ -252,7 +253,7 @@ Choose **After capture → Editor / Clipboard** in Capture settings, or use the 
 1. Select a capture type and adjust its options. Capture Now hides Bediz before taking the screenshot.
 2. **Region:** click a highlighted window or drag a rectangle on the frozen screen, drag inside to move it or drag an edge/corner to resize it, then click **Capture** or press Enter. The magnifier shows original pixels at a consistent **4×** zoom, with pixel coordinates, while placing or adjusting the boundary. It waits for a fresh pointer event after the overlay opens and pads screen edges instead of stretching them. **Reset** lets you redraw and **Esc** cancels.
 3. **Window:** point to a window to highlight it, click to select, then Capture/Enter. Space switches Region/Window inside the overlay; Tab cycles overlapping window candidates. Confirmation controls move near the completed selection. The native backend captures that window; closed/unavailable windows report an error. **Full screen** saves the chosen display directly after the selected delay.
-4. **Optional scrolling:** select a Region or Window, then choose the scroll icon beside **Capture**. Your selection mode stays unchanged. Scroll down yourself in small steps, keeping at least half the previous content visible; Bediz collects the overlapping sections automatically. For multi-page PDFs, enable the viewer's **continuous scrolling** mode rather than jumping between pages. The controller shows a preview and section count, **Done**, **Pause / Resume**, **Restart**, and **Cancel**. Selected areas retain their width; fixed top/bottom bars are included once instead of blocking the join. Whole-window captures trim fixed chrome. If alignment fails, scroll back a little and Resume; accepted sections remain intact. If no extra section was captured, Done explains this and offers **Resume** or **Keep visible area** instead of silently saving the first screen. Keep the window size and zoom unchanged. For wide content, choose **Panorama** beside Scrolling capture, then scroll left or right. A wide live preview shows the assembled image. Pan back and resume if a view cannot be matched. For a fixed sidebar or pinned columns, select just the moving content with **Region**.
+4. **Optional scrolling:** select a Region or Window, then choose **Scroll Capture** beside **Capture** and select **Vertical** or **Horizontal**. Your selection mode stays unchanged. Scroll down yourself in small steps, keeping at least half the previous content visible; Bediz collects the overlapping sections automatically. For multi-page PDFs, enable the viewer's **continuous scrolling** mode rather than jumping between pages. The controller shows a preview, **Done**, **Pause / Resume**, **Restart**, and **Cancel**. Selected areas retain their width; fixed top/bottom bars are included once instead of blocking the join. Whole-window captures trim fixed chrome. If alignment fails, scroll back a little and Resume; accepted sections remain intact. If no extra section was captured, Done explains this and offers **Resume** or **Keep visible area** instead of silently saving the first screen. Keep the window size and zoom unchanged. For wide content, choose **Horizontal** and pan left or right along the same rows. If you drift vertically, return to the last matched rows to continue. The preview keeps the accepted image. For a fixed sidebar or pinned columns, select just the moving content with **Region**.
 5. Captures save as PNG in the dated library and go to the chosen destination: Editor or Clipboard. Include pointer uses the native cursor with its hotspot; turn it off for clean screenshots. Scrolling capture omits the pointer to keep it out of stitched content. Scrolling captures are bounded to 32,768 pixels per side and 100 megapixels.
 
 On macOS, Bediz finds the typing keys that produce `c` and `.` without modifiers in the layout active at startup. Control + Shift + C uses the C key; Control + Shift + . and Command + Shift + . use the period key. Windows uses Control + Shift with `VK_C` or `VK_OEM_PERIOD`. Shortcuts trigger on key release to avoid repeat captures.

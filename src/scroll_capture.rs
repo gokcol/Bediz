@@ -5,6 +5,9 @@ use image::RgbaImage;
 mod multi_pane_tests;
 mod panorama;
 mod window;
+pub(crate) use panorama::PanSample;
+#[cfg(target_os = "macos")]
+pub(crate) use panorama::{ScrollDirection, settled_pan_frames, transpose};
 
 #[derive(Clone)]
 pub struct Stitcher {
@@ -62,6 +65,15 @@ impl Stitcher {
     /// Collect reliable overlaps while the user scrolls. A changing/animated frame
     /// may fail transiently; report an alignment problem only once it settles.
     pub fn observe_window(&mut self, frame: RgbaImage) -> Result<bool, String> {
+        self.observe(frame, PanSample::default())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn observe_down_step(&mut self, frame: &RgbaImage) -> Result<bool, String> {
+        self.join_window(frame)
+    }
+
+    pub fn observe(&mut self, frame: RgbaImage, pan: PanSample) -> Result<bool, String> {
         if Some(frame.dimensions()) != self.window_size {
             return Err("The window changed size. Finish this capture and start another.".into());
         }
@@ -71,7 +83,7 @@ impl Stitcher {
             .is_some_and(|old| similar_frame(old, &frame));
         self.pending = Some(frame.clone());
         let result = if self.panorama.is_some() {
-            self.join_panorama(&frame)
+            self.join_panorama(&frame, pan, None)
         } else {
             self.join_window(&frame)
         };
@@ -179,7 +191,7 @@ impl Stitcher {
         if self.last == next {
             return Ok(false);
         }
-        let Some(added) = match_offset(&self.last, &next, Axis::Vertical, false) else {
+        let Some(added) = match_offset(&self.last, &next, Axis::Vertical, None) else {
             return Err("Could not align this section. Scroll back to leave at least a third overlapping. Select only the moving content, excluding fixed headers and sidebars.".into());
         };
         let added = added as u32;
@@ -376,8 +388,9 @@ fn match_offset(
     previous: &RgbaImage,
     next: &RgbaImage,
     axis: Axis,
-    both_directions: bool,
+    preferred: Option<i32>,
 ) -> Option<i32> {
+    let both_directions = matches!(axis, Axis::Horizontal);
     let (across, along) = axis.dimensions(next);
     if across < 32 || along < 48 || previous.dimensions() != next.dimensions() {
         return None;
@@ -392,10 +405,28 @@ fn match_offset(
             candidates.push((difference(next, previous, axis, overlap), -shift));
         }
     }
+    if both_directions {
+        // A focus or selection change can alter colors without moving the page.
+        candidates.push((difference(previous, next, axis, along), 0));
+    }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Refine the strongest offsets with real edges to distinguish repeated
     // content and ignore blank areas that otherwise dominate the score.
-    candidates.truncate(12);
+    if let Some(direction) = preferred {
+        // Keep candidates in the indicated direction even if a repeating
+        // pattern fills the ordinary shortlist with opposite offsets.
+        let hinted: Vec<_> = candidates
+            .iter()
+            .skip(12)
+            .filter(|(_, shift)| shift.signum() == direction)
+            .take(6)
+            .copied()
+            .collect();
+        candidates.truncate(12);
+        candidates.extend(hinted);
+    } else {
+        candidates.truncate(12);
+    }
     for (cost, shift) in &mut candidates {
         let (earlier, later) = if *shift > 0 {
             (previous, next)
@@ -405,11 +436,23 @@ fn match_offset(
         *cost = edge_difference(earlier, later, axis, along - shift.unsigned_abs());
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (score, shift) = candidates[0];
-    let ambiguous = candidates
-        .iter()
-        .skip(1)
-        .any(|(cost, other)| shift.abs_diff(*other) > 3 && *cost < score + 0.6);
+    let (best_score, best_shift) = candidates[0];
+    let hinted = preferred.and_then(|direction| {
+        (best_shift != 0)
+            .then(|| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|(cost, shift)| shift.signum() == direction && *cost < best_score + 0.6)
+            })
+            .flatten()
+    });
+    let (score, shift) = hinted.unwrap_or((best_score, best_shift));
+    let ambiguous = candidates.iter().any(|(cost, other)| {
+        shift.abs_diff(*other) > 3
+            && *cost < score + 0.6
+            && (hinted.is_none() || *other == 0 || other.signum() == shift.signum())
+    });
     (score.is_finite() && score <= 12. && !ambiguous).then_some(shift)
 }
 

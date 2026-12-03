@@ -1,15 +1,73 @@
 //! Horizontal stitching with a tracked viewport inside the accepted image.
-use super::{Axis, Stitcher, crop, match_offset, moving_regions_with_margin, similar_frame};
+use super::{Axis, Stitcher, crop, match_offset, moving_regions_with_margin};
 use crate::selection::PixelRect;
 use image::RgbaImage;
 
-const ALIGNMENT_ERROR: &str = "Could not line up the panorama. Pan back and resume with about half the previous view still visible. A Region around the moving content can help.";
+const ALIGNMENT_ERROR: &str = "Return to the last matched rows and columns, then Resume.";
+const AUTO_ALIGNMENT_ERROR: &str =
+    "Auto-scroll paused. Return to the last matched view, or choose Manual or Done.";
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[cfg(target_os = "macos")]
+impl ScrollDirection {
+    pub(crate) fn sign(self) -> i32 {
+        match self {
+            Self::Left | Self::Up => -1,
+            Self::Right | Self::Down => 1,
+        }
+    }
+
+    pub(crate) fn horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PanSample {
+    /// Change from the first position reported by the same scrollbar.
+    pub scrollbar: Option<f64>,
+    pub vertical_scrollbar: Option<f64>,
+    pub gesture: i64,
+}
+
+impl PanSample {
+    #[cfg(target_os = "macos")]
+    pub fn transposed(self) -> Self {
+        Self {
+            scrollbar: self.vertical_scrollbar,
+            vertical_scrollbar: self.scrollbar,
+            gesture: 0,
+        }
+    }
+
+    fn directed_scroll(self, anchor: Self) -> Option<i32> {
+        let delta = self.scrollbar? - anchor.scrollbar.unwrap_or(0.);
+        (delta.abs() > 1e-8).then_some(delta.signum() as i32)
+    }
+
+    fn direction(self, anchor: Self) -> Option<i32> {
+        self.directed_scroll(anchor).or_else(|| {
+            let delta = self.gesture.saturating_sub(anchor.gesture);
+            (delta != 0).then_some(delta.signum() as i32)
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Track {
     view_x: i64,
     content: Option<PixelRect>,
     find_window_content: bool,
+    anchor: PanSample,
+    off_axis: bool,
 }
 
 impl Stitcher {
@@ -21,18 +79,101 @@ impl Stitcher {
                 view_x: 0,
                 content: None,
                 find_window_content: whole_window,
+                anchor: PanSample::default(),
+                off_axis: false,
             }),
             ..Self::new(image)
         }
     }
 
-    pub(super) fn join_panorama(&mut self, frame: &RgbaImage) -> Result<bool, String> {
-        let mut track = self.panorama.unwrap();
+    pub fn reset_pan_anchor(&mut self, pan: PanSample) {
+        if let Some(track) = &mut self.panorama {
+            track.anchor = pan;
+        }
+    }
+
+    pub fn panorama_off_axis(&self) -> bool {
+        self.panorama.is_some_and(|track| track.off_axis)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn verify_pan_anchor(&self, frame: &RgbaImage, pan: PanSample) -> Result<(), String> {
+        let track = self.panorama.unwrap();
+        let cropped = track.content.map(|area| crop(frame, area));
+        let frame = cropped.as_ref().unwrap_or(frame);
+        if pan.directed_scroll(track.anchor).is_some()
+            || pan.vertical_scrollbar.is_some_and(|position| {
+                (position - track.anchor.vertical_scrollbar.unwrap_or(0.)).abs() > 1e-8
+            })
+            || !motion_rows(&self.last, frame).is_empty()
+        {
+            return Err(AUTO_ALIGNMENT_ERROR.into());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn observe_pan_step(
+        &mut self,
+        frame: &RgbaImage,
+        pan: PanSample,
+        direction: ScrollDirection,
+    ) -> Result<bool, String> {
+        if Some(frame.dimensions()) != self.window_size {
+            return Err(
+                "The capture area changed size. Choose Done to keep what was captured.".into(),
+            );
+        }
+        let joined = self.join_panorama(frame, pan, Some(direction.sign()))?;
+        if self.panorama_off_axis() {
+            return Err("Return to the last matched view, then Resume auto-scroll.".into());
+        }
+        Ok(joined)
+    }
+
+    pub(super) fn join_panorama(
+        &mut self,
+        frame: &RgbaImage,
+        pan: PanSample,
+        required_direction: Option<i32>,
+    ) -> Result<bool, String> {
+        let track = self.panorama.as_mut().unwrap();
+        let vertical_motion = pan
+            .vertical_scrollbar
+            .is_some_and(|now| (now - track.anchor.vertical_scrollbar.unwrap_or(0.)).abs() > 1e-8);
+        track.off_axis = vertical_motion;
+        if vertical_motion {
+            return Ok(false);
+        }
+        let mut track = *track;
+        let scrollbar_direction = pan.directed_scroll(track.anchor);
+        if required_direction
+            .zip(scrollbar_direction)
+            .is_some_and(|(expected, actual)| expected != actual)
+        {
+            return Err(AUTO_ALIGNMENT_ERROR.into());
+        }
+        let direction = required_direction.or_else(|| pan.direction(track.anchor));
+        let alignment_error = match (required_direction, scrollbar_direction) {
+            (Some(_), _) => AUTO_ALIGNMENT_ERROR,
+            (_, Some(1)) => {
+                "Scrolled right. Return to the same rows and pan left a little, then Resume."
+            }
+            (_, Some(-1)) => {
+                "Scrolled left. Return to the same rows and pan right a little, then Resume."
+            }
+            _ => ALIGNMENT_ERROR,
+        };
         let mut previous_content = None;
         let cropped = track.content.map(|area| crop(frame, area));
         let next = cropped.as_ref().unwrap_or(frame);
-        if similar_frame(&self.last, next) {
-            return Ok(false);
+        let rows = motion_rows(&self.last, next);
+        if rows.is_empty() {
+            return if scrollbar_direction.is_some() || required_direction.is_some() {
+                Err(alignment_error.into())
+            } else {
+                Ok(false)
+            };
         }
 
         // Whole windows often have fixed headers and sidebars. Find the moving
@@ -46,7 +187,15 @@ impl Stitcher {
                     .find_map(|area| {
                         let previous = crop(&self.last, area);
                         let next = crop(frame, area);
-                        let shift = match_offset(&previous, &next, Axis::Horizontal, true)?;
+                        let shift = match_rows(
+                            &previous,
+                            &next,
+                            &motion_rows(&previous, &next),
+                            direction,
+                        )?;
+                        if shift == 0 {
+                            return None;
+                        }
                         Some((area, previous, next, shift))
                     })
             })
@@ -56,10 +205,32 @@ impl Stitcher {
             previous_content = Some(previous);
             (next, shift)
         } else {
-            let shift =
-                match_offset(&self.last, next, Axis::Horizontal, true).ok_or(ALIGNMENT_ERROR)?;
+            let Some(shift) = match_rows(&self.last, next, &rows, direction) else {
+                if pan.vertical_scrollbar.is_none()
+                    && (match_offset(&self.last, next, Axis::Vertical, None)
+                        .or_else(|| match_offset(next, &self.last, Axis::Vertical, None)))
+                    .is_some()
+                {
+                    self.panorama.as_mut().unwrap().off_axis = true;
+                    return Ok(false);
+                }
+                return Err(alignment_error.into());
+            };
+            if shift == 0 {
+                return if scrollbar_direction.is_some() || required_direction.is_some() {
+                    Err(alignment_error.into())
+                } else {
+                    Ok(false)
+                };
+            }
             (cropped.unwrap_or_else(|| frame.clone()), shift)
         };
+
+        if required_direction.is_some_and(|expected| {
+            expected != shift.signum() || shift.unsigned_abs() > next.width() / 2
+        }) {
+            return Err(AUTO_ALIGNMENT_ERROR.into());
+        }
 
         let accepted = previous_content.as_ref().unwrap_or(&self.image);
         let next_x = track.view_x + i64::from(shift);
@@ -81,11 +252,84 @@ impl Stitcher {
         // Returning over the assembled area updates our position without
         // changing the accepted pixels or adding another section.
         track.view_x = next_x - left;
+        track.anchor = pan;
         track.find_window_content = false;
         self.panorama = Some(track);
         self.last = next;
         Ok(grew)
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn settled_pan_frames(previous: &RgbaImage, next: &RgbaImage) -> bool {
+    previous.dimensions() == next.dimensions() && motion_rows(previous, next).is_empty()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn transpose(image: &RgbaImage) -> RgbaImage {
+    RgbaImage::from_fn(image.height(), image.width(), |x, y| *image.get_pixel(y, x))
+}
+
+fn color_changed(a: &[u8], b: &[u8], threshold: u8) -> bool {
+    (0..3).any(|channel| a[channel].abs_diff(b[channel]) > threshold)
+}
+
+fn motion_rows(previous: &RgbaImage, next: &RgbaImage) -> Vec<u32> {
+    let width = next.width() as usize;
+    let stride = width * 4;
+    let mut rows = Vec::new();
+    for (y, (a, b)) in previous
+        .chunks_exact(stride)
+        .zip(next.chunks_exact(stride))
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        let mut edge_count = 0;
+        let mut first = width;
+        let mut last = 0;
+        for x in 2..width {
+            if edge_count != 0 && x - last < 6 {
+                continue;
+            }
+            let i = x * 4;
+            if color_changed(&a[i..], &b[i..], 16)
+                && (color_changed(&a[i..], &a[i - 8..], 20)
+                    || color_changed(&b[i..], &b[i - 8..], 20))
+            {
+                edge_count += 1;
+                first = first.min(x);
+                last = x;
+            }
+        }
+        // A caret or scrollbar thumb only contributes a few isolated edges.
+        if edge_count >= 5 && last.saturating_sub(first) >= (width / 12).max(12) {
+            rows.push(y as u32);
+        }
+    }
+    rows
+}
+
+fn match_rows(
+    previous: &RgbaImage,
+    next: &RgbaImage,
+    rows: &[u32],
+    direction: Option<i32>,
+) -> Option<i32> {
+    if rows.is_empty() {
+        return None;
+    }
+    // Focus on rows with moving detail. A worksheet's repeating grid and
+    // empty rows can otherwise bury the shift visible in its column letters.
+    let height = rows.len().clamp(32, 96);
+    let focus = |image: &RgbaImage| {
+        RgbaImage::from_fn(image.width(), height as u32, |x, y| {
+            let source_y = rows[y as usize * (rows.len() - 1) / (height - 1)];
+            *image.get_pixel(x, source_y)
+        })
+    };
+    match_offset(&focus(previous), &focus(next), Axis::Horizontal, direction)
 }
 
 #[cfg(test)]
@@ -155,5 +399,229 @@ mod tests {
         assert!(capture.observe_window(frame(7)).is_err());
         assert_eq!(capture.image, original);
         assert_eq!(capture.sections, 1);
+    }
+
+    // A spreadsheet can scroll by whole columns while the regular grid stays
+    // in exactly the same place. The small column headings carry the motion.
+    fn worksheet_pixel(x: u32, y: u32) -> image::Rgba<u8> {
+        let col = x / 80;
+        let within_col = x % 80;
+        let ink = if within_col == 79 || y % 24 == 23 {
+            216
+        } else if (32..48).contains(&within_col) && (6..11).contains(&y) {
+            let bit = (within_col - 32) / 2 + (y - 6) / 2;
+            if (col.wrapping_mul(1777) >> (bit % 10)) & 1 == 1 {
+                28
+            } else {
+                243
+            }
+        } else if y < 24 {
+            243
+        } else {
+            255
+        };
+        image::Rgba([ink, ink, ink, 255])
+    }
+
+    #[test]
+    fn aligns_spreadsheet_columns_from_the_headers_on_a_sparse_sheet() {
+        let frame = |offset| RgbaImage::from_fn(1280, 768, |x, y| worksheet_pixel(x + offset, y));
+        let first = frame(0);
+        let next = frame(320);
+        assert!(super::super::similar_frame(&first, &next));
+        let mut capture = Stitcher::panorama(first, false);
+        assert!(capture.observe_window(next).unwrap());
+        assert_eq!(
+            capture.image,
+            RgbaImage::from_fn(1600, 768, worksheet_pixel)
+        );
+    }
+
+    #[test]
+    fn moving_only_the_scrollbar_does_not_count_as_horizontal_content() {
+        let frame = |left| {
+            RgbaImage::from_fn(1280, 768, |x, y| {
+                if y >= 756 {
+                    let shade = if (left..left + 270).contains(&x) {
+                        140
+                    } else {
+                        235
+                    };
+                    image::Rgba([shade, shade, shade, 255])
+                } else {
+                    worksheet_pixel(x, y)
+                }
+            })
+        };
+        let first = frame(0);
+        let mut capture = Stitcher::panorama(first.clone(), false);
+        assert!(!capture.observe_window(frame(200)).unwrap());
+        assert!(!capture.observe_window(frame(200)).unwrap());
+        assert_eq!(capture.image, first);
+    }
+
+    #[test]
+    fn scrollbar_position_resolves_direction_before_the_pan_gesture() {
+        let frame = |offset| RgbaImage::from_fn(132, 96, |x, y| pixel((x + offset) % 104, y));
+        let mut fallback = Stitcher::panorama(frame(0), false);
+        assert!(!fallback.observe_window(frame(40)).unwrap());
+        assert!(fallback.observe_window(frame(40)).is_err());
+
+        for scrollbar in [Some(0.2), None] {
+            let mut capture = Stitcher::panorama(frame(0), false);
+            let gesture = if scrollbar.is_some() { -80 } else { 80 };
+            assert!(
+                capture
+                    .observe(
+                        frame(40),
+                        PanSample {
+                            scrollbar,
+                            gesture,
+                            ..Default::default()
+                        }
+                    )
+                    .unwrap()
+            );
+            assert_eq!(
+                capture.image,
+                RgbaImage::from_fn(172, 96, |x, y| pixel(x % 104, y))
+            );
+        }
+    }
+
+    #[test]
+    fn scrollbar_movement_alone_cannot_stitch_identical_frames() {
+        let frame = RgbaImage::from_fn(128, 64, pixel);
+        let mut capture = Stitcher::panorama(frame.clone(), false);
+        let pan = PanSample {
+            scrollbar: Some(-0.2),
+            gesture: 80,
+            ..Default::default()
+        };
+        assert!(!capture.observe(frame.clone(), pan).unwrap());
+        assert!(
+            capture
+                .observe(frame.clone(), pan)
+                .unwrap_err()
+                .contains("Scrolled left")
+        );
+        assert_eq!(capture.image, frame);
+    }
+
+    #[test]
+    fn vertical_drift_preserves_the_preview_and_resumes_on_the_original_rows() {
+        let frame = |x, y| RgbaImage::from_fn(240, 120, |col, row| pixel(x + col, y + row));
+        for native in [false, true] {
+            let mut capture = Stitcher::panorama(frame(0, 40), false);
+            assert!(capture.observe_window(frame(80, 40)).unwrap());
+            let accepted = capture.image.clone();
+            for (dy, delta) in [(18, -0.1), (64, 0.2)] {
+                // A native vertical position also catches mixed movement in
+                // either direction, even if frozen headings still align.
+                let drift = frame(if native { 130 } else { 80 }, dy);
+                let pan = PanSample {
+                    vertical_scrollbar: native.then_some(delta),
+                    ..Default::default()
+                };
+                for _ in 0..2 {
+                    assert!(!capture.observe(drift.clone(), pan).unwrap());
+                    assert!(capture.panorama_off_axis());
+                    assert_eq!(capture.image, accepted);
+                }
+            }
+            assert!(capture.observe_window(frame(160, 40)).unwrap());
+            assert!(!capture.panorama_off_axis());
+            assert_eq!(
+                capture.image,
+                RgbaImage::from_fn(400, 120, |x, y| pixel(x, y + 40))
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn auto_scroll_checks_the_anchor_and_each_step_in_both_directions() {
+        let frame = |x| RgbaImage::from_fn(240, 120, |col, row| pixel(x + col, row));
+        let start = frame(100);
+        let mut capture = Stitcher::panorama(start.clone(), false);
+        let pan = PanSample::default();
+        assert!(capture.verify_pan_anchor(&start, pan).is_ok());
+        assert!(capture.verify_pan_anchor(&frame(160), pan).is_err());
+        assert!(!settled_pan_frames(&start, &frame(160)));
+        assert!(settled_pan_frames(&start, &start));
+        for unexpected in [&start, &frame(40), &frame(245), &frame(380)] {
+            assert!(
+                capture
+                    .observe_pan_step(unexpected, pan, ScrollDirection::Right)
+                    .is_err()
+            );
+            assert_eq!(capture.image, start);
+        }
+        assert!(
+            capture
+                .observe_pan_step(&frame(160), pan, ScrollDirection::Right)
+                .unwrap()
+        );
+        assert!(
+            !capture
+                .observe_pan_step(&start, pan, ScrollDirection::Left)
+                .unwrap()
+        );
+        assert!(capture.verify_pan_anchor(&start, pan).is_ok());
+        assert!(
+            capture
+                .observe_pan_step(&frame(40), pan, ScrollDirection::Left)
+                .unwrap()
+        );
+        assert_eq!(capture.sections, 3);
+        assert_eq!(
+            capture.image,
+            RgbaImage::from_fn(360, 120, |x, y| pixel(x + 40, y))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vertical_auto_scroll_keeps_row_order_and_stops_on_horizontal_drift() {
+        let frame = |y| RgbaImage::from_fn(144, 216, |col, row| pixel(col, row + y));
+        let mut capture = Stitcher::panorama(transpose(&frame(100)), false);
+        let pan = |vertical, horizontal| {
+            PanSample {
+                scrollbar: Some(horizontal),
+                vertical_scrollbar: Some(vertical),
+                gesture: 0,
+            }
+            .transposed()
+        };
+        assert!(
+            capture
+                .observe_pan_step(&transpose(&frame(155)), pan(0.2, 0.), ScrollDirection::Down)
+                .unwrap()
+        );
+        let accepted = capture.image.clone();
+        assert!(
+            capture
+                .observe_pan_step(
+                    &transpose(&frame(175)),
+                    pan(0.3, 0.1),
+                    ScrollDirection::Down
+                )
+                .is_err()
+        );
+        assert_eq!(capture.image, accepted);
+        assert!(
+            !capture
+                .observe_pan_step(&transpose(&frame(100)), pan(0., 0.), ScrollDirection::Up)
+                .unwrap()
+        );
+        assert!(
+            capture
+                .observe_pan_step(&transpose(&frame(45)), pan(-0.2, 0.), ScrollDirection::Up)
+                .unwrap()
+        );
+        assert_eq!(
+            transpose(&capture.image),
+            RgbaImage::from_fn(144, 326, |x, y| pixel(x, y + 45))
+        );
     }
 }
