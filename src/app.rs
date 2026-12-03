@@ -1337,6 +1337,22 @@ impl MyImageApp {
             match event {
                 DesktopEvent::Capture => self.begin_capture(ctx),
                 DesktopEvent::CancelCapture => self.cancel_capture(ctx),
+                DesktopEvent::ToggleScrollPause => {
+                    if let Some(session) = &mut self.scroll_session
+                        && session.auto_scroll_message().is_some()
+                    {
+                        session.toggle_pause();
+                    }
+                }
+                DesktopEvent::FinishScrollCapture => {
+                    if self
+                        .scroll_session
+                        .as_ref()
+                        .is_some_and(|session| session.auto_scroll_message().is_some())
+                    {
+                        self.request_scroll_finish(ctx);
+                    }
+                }
                 DesktopEvent::CapturePanel => self.toggle_capture_launcher(ctx),
                 DesktopEvent::Help => self.open_help(ctx),
                 DesktopEvent::About | DesktopEvent::WhatsNew | DesktopEvent::CheckUpdates => {
@@ -2647,6 +2663,11 @@ impl MyImageApp {
                     || self.selection.is_some()
                     || self.scroll_session.is_some()
                     || recording_active,
+            );
+            desktop.set_scroll_controls_active(
+                self.scroll_session
+                    .as_ref()
+                    .is_some_and(|session| session.auto_scroll_message().is_some()),
             );
         }
         self.poll_update_service(ctx, frame);

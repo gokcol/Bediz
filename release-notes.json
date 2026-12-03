@@ -1,8 +1,12 @@
 {
   "version": "4.3.0",
-  "build": 207,
+  "build": 213,
   "store_version": "4.3.0.0",
   "changes": [
+    "Window auto-scroll can start from a visible part of the selected window when its center is covered. Scrolling stays tied to that window.",
+    "During auto-scroll, press Space to pause or resume, Return to finish, or Esc to cancel, even when the captured app has focus.",
+    "Auto-scroll uses moving spreadsheet headings to tell when the view has advanced and allows a slow redraw to finish before retrying.",
+    "Auto-scroll keeps the original window as its target and starts from the live selection. The toolbar distinguishes blocked input, a window that did not scroll, and an overlap it could not match.",
     "On Mac, choose an arrow in Vertical or Horizontal Scroll Capture to auto-scroll. Pause or Resume anytime, choose Manual to scroll yourself, or click Done to keep the captured image.",
     "The scrolling capture preview keeps its image visible without flashing a Collecting message beneath it.",
     "Record two to four windows in one video. Choose 2–4 windows, then preview a grid, side-by-side, or stacked layout. Set framing, detail, and pointer visibility individually.",

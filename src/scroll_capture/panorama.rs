@@ -48,6 +48,17 @@ impl PanSample {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn same_scroll_position(self, other: Self) -> bool {
+        [
+            self.scrollbar.zip(other.scrollbar),
+            self.vertical_scrollbar.zip(other.vertical_scrollbar),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|(before, after)| (before - after).abs() <= 1e-8)
+    }
+
     fn directed_scroll(self, anchor: Self) -> Option<i32> {
         let delta = self.scrollbar? - anchor.scrollbar.unwrap_or(0.);
         (delta.abs() > 1e-8).then_some(delta.signum() as i32)
@@ -105,11 +116,26 @@ impl Stitcher {
             || pan.vertical_scrollbar.is_some_and(|position| {
                 (position - track.anchor.vertical_scrollbar.unwrap_or(0.)).abs() > 1e-8
             })
-            || !motion_rows(&self.last, frame).is_empty()
+            || !settled_pan_frames(&self.last, frame)
         {
-            return Err(AUTO_ALIGNMENT_ERROR.into());
+            return Err("The view changed since the last match. Return to it, then Resume.".into());
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn prepare_pan_step(&mut self, frame: &RgbaImage, pan: PanSample) -> Result<(), String> {
+        if self.sections == 1 {
+            // The selection overlay may have frozen Excel while a cell outline
+            // or the window's focus was different. Use the live first view.
+            self.last = frame.clone();
+            self.image = frame.clone();
+            self.pending = None;
+            self.reset_pan_anchor(pan);
+            Ok(())
+        } else {
+            self.verify_pan_anchor(frame, pan)
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -429,6 +455,16 @@ mod tests {
         let first = frame(0);
         let next = frame(320);
         assert!(super::super::similar_frame(&first, &next));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!settled_pan_frames(&first, &next));
+            let mut auto = Stitcher::panorama(first.clone(), false);
+            assert!(
+                auto.observe_pan_step(&next, PanSample::default(), ScrollDirection::Right)
+                    .unwrap()
+            );
+            assert_eq!(auto.image, RgbaImage::from_fn(1600, 768, worksheet_pixel));
+        }
         let mut capture = Stitcher::panorama(first, false);
         assert!(capture.observe_window(next).unwrap());
         assert_eq!(
@@ -578,6 +614,33 @@ mod tests {
             capture.image,
             RgbaImage::from_fn(360, 120, |x, y| pixel(x + 40, y))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn auto_scroll_starts_from_the_live_view_and_preserves_matched_sections() {
+        let frame = |x| RgbaImage::from_fn(240, 120, |col, row| pixel(x + col, row));
+        let mut capture = Stitcher::panorama(frame(0), false);
+        let before = PanSample {
+            scrollbar: Some(0.02),
+            ..Default::default()
+        };
+        let after = PanSample {
+            scrollbar: Some(0.05),
+            ..Default::default()
+        };
+        capture.prepare_pan_step(&frame(50), before).unwrap();
+        assert_eq!(capture.image, frame(50));
+        assert!(before.same_scroll_position(before));
+        assert!(!before.same_scroll_position(after));
+        assert!(
+            capture
+                .observe_pan_step(&frame(110), after, ScrollDirection::Right)
+                .unwrap()
+        );
+        let accepted = capture.image.clone();
+        assert!(capture.prepare_pan_step(&frame(170), after).is_err());
+        assert_eq!(capture.image, accepted);
     }
 
     #[cfg(target_os = "macos")]

@@ -1827,6 +1827,7 @@ impl MyImageApp {
                             window,
                             bounds,
                             mode == ScrollMode::Panorama,
+                            false,
                         )
                     })
                     .flatten();
@@ -1910,6 +1911,21 @@ impl MyImageApp {
         } else {
             image
         };
+        #[cfg(target_os = "macos")]
+        let pan_signals = (!self.demo)
+            .then(|| {
+                let screen = Rect::from_min_size(
+                    Pos2::new(display.x as f32, display.y as f32),
+                    Vec2::new(display.width as f32, display.height as f32),
+                );
+                crate::capture_window::panorama::Signals::start(
+                    Some(id),
+                    area.bounds.intersect(screen),
+                    area.mode == ScrollMode::Panorama,
+                    window_crop.is_none(),
+                )
+            })
+            .flatten();
         self.scroll_session = Some(ScrollSession {
             mode: area.mode,
             display,
@@ -1924,15 +1940,7 @@ impl MyImageApp {
             window_id: Some(id),
             window_crop,
             #[cfg(target_os = "macos")]
-            pan_signals: (!self.demo)
-                .then(|| {
-                    crate::capture_window::panorama::Signals::start(
-                        Some(id),
-                        area.bounds,
-                        area.mode == ScrollMode::Panorama,
-                    )
-                })
-                .flatten(),
+            pan_signals,
             #[cfg(target_os = "macos")]
             auto_pan: None,
             #[cfg(target_os = "macos")]
@@ -2098,6 +2106,7 @@ impl MyImageApp {
                     }
                     let stepper = stepper.ok_or("Auto-scroll needs a visible window and Bediz Accessibility access. Manual panning is available.")?;
                     let baseline = sample_frame()?;
+                    let before = pan_sample();
                     let follows_manual = mode == ScrollMode::Vertical && !vertical_auto_track;
                     if follows_manual {
                         if direction == ScrollDirection::Up {
@@ -2105,33 +2114,58 @@ impl MyImageApp {
                         }
                         stitcher.observe_down_step(&baseline)?;
                     } else {
-                        stitcher.verify_pan_anchor(&baseline, pan_sample())?;
+                        stitcher.prepare_pan_step(&baseline, before)?;
                     }
-                    if !stepper(direction, points, stop)? {
-                        return Ok(false);
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                    let mut previous = sample_frame()?;
-                    for _ in 0..4 {
-                        std::thread::sleep(Duration::from_millis(120));
-                        let current = sample_frame()?;
-                        if settled_pan_frames(&previous, &current) {
-                            return if follows_manual {
-                                if stitcher.observe_down_step(&current)? {
-                                    Ok(true)
-                                } else {
-                                    Err("No new rows matched. Choose Manual or Done.".into())
+                    let settled_view = || -> Result<_, String> {
+                        std::thread::sleep(Duration::from_millis(150));
+                        let mut previous = sample_frame()?;
+                        for check in 0..4 {
+                            std::thread::sleep(Duration::from_millis(120));
+                            let current = sample_frame()?;
+                            if settled_pan_frames(&previous, &current) {
+                                let after = pan_sample();
+                                // Allow a delayed paint before trying a second scroll.
+                                // Column letters and row numbers may be the only motion.
+                                let moved = !after.same_scroll_position(before)
+                                    || !settled_pan_frames(&baseline, &current);
+                                if moved || check == 3 {
+                                    return Ok((current, after, moved));
                                 }
-                            } else {
-                                stitcher.observe_pan_step(&current, pan_sample(), direction)
-                            };
+                            }
+                            previous = current;
                         }
-                        previous = current;
+                        Err("The scroll did not settle. Return to the last matched view, then Resume.".into())
+                    };
+                    for wheel_retry in [false, true] {
+                        if !stepper(direction, points, wheel_retry, stop.clone())? {
+                            return Ok(false);
+                        }
+                        let settled = settled_view();
+                        if stop.load(Ordering::Acquire) && settled.is_err() {
+                            return Ok(false);
+                        }
+                        let (current, after, moved) = settled?;
+                        if !moved {
+                            continue;
+                        }
+                        return if follows_manual {
+                            if stitcher.observe_down_step(&current)? {
+                                Ok(true)
+                            } else {
+                                Err("No new rows matched. Choose Manual or Done.".into())
+                            }
+                        } else {
+                            stitcher.observe_pan_step(&current, after, direction)
+                        };
                     }
-                    Err(
-                        "The scroll did not settle. Return to the last matched view, then Resume."
-                            .into(),
-                    )
+                    if stop.load(Ordering::Acquire) {
+                        Ok(false)
+                    } else {
+                        Err(
+                            "The window did not scroll. Try the other arrow or choose Manual."
+                                .into(),
+                        )
+                    }
                 })();
                 let _ = tx.send(WorkEvent::ScrollSection(
                     generation,
@@ -2228,6 +2262,29 @@ impl MyImageApp {
         }
     }
 
+    pub(super) fn request_scroll_finish(&mut self, ctx: &egui::Context) {
+        let Some(session) = &mut self.scroll_session else {
+            return;
+        };
+        if session.finish_requested {
+            return;
+        }
+        session.stop_pending_pan();
+        if (session.paused || session.auto_scroll_message().is_some())
+            && !self.busy
+            && !session.reset_requested
+        {
+            self.finish_scroll_capture(ctx);
+        } else {
+            session.finish_requested = true;
+            session.paused = true;
+            session.message = "Finishing the current section…".into();
+            if !self.busy {
+                self.capture_scroll_section(ctx);
+            }
+        }
+    }
+
     pub(super) fn scroll_session_ui(&mut self, ctx: &egui::Context) {
         let Some(session) = &mut self.scroll_session else {
             return;
@@ -2243,7 +2300,7 @@ impl MyImageApp {
         let selected =
             Rect::from_min_max(session.bounds.min / divisor, session.bounds.max / divisor)
                 .intersect(screen);
-        let control_size = Vec2::new(460_f32.min(screen.width() - 16.), 76.);
+        let control_size = Vec2::new(460_f32.min(screen.width() - 16.), 94.);
         let controls = Rect::from_min_size(
             controls_position(screen, selected, control_size),
             control_size,
@@ -2256,6 +2313,14 @@ impl MyImageApp {
         let preview = scroll_preview_rect(screen, selected, controls, preview_size);
         let placing = session.placement_frames < 4;
         let look = self.settings.capture_theme.look();
+        let local_key = |action| {
+            !self
+                .desktop
+                .as_ref()
+                .is_some_and(|desktop| desktop.has_scroll_shortcut(action))
+        };
+        let local_pause = local_key(DesktopEvent::ToggleScrollPause);
+        let local_finish = local_key(DesktopEvent::FinishScrollCapture);
         let mut finish = false;
         let mut cancel = false;
         // Four thin, click-through windows outline the selected area without
@@ -2270,6 +2335,33 @@ impl MyImageApp {
         show_scroll_viewport(ctx, 0, controls, placing, false, |child| {
             cancel |=
                 child.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested());
+            child.input_mut(|input| {
+                input.events.retain(|event| {
+                    let egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } = event
+                    else {
+                        return true;
+                    };
+                    if !modifiers.is_none() {
+                        return true;
+                    }
+                    match key {
+                        egui::Key::Space => {
+                            if local_pause && !repeat {
+                                session.toggle_pause();
+                            }
+                        }
+                        egui::Key::Enter => finish |= local_finish && !repeat,
+                        _ => return true,
+                    }
+                    false
+                });
+            });
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -2281,7 +2373,7 @@ impl MyImageApp {
                     crate::capture_panel::apply_look(ui, &look);
                     ui.spacing_mut().item_spacing.x = 8.;
                     ui.horizontal(|ui| {
-                        finish = ui
+                        finish |= ui
                             .add_enabled(
                                 !session.finish_requested,
                                 appearance::primary(
@@ -2418,19 +2510,7 @@ impl MyImageApp {
                                 .inner
                                 .clicked()
                             {
-                                session.paused = !session.paused;
-                                if session.paused {
-                                    session.stop_pending_pan();
-                                }
-                                session.single_frame_warning = false;
-                                session.message = if session.paused {
-                                    "Paused. Done keeps the accepted sections."
-                                } else if let Some(message) = session.auto_scroll_message() {
-                                    message
-                                } else {
-                                    session.guidance()
-                                }
-                                .into();
+                                session.toggle_pause();
                             }
                         });
                     });
@@ -2443,6 +2523,16 @@ impl MyImageApp {
                         .truncate(),
                     )
                     .on_hover_text(&session.message);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Space  Pause / Resume   ·   Return  Done   ·   Esc  Cancel",
+                            )
+                            .small()
+                            .color(look.palette.ink.gamma_multiply(0.8)),
+                        )
+                        .truncate(),
+                    );
                 });
         });
         if let Some(stitcher) = &session.stitcher
@@ -2509,20 +2599,7 @@ impl MyImageApp {
             return;
         }
         if finish {
-            session.stop_pending_pan();
-            if (session.paused || session.auto_scroll_message().is_some())
-                && !self.busy
-                && !session.reset_requested
-            {
-                self.finish_scroll_capture(ctx);
-            } else {
-                session.finish_requested = true;
-                session.paused = true;
-                session.message = "Finishing the current section…".into();
-                if !self.busy {
-                    self.capture_scroll_section(ctx);
-                }
-            }
+            self.request_scroll_finish(ctx);
             return;
         }
         if !placing && !session.paused && !session.finish_requested {
@@ -2562,6 +2639,23 @@ impl ScrollSession {
     pub fn guidance(&self) -> &'static str {
         self.mode
             .guidance(self.window_id.is_some() && self.window_crop.is_none())
+    }
+    pub(super) fn toggle_pause(&mut self) {
+        if self.finish_requested {
+            return;
+        }
+        self.paused = !self.paused;
+        if self.paused {
+            self.stop_pending_pan();
+        }
+        self.single_frame_warning = false;
+        self.message = if self.paused {
+            "Paused. Done keeps the accepted sections."
+        } else {
+            self.auto_scroll_message()
+                .unwrap_or_else(|| self.guidance())
+        }
+        .into();
     }
     #[cfg(target_os = "macos")]
     fn choose_pan_direction(&mut self, direction: Option<ScrollDirection>) {

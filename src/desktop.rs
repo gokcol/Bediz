@@ -17,7 +17,10 @@ use std::sync::{
 };
 
 use eframe::egui;
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use global_hotkey::{
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+    hotkey::{Code, HotKey},
+};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
@@ -38,6 +41,8 @@ const CHECK_UPDATES_ID: &str = "myimage.check-updates";
 pub enum DesktopEvent {
     Capture,
     CancelCapture,
+    ToggleScrollPause,
+    FinishScrollCapture,
     CapturePanel,
     Show,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -56,6 +61,7 @@ struct EventSink {
     sender: Sender<DesktopEvent>,
     hotkeys: Mutex<Vec<Arc<RegisteredHotkey>>>,
     capture_escape: AtomicBool,
+    scroll_controls: [(RegisteredHotkey, DesktopEvent); 2],
 }
 
 struct RegisteredHotkey {
@@ -149,6 +155,14 @@ fn install_callbacks() {
                     }
                     return;
                 }
+                if let Some((key, action)) = sink.scroll_controls.iter().find(|(key, _)| {
+                    key.shortcut.hotkey.id() == event.id && key.registered.load(Ordering::Acquire)
+                }) {
+                    if key.capture_on_event(event.state) {
+                        sink.send(*action);
+                    }
+                    return;
+                }
                 let hotkey = sink.hotkeys.lock().ok().and_then(|hotkeys| {
                     hotkeys
                         .iter()
@@ -166,7 +180,7 @@ fn install_callbacks() {
 }
 
 fn capture_escape() -> HotKey {
-    HotKey::new(None, global_hotkey::hotkey::Code::Escape)
+    HotKey::new(None, Code::Escape)
 }
 
 fn capture_on_release(pressed: &AtomicBool, state: HotKeyState) -> bool {
@@ -197,6 +211,7 @@ pub struct DesktopIntegration {
     hotkey_error: Option<String>,
     sink: Arc<EventSink>,
     capture_active: bool,
+    scroll_controls_active: bool,
 }
 
 impl DesktopIntegration {
@@ -284,6 +299,20 @@ impl DesktopIntegration {
             sender,
             hotkeys: Mutex::new(Vec::new()),
             capture_escape: AtomicBool::new(false),
+            scroll_controls: [
+                (Code::Space, "Space", DesktopEvent::ToggleScrollPause),
+                (Code::Enter, "Return", DesktopEvent::FinishScrollCapture),
+            ]
+            .map(|(code, label, action)| {
+                (
+                    RegisteredHotkey::new(shortcut::CaptureHotkey {
+                        label: label.into(),
+                        alternative: false,
+                        hotkey: HotKey::new(None, code),
+                    }),
+                    action,
+                )
+            }),
         });
         *EVENT_TARGET
             .lock()
@@ -303,6 +332,7 @@ impl DesktopIntegration {
             hotkey_error: None,
             sink,
             capture_active: false,
+            scroll_controls_active: false,
         };
         // Demo instances are independent and must not take the user's keys.
         // Conflicts and manager errors must not remove the working tray menu.
@@ -331,6 +361,40 @@ impl DesktopIntegration {
         } else if self.sink.capture_escape.swap(false, Ordering::AcqRel) {
             let _ = manager.unregister(capture_escape());
         }
+    }
+
+    /// Keep these keys available while the source app owns keyboard focus.
+    /// Only reserve them after starting auto-scroll, until it is dismissed.
+    pub fn set_scroll_controls_active(&mut self, active: bool) {
+        if self.scroll_controls_active == active {
+            return;
+        }
+        self.scroll_controls_active = active;
+        let Some(manager) = &self.manager else {
+            return;
+        };
+        for (key, _) in &self.sink.scroll_controls {
+            let hotkey = key.shortcut.hotkey;
+            if active {
+                match manager.register(hotkey) {
+                    Ok(()) => key.registered.store(true, Ordering::Release),
+                    Err(error) => log::warn!(
+                        "Could not register scroll capture {}: {error}",
+                        key.shortcut.label,
+                    ),
+                }
+            } else if key.registered.swap(false, Ordering::AcqRel) {
+                key.pressed.store(false, Ordering::Relaxed);
+                let _ = manager.unregister(hotkey);
+            }
+        }
+    }
+
+    pub fn has_scroll_shortcut(&self, action: DesktopEvent) -> bool {
+        self.sink
+            .scroll_controls
+            .iter()
+            .any(|(key, event)| *event == action && key.registered.load(Ordering::Acquire))
     }
 
     fn update_shortcut_label(&self) {
@@ -624,6 +688,7 @@ fn register_missing_hotkeys(
 
 impl Drop for DesktopIntegration {
     fn drop(&mut self) {
+        self.set_scroll_controls_active(false);
         self.set_capture_active(false);
         for hotkey in &self.hotkeys {
             if hotkey.registered.swap(false, Ordering::AcqRel)
