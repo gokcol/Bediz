@@ -565,6 +565,8 @@ cargo run -- --demo
 
 See [release validation](docs/RELEASE-VALIDATION.md) for the manual desktop checks and verification record.
 
+On an unlocked Mac, the graphical capture-memory test takes five real screen captures in an isolated temporary library and checks that Metal display buffers return to the editor baseline after each one. Build a debug app with a Developer ID signing identity using `cargo run -p xtask -- bundle --debug`, grant that app Screen Recording access, and run `cargo test --locked --test macos_capture_buffers -- --ignored --nocapture`. Set `BEDIZ_CAPTURE_TEST_APP` if the signed bundle is outside `target/bundle/debug/Bediz.app`.
+
 ### Play with Calico
 
 Open the bottom-right calico App menu and choose **Play with Calico** for a five-second surprise: running, hopping, zoomies, peeking or chasing yarn. Each play chooses a different act. Press Escape to stop early. The mascot is an input-transparent window overlay; it never becomes part of your image, clipboard or exports. Starting capture, hiding the app or opening a modal stops the animation. Menu items have matching contextual icons.

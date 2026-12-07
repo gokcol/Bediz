@@ -1,4 +1,8 @@
 #[cfg(target_os = "macos")]
+#[allow(
+    dead_code,
+    reason = "This test exercises AppKit teardown without a wgpu renderer"
+)]
 #[path = "../src/capture_window/macos_texture_cleanup.rs"]
 mod macos_texture_cleanup;
 

@@ -67,6 +67,13 @@ pub fn run(
             if let Some(render) = cc.wgpu_render_state.clone() {
                 crate::capture_window::win32::install_texture_cleanup(&cc.egui_ctx, render);
             }
+            #[cfg(target_os = "macos")]
+            if let Some(render) = &cc.wgpu_render_state {
+                crate::capture_window::set_overlay_render_queue(
+                    render.device.clone(),
+                    render.queue.clone(),
+                );
+            }
             install_root_waker(&cc.egui_ctx, app_wake, move |cumulative_pass_nr| {
                 let _ = proxy.send_event(UserEvent::RequestRepaint {
                     viewport_id: egui::ViewportId::ROOT,

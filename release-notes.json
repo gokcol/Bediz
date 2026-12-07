@@ -1,9 +1,10 @@
 {
   "version": "4.3.1",
-  "build": 215,
+  "build": 218,
   "store_version": "4.3.1.0",
   "changes": [
-    "On Mac, Bediz releases the graphics buffers from capture overlays when they close, including after scrolling captures and cancellations.",
+    "Window capture on Mac skips system overlays, including the camera notch surface, so it selects the app window underneath.",
+    "On Mac, Bediz waits for the final capture frame to finish before clearing the overlay’s full-size Metal buffers.",
     "Window auto-scroll can start from a visible part of the selected window when its center is covered. Scrolling stays tied to that window.",
     "During auto-scroll, press Space to pause or resume, Return to finish, or Esc to cancel, even when the captured app has focus.",
     "Auto-scroll uses moving spreadsheet headings to tell when the view has advanced and allows a slow redraw to finish before retrying.",

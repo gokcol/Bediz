@@ -50,12 +50,11 @@ objc2-screen-capture-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDrawable"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation", "objc2-metal"] }
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageDestination", "CGImageSource", "CGImageProperties", "objc2-core-graphics"] }
 objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std", "MLCPUComputeDevice", "MLComputeDeviceProtocol"] }
 objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "block2", "VNDetectFaceRectanglesRequest", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNObservation", "VNTypes", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-ml"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAMetalLayer", "CATransaction"] }
 
 [[test]]
 name = "macos_overlay_cleanup"

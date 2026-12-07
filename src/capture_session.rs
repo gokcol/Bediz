@@ -699,8 +699,8 @@ impl MyImageApp {
         };
         let mut chosen = None;
         let mut needs_placement_frame = false;
-        let native_reveal = cfg!(target_os = "macos") && !self.demo;
-        if !self.demo {
+        let native_reveal = cfg!(target_os = "macos") && !self.synthetic_capture();
+        if !self.synthetic_capture() {
             crate::capture_window::prepare();
         }
         let desktop_pointer = if !self.demo
@@ -875,7 +875,7 @@ impl MyImageApp {
             return Some(SelectionAction::Cancel);
         }
         let placing_overlay = selection.placement_frames < SELECTION_PLACEMENT_FRAMES;
-        if !placing_overlay && selection.reveal_time.is_none() && !self.demo {
+        if !placing_overlay && selection.reveal_time.is_none() && !self.synthetic_capture() {
             crate::capture_window::reveal_after_paint(&crate::capture_window::title(
                 &selection.display,
             ));

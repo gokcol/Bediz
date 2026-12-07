@@ -115,6 +115,12 @@ pub struct WindowInfo {
 }
 
 /// Enumerated front-to-back. Skip vanished, minimized and own-process windows.
+#[cfg(target_os = "macos")]
+pub fn windows() -> Result<Vec<WindowInfo>, String> {
+    macos::windows()
+}
+
+#[cfg(target_os = "windows")]
 pub fn windows() -> Result<Vec<WindowInfo>, String> {
     let windows = xcap::Window::all().map_err(|e| format!("Could not list windows: {e}"))?;
     Ok(windows
@@ -448,13 +454,83 @@ mod macos {
     use block2::RcBlock;
     use image::RgbaImage;
     use objc2::{AnyThread, rc::autoreleasepool};
-    use objc2_core_graphics::{CGDataProvider, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB};
+    use objc2_core_foundation::{
+        CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
+    };
+    use objc2_core_graphics::{
+        CGDataProvider, CGImage, CGImageAlphaInfo, CGRectMakeWithDictionaryRepresentation,
+        CGWindowListCopyWindowInfo, CGWindowListOption, kCGColorSpaceSRGB, kCGNormalWindowLevel,
+        kCGUtilityWindowLevel, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName,
+        kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, kCGWindowSharingState,
+    };
     use objc2_foundation::{NSArray, NSError};
     use objc2_screen_capture_kit::{
         SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
     };
 
     type CaptureResult = Result<RgbaImage, String>;
+
+    fn is_app_window_layer(layer: i32) -> bool {
+        // The menu bar, camera notch and other system overlays sit above
+        // utility windows. Their bounds can cover the entire desktop.
+        (kCGNormalWindowLevel..=kCGUtilityWindowLevel).contains(&layer)
+    }
+
+    pub(super) fn windows() -> Result<Vec<super::WindowInfo>, String> {
+        let list = CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+            0,
+        )
+        .ok_or("Could not list on-screen windows.")?;
+        // SAFETY: Core Graphics returns a list of retained CF window dictionaries.
+        let list: CFRetained<CFArray<CFType>> = unsafe { CFRetained::cast_unchecked(list) };
+        let own_pid = std::process::id() as i32;
+        Ok(list
+            .iter()
+            .filter_map(|entry| window_info(entry, own_pid))
+            .collect())
+    }
+
+    fn window_info(entry: CFRetained<CFType>, own_pid: i32) -> Option<super::WindowInfo> {
+        let entry = entry.downcast::<CFDictionary>().ok()?;
+        // SAFETY: Core Graphics window dictionaries have CFString keys and
+        // CFType values. The exported keys are immutable framework strings.
+        unsafe {
+            let entry: CFRetained<CFDictionary<CFString, CFType>> =
+                CFRetained::cast_unchecked(entry);
+            let number = |key: &CFString| entry.get(key)?.downcast::<CFNumber>().ok();
+            let name = |key: &CFString| {
+                let name = entry.get(key)?.downcast::<CFString>().ok()?.to_string();
+                (!name.is_empty()).then_some(name)
+            };
+            if number(kCGWindowOwnerPID)?.as_i32()? == own_pid
+                || !is_app_window_layer(number(kCGWindowLayer)?.as_i32()?)
+                || number(kCGWindowSharingState)?.as_i32()? == 0
+                || number(kCGWindowAlpha)?.as_f64()? <= 0.
+            {
+                return None;
+            }
+            let bounds = entry
+                .get(kCGWindowBounds)?
+                .downcast::<CFDictionary>()
+                .ok()?;
+            let mut rect = CGRect::default();
+            if !CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect)
+                || rect.size.width < 40.
+                || rect.size.height < 40.
+            {
+                return None;
+            }
+            Some(super::WindowInfo {
+                id: u32::try_from(number(kCGWindowNumber)?.as_i64()?).ok()?,
+                name: name(kCGWindowName).or_else(|| name(kCGWindowOwnerName))?,
+                x: rect.origin.x as i32,
+                y: rect.origin.y as i32,
+                width: rect.size.width as u32,
+                height: rect.size.height as u32,
+            })
+        }
+    }
 
     pub(super) fn capture(
         target_id: u32,
@@ -540,7 +616,10 @@ mod macos {
                 let window = content
                     .windows()
                     .iter()
-                    .find(|w| w.windowID() == target_id)
+                    .find(|w| {
+                        w.windowID() == target_id
+                            && i32::try_from(w.windowLayer()).is_ok_and(is_app_window_layer)
+                    })
                     .ok_or("The selected window is no longer available.")?;
                 SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
             } else {
@@ -724,7 +803,26 @@ mod macos {
 
     #[cfg(test)]
     mod tests {
-        use super::copy_bgra;
+        use super::{copy_bgra, is_app_window_layer};
+        use objc2_core_graphics::{
+            kCGDesktopWindowLevel, kCGDockWindowLevel, kCGFloatingWindowLevel,
+            kCGModalPanelWindowLevel, kCGNormalWindowLevel, kCGUtilityWindowLevel,
+        };
+
+        #[test]
+        fn window_picker_accepts_app_windows_below_system_overlays() {
+            for layer in [
+                kCGNormalWindowLevel,
+                kCGFloatingWindowLevel,
+                kCGModalPanelWindowLevel,
+                kCGUtilityWindowLevel,
+            ] {
+                assert!(is_app_window_layer(layer));
+            }
+            for layer in [kCGDesktopWindowLevel, kCGDockWindowLevel, 25, 26] {
+                assert!(!is_app_window_layer(layer));
+            }
+        }
 
         #[test]
         fn bgra_conversion_respects_padding_orientation_and_premultiplied_alpha() {

@@ -95,6 +95,8 @@ mod macos {
 
     impl Drop for OverlayHost {
         fn drop(&mut self) {
+            // Submit the layer retirement while its window can still present.
+            super::macos_texture_cleanup::retire_window_buffers(&self.window);
             // Ordering out a child window detaches it from its parent.
             self.window.orderOut(None);
             self.panel.close();
@@ -283,6 +285,11 @@ mod macos {
 #[cfg(target_os = "macos")]
 pub(crate) fn install_overlay_cleanup() {
     macos_texture_cleanup::install(title_prefix(), scroll_title_prefix());
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_overlay_render_queue(device: wgpu::Device, queue: wgpu::Queue) {
+    macos_texture_cleanup::set_render_queue(device, queue);
 }
 
 pub fn desktop_pointer() -> Option<eframe::egui::Pos2> {

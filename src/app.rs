@@ -6,6 +6,9 @@ mod about_ui;
 mod album_workspace;
 #[path = "app_menu.rs"]
 mod app_menu;
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[path = "capture_buffer_test.rs"]
+mod capture_buffer_test;
 #[path = "capture_hotkey_ui.rs"]
 mod capture_hotkey_ui;
 #[path = "capture_launcher.rs"]
@@ -320,6 +323,10 @@ impl MyImageApp {
         };
         if demo {
             settings.output_dir = std::env::temp_dir().join("MyImage-demo");
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            if let Some(directory) = capture_buffer_test::output_dir() {
+                settings.output_dir = directory.clone();
+            }
         }
         let shape = match settings.shape.as_str() {
             "rounded" => CaptureShape::RoundedRectangle,
@@ -623,7 +630,7 @@ impl MyImageApp {
     fn show(&mut self, ctx: &egui::Context) {
         // Also restores opacity after capture cancellation, capture errors, or
         // returning from the background following a completed capture.
-        if !self.demo {
+        if !self.synthetic_capture() {
             crate::capture_window::reveal_after_paint(crate::branding::NAME);
         }
         if let Some(desktop) = &self.desktop {
@@ -637,6 +644,14 @@ impl MyImageApp {
 
     fn recording_active(&self) -> bool {
         self.recording.is_some()
+    }
+
+    fn synthetic_capture(&self) -> bool {
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        if capture_buffer_test::output_dir().is_some() {
+            return false;
+        }
+        self.demo
     }
 
     fn begin_capture(&mut self, ctx: &egui::Context) {
@@ -684,7 +699,8 @@ impl MyImageApp {
         } else {
             self.settings.display_id
         };
-        let demo_displays = (self.demo && !self.displays.is_empty()).then(|| self.displays.clone());
+        let demo = self.synthetic_capture();
+        let demo_displays = (demo && !self.displays.is_empty()).then(|| self.displays.clone());
         // A preflight permission hint can be stale after a local rebuild.
         // ScreenCaptureKit enforces access on this explicit capture action and
         // returns a real permission error; there is no partial-image fallback.
@@ -696,7 +712,7 @@ impl MyImageApp {
         let generation = self.generation;
         let cancel = Arc::new(AtomicBool::new(false));
         self.capture_cancel = Some(cancel.clone());
-        if !self.demo {
+        if !demo {
             crate::capture_window::hide_before_capture();
         }
         self.hidden.store(true, Ordering::Relaxed);
@@ -704,7 +720,6 @@ impl MyImageApp {
         let tx = self.work_tx.clone();
         let ctx = ctx.clone();
         let delay = self.settings.delay_seconds;
-        let demo = self.demo;
         let pointer = self.settings.include_pointer
             && self.settings.capture_mode != capture::CaptureMode::Text;
         let mode = self.settings.capture_mode;
@@ -2597,6 +2612,10 @@ impl eframe::App for MyImageApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.video_bounds = None;
         self.update_workspace(ctx, frame);
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        if self.demo && capture_buffer_test::output_dir().is_some() {
+            capture_buffer_test::advance(self, ctx);
+        }
         if self.video_path.is_some() {
             let obstructed = !self.workspace_unobscured()
                 || egui::Popup::is_any_open(ctx)
