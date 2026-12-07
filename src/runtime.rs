@@ -63,6 +63,10 @@ pub fn run(
         "MyImage",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "windows")]
+            if let Some(render) = cc.wgpu_render_state.clone() {
+                crate::capture_window::win32::install_texture_cleanup(&cc.egui_ctx, render);
+            }
             install_root_waker(&cc.egui_ctx, app_wake, move |cumulative_pass_nr| {
                 let _ = proxy.send_event(UserEvent::RequestRepaint {
                     viewport_id: egui::ViewportId::ROOT,

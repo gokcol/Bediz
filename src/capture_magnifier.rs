@@ -93,10 +93,12 @@ impl CaptureMagnifier {
             if let Some(texture) = &mut self.texture {
                 texture.set(pixels, egui::TextureOptions::NEAREST);
             } else {
-                self.texture = Some(painter.ctx().load_texture(
-                    "capture-magnifier",
-                    pixels,
-                    egui::TextureOptions::NEAREST,
+                self.texture = Some(crate::capture_window::track_texture(
+                    painter.ctx().load_texture(
+                        "capture-magnifier",
+                        pixels,
+                        egui::TextureOptions::NEAREST,
+                    ),
                 ));
             }
             self.sample = Some(sample);

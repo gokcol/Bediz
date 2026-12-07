@@ -1,6 +1,6 @@
 {
   "version": "4.3.1",
-  "build": 214,
+  "build": 215,
   "store_version": "4.3.1.0",
   "changes": [
     "On Mac, Bediz releases the graphics buffers from capture overlays when they close, including after scrolling captures and cancellations.",
@@ -139,6 +139,7 @@
     "Scrolling controls stay outside the captured image while the editor remains hidden."
   ],
   "windows": [
+    "Bediz releases retired capture textures even when DirectX skips drawing a frame while the editor is hidden.",
     "Pause a video and choose Annotate This Frame to add editable Bediz objects for a set duration.",
     "Trim or split clips, save an editable Windows video project, and preview or export the edited timeline as MP4 with audio.",
     "Capture Now can record a window or a display to MP4 with pause, resume, resolution settings, a countdown and a choice of microphone or system audio.",

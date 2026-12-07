@@ -22,6 +22,12 @@ pub fn scroll_title(index: usize) -> String {
     format!("{}{index}", scroll_title_prefix())
 }
 
+pub(crate) fn track_texture(texture: eframe::egui::TextureHandle) -> eframe::egui::TextureHandle {
+    #[cfg(target_os = "windows")]
+    win32::track_texture(texture.id());
+    texture
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use block2::RcBlock;
@@ -355,6 +361,8 @@ pub fn forget_overlay_reveals() {
 pub fn after_paint() -> Option<std::time::Instant> {
     #[cfg(target_os = "macos")]
     return macos::after_paint();
+    #[cfg(target_os = "windows")]
+    win32::release_retired_textures();
     #[cfg(not(target_os = "macos"))]
     None
 }

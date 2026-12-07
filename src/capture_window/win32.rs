@@ -1,3 +1,4 @@
+use eframe::{egui, egui_wgpu::RenderState};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -31,6 +32,64 @@ struct ButtonPosition {
 thread_local! {
     static OVERLAYS: RefCell<HashSet<WindowId>> = RefCell::new(HashSet::new());
     static QUEUED_BUTTON: Cell<Option<ButtonPosition>> = const { Cell::new(None) };
+    static CAPTURE_TEXTURES: RefCell<Option<CaptureTextures>> = const { RefCell::new(None) };
+}
+
+struct CaptureTextures {
+    context: egui::Context,
+    render: RenderState,
+    ids: Vec<egui::TextureId>,
+}
+
+pub(crate) fn install_texture_cleanup(context: &egui::Context, render: RenderState) {
+    CAPTURE_TEXTURES.replace(Some(CaptureTextures {
+        context: context.clone(),
+        render,
+        ids: Vec::new(),
+    }));
+}
+
+pub(crate) fn track_texture(id: egui::TextureId) {
+    CAPTURE_TEXTURES.with_borrow_mut(|state| {
+        if let Some(state) = state {
+            state.ids.push(id);
+        }
+    });
+}
+
+pub(crate) fn release_retired_textures() {
+    CAPTURE_TEXTURES.with_borrow_mut(|state| {
+        let Some(state) = state.as_mut().filter(|state| !state.ids.is_empty()) else {
+            return;
+        };
+        let retired = take_retired_textures(&state.context, &mut state.ids);
+        if retired.is_empty() {
+            return;
+        }
+
+        // Egui may consume the free list on a frame whose swap chain cannot
+        // present (for example while the root is hidden for a capture). In that
+        // case egui-wgpu returns before freeing the listed renderer textures.
+        // Run after rendering so every submitted frame can finish using them.
+        let mut renderer = state.render.renderer.write();
+        for id in retired {
+            renderer.free_texture(&id);
+        }
+        drop(renderer);
+        if let Err(error) = state.render.device.poll(wgpu::PollType::Poll) {
+            log::debug!("Could not poll capture texture cleanup: {error}");
+        }
+    });
+}
+
+fn take_retired_textures(
+    context: &egui::Context,
+    ids: &mut Vec<egui::TextureId>,
+) -> Vec<egui::TextureId> {
+    let manager = context.tex_manager();
+    let manager = manager.read();
+    ids.extract_if(.., |id| manager.meta(*id).is_none())
+        .collect()
 }
 
 fn window_id(hwnd: HWND) -> WindowId {
@@ -88,6 +147,30 @@ pub(crate) fn is_overlay(window: WindowId) -> bool {
 pub(crate) fn forget_overlays() {
     OVERLAYS.with_borrow_mut(HashSet::clear);
     QUEUED_BUTTON.set(None);
+}
+
+#[cfg(test)]
+#[test]
+fn capture_cleanup_recovers_frees_skipped_during_presentation() {
+    let context = egui::Context::default();
+    let texture = || {
+        context.load_texture(
+            "capture test",
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        )
+    };
+    let open = texture();
+    let closed = texture();
+    let closed_id = closed.id();
+    let mut ids = vec![open.id(), closed_id];
+    drop(closed);
+    // Simulate a renderer that consumed the delta and skipped the frame.
+    let delta = context.tex_manager().write().take_delta();
+    assert!(delta.free.contains(&closed_id));
+    assert_eq!(take_retired_textures(&context, &mut ids), [closed_id]);
+    assert_eq!(ids, [open.id()]);
+    assert!(take_retired_textures(&context, &mut ids).is_empty());
 }
 
 /// Read a queued Win32 message in winit's Windows event-loop hook. The hook

@@ -548,7 +548,11 @@ impl SelectionSession {
             screens: frames
                 .into_iter()
                 .map(|frame| Selection {
-                    texture: load_texture(ctx, "selection", &frame.image),
+                    texture: crate::capture_window::track_texture(load_texture(
+                        ctx,
+                        "selection",
+                        &frame.image,
+                    )),
                     display: frame.display,
                     image: frame.image,
                     windows: frame.windows,
@@ -2548,7 +2552,11 @@ impl MyImageApp {
             };
             #[cfg(not(target_os = "macos"))]
             let thumbnail = image::imageops::thumbnail(&stitcher.image, width, height);
-            session.texture = Some(load_texture(ctx, "scroll-preview", &thumbnail));
+            session.texture = Some(crate::capture_window::track_texture(load_texture(
+                ctx,
+                "scroll-preview",
+                &thumbnail,
+            )));
         }
         show_scroll_viewport(ctx, 1, preview, placing, true, |child| {
             egui::CentralPanel::default()
