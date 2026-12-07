@@ -1,6 +1,6 @@
 [package]
 name = "myimage"
-version = "4.3.0"
+version = "4.3.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Native desktop screen capture for macOS and Windows"
@@ -44,7 +44,7 @@ zip = { version = "=9.0.4", default-features = false, features = ["deflate-flate
 ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }
 libc = "=0.2.191"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColorSampler", "NSColor", "NSColorSpace", "NSGraphics", "NSImage", "NSImageView", "NSPanel", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSResponder", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColorSampler", "NSColor", "NSColorSpace", "NSGraphics", "NSImage", "NSImageView", "NSPanel", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSResponder", "NSView", "NSWindow", "block2", "objc2-core-foundation", "objc2-quartz-core"] }
 block2 = "0.6"
 objc2-screen-capture-kit = "0.3.2"
 objc2-foundation = "0.3.2"

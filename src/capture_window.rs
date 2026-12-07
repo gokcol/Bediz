@@ -14,18 +14,28 @@ pub fn title(display: &crate::capture::DisplayInfo) -> String {
     format!("{}{} [{}]", title_prefix(), display.name, display.id)
 }
 
+fn scroll_title_prefix() -> String {
+    format!("{} Scroll — ", crate::branding::NAME)
+}
+
+pub fn scroll_title(index: usize) -> String {
+    format!("{}{index}", scroll_title_prefix())
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
+    use block2::RcBlock;
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained};
     use objc2_app_kit::{
         NSApplication, NSBackingStoreType, NSColor, NSEvent, NSPanel, NSTrackingArea,
         NSTrackingAreaOptions, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-        NSWindowOrderingMode, NSWindowStyleMask,
+        NSWindowOrderingMode, NSWindowStyleMask, NSWindowWillCloseNotification,
     };
-    use objc2_foundation::{NSArray, NSPointInRect};
+    use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPointInRect};
     use std::{
         cell::RefCell,
         collections::BTreeMap,
+        ptr::NonNull,
         time::{Duration, Instant},
     };
 
@@ -78,8 +88,47 @@ mod macos {
 
     impl Drop for OverlayHost {
         fn drop(&mut self) {
+            // Ordering out a child window detaches it from its parent.
             self.window.orderOut(None);
             self.panel.close();
+        }
+    }
+
+    pub fn install_overlay_cleanup() {
+        let close = RcBlock::new(|note: NonNull<NSNotification>| {
+            if MainThreadMarker::new().is_none() {
+                return;
+            }
+            // SAFETY: NotificationCenter supplies a live notification for this call.
+            let note = unsafe { note.as_ref() };
+            let Some(window) = note
+                .object()
+                .and_then(|object| object.downcast::<NSWindow>().ok())
+            else {
+                return;
+            };
+            let title = window.title().to_string();
+            if (title.starts_with(&super::title_prefix())
+                || title.starts_with(&super::scroll_title_prefix()))
+                && let Some(view) = window.contentView()
+            {
+                // winit closes the native window after eframe retires its viewport.
+                // The content view can still own the Metal layer and its full-size
+                // drawables. Release the backing here, even if AppKit keeps the view.
+                view.setWantsLayer(false);
+                view.setLayer(None);
+            }
+        });
+        // SAFETY: The capture-free block is sendable and checks main-thread access
+        // before touching AppKit. The process installs this observer once at startup.
+        // NotificationCenter retains the block for the life of the event loop.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSWindowWillCloseNotification),
+                None,
+                None,
+                &close,
+            );
         }
     }
 
@@ -261,6 +310,9 @@ mod macos {
         retry
     }
 }
+
+#[cfg(target_os = "macos")]
+pub use macos::install_overlay_cleanup;
 
 pub fn desktop_pointer() -> Option<eframe::egui::Pos2> {
     #[cfg(target_os = "macos")]

@@ -2718,7 +2718,7 @@ fn show_scroll_viewport(
     passthrough: bool,
     mut content: impl FnMut(&egui::Context),
 ) {
-    let title = format!("{} Scroll — {}", crate::branding::NAME, index);
+    let title = crate::capture_window::scroll_title(index);
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
         .with_position(rect.min)

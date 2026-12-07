@@ -84,6 +84,8 @@ pub fn run(
         }),
         &event_loop,
     );
+    #[cfg(target_os = "macos")]
+    crate::capture_window::install_overlay_cleanup();
     event_loop.run_app(&mut ResidentRuntime {
         inner,
         hidden,
