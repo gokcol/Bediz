@@ -54,6 +54,13 @@ objc2-image-io = { version = "0.3.2", default-features = false, features = ["std
 objc2-core-ml = { version = "0.3.2", default-features = false, features = ["std", "MLCPUComputeDevice", "MLComputeDeviceProtocol"] }
 objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "block2", "VNDetectFaceRectanglesRequest", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNObservation", "VNTypes", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-ml"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAMetalLayer", "CATransaction"] }
+
+[[test]]
+name = "macos_overlay_cleanup"
+harness = false
+
 [target.'cfg(target_os = "windows")'.dependencies]
 notify = { version = "=8.2.0", default-features = false }
 windows-core = "=0.61.2"
