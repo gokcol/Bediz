@@ -1,11 +1,8 @@
 //! Resolve capture shortcuts once during desktop initialization.
 //!
-//! macOS registers physical virtual keys, so the US `Code::Period` position is
-//! not necessarily the key labeled '.' on the active layout. Resolve the
-//! unmodified characters first, then register Control + Shift + C and the
-//! Control/Command + Shift + period shortcuts with their respective keys.
-//! Restart Bediz after changing keyboard layouts. Windows continues to use
-//! global-hotkey's `Code::Period` / `Code::KeyC` mappings to `VK_OEM_PERIOD` / `VK_C`.
+//! On macOS, resolve typing keys against the active keyboard layout before
+//! registering them. Restart Bediz after changing layouts. Windows uses the
+//! standard virtual key for the selected character.
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 
@@ -83,6 +80,7 @@ impl CaptureShortcut {
         Ok(())
     }
 
+    /// Resolve on the main UI thread, where macOS keyboard layout APIs are safe.
     pub(super) fn resolve(&self) -> Result<CaptureHotkey, String> {
         self.validate()?;
         let code: Code = self
@@ -119,7 +117,6 @@ impl CaptureShortcut {
         }
         Ok(CaptureHotkey {
             label: self.label(),
-            alternative: false,
             hotkey: HotKey::new(Some(modifiers), code),
         })
     }
@@ -127,86 +124,7 @@ impl CaptureShortcut {
 
 pub(super) struct CaptureHotkey {
     pub label: String,
-    pub alternative: bool,
     pub hotkey: HotKey,
-}
-
-pub(super) struct CaptureHotkeys {
-    pub hotkeys: Vec<CaptureHotkey>,
-    pub errors: Vec<String>,
-}
-
-/// Call on the main UI thread; Apple's keyboard-layout APIs are not thread safe.
-/// Resolve the two characters independently so an unavailable key does not
-/// prevent the other shortcuts from registering.
-pub(super) fn capture_hotkeys(primary: &CaptureShortcut) -> CaptureHotkeys {
-    #[cfg(target_os = "macos")]
-    let keys = (macos::character_key(b'.'), macos::character_key(b'c'));
-    #[cfg(not(target_os = "macos"))]
-    let keys = (Ok(Code::Period), Ok(Code::KeyC));
-
-    let mut result = capture_hotkeys_for_keys(keys.0, keys.1, cfg!(target_os = "macos"));
-    if *primary != CaptureShortcut::default() {
-        result.hotkeys.retain(|key| key.alternative);
-        result
-            .errors
-            .retain(|error| !error.starts_with("Ctrl+Shift+C unavailable:"));
-        match primary.resolve() {
-            Ok(key) => {
-                if !result
-                    .hotkeys
-                    .iter()
-                    .any(|existing| existing.hotkey.id() == key.hotkey.id())
-                {
-                    result.hotkeys.insert(0, key);
-                }
-            }
-            Err(error) => result.errors.push(error),
-        }
-    }
-    result
-}
-
-fn capture_hotkeys_for_keys(
-    period: Result<Code, String>,
-    letter_c: Result<Code, String>,
-    include_command: bool,
-) -> CaptureHotkeys {
-    let mut result = CaptureHotkeys {
-        hotkeys: Vec::new(),
-        errors: Vec::new(),
-    };
-    // CONTROL deliberately means Control on macOS, not Command.
-    match letter_c {
-        Ok(key) => result.hotkeys.push(CaptureHotkey {
-            label: "Ctrl+Shift+C".into(),
-            alternative: false,
-            hotkey: HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), key),
-        }),
-        Err(error) => result
-            .errors
-            .push(format!("Ctrl+Shift+C unavailable: {error}")),
-    }
-    match period {
-        Ok(key) => {
-            result.hotkeys.push(CaptureHotkey {
-                label: "Ctrl+Shift+.".into(),
-                alternative: true,
-                hotkey: HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), key),
-            });
-            if include_command {
-                result.hotkeys.push(CaptureHotkey {
-                    label: "Cmd+Shift+.".into(),
-                    alternative: true,
-                    hotkey: HotKey::new(Some(Modifiers::SUPER | Modifiers::SHIFT), key),
-                });
-            }
-        }
-        Err(error) => result
-            .errors
-            .push(format!("Period capture shortcuts unavailable: {error}")),
-    }
-    result
 }
 
 /// These are the main typing keys supported by global-hotkey 0.8's macOS
@@ -475,26 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn capture_chords_include_control_c_and_preserve_platform_alternatives() {
-        for include_command in [false, true] {
-            let plan = capture_hotkeys_for_keys(Ok(Code::Period), Ok(Code::KeyC), include_command);
-            assert!(plan.errors.is_empty());
-            let mut expected = vec![
-                ("Ctrl+Shift+C", Modifiers::CONTROL, Code::KeyC),
-                ("Ctrl+Shift+.", Modifiers::CONTROL, Code::Period),
-            ];
-            if include_command {
-                expected.push(("Cmd+Shift+.", Modifiers::SUPER, Code::Period));
-            }
-            assert_eq!(plan.hotkeys.len(), expected.len());
-            for (actual, (label, modifier, code)) in plan.hotkeys.iter().zip(expected) {
-                assert_eq!(actual.label, label);
-                assert_eq!(
-                    actual.hotkey.id(),
-                    HotKey::new(Some(modifier | Modifiers::SHIFT), code).id()
-                );
-            }
-        }
+    fn default_capture_chord_uses_control_on_both_platforms() {
+        let shortcut = CaptureShortcut::default();
+        assert_eq!(shortcut.key, "KeyC");
+        assert!(shortcut.shift);
+        assert!(!shortcut.alt);
+        assert!(!shortcut.command);
+        assert!(shortcut.control);
     }
 
     #[test]
@@ -505,37 +410,10 @@ mod tests {
         );
         let relocated = resolve_key(b'c', &[(0x08, "j"), (0x22, "c")]).unwrap();
         assert_eq!(relocated, (Code::KeyI, 0x22));
-        let plan = capture_hotkeys_for_keys(Ok(Code::Slash), Ok(relocated.0), true);
-        assert_eq!(
-            plan.hotkeys[0].hotkey.id(),
-            HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyI).id()
-        );
-        assert_eq!(
-            plan.hotkeys[1].hotkey.id(),
-            HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Slash).id()
-        );
+        assert_eq!(relocated, (Code::KeyI, 0x22));
         assert!(resolve_key(b'c', &[]).is_err());
         assert!(resolve_key(b'c', &[(0x08, "ç")]).is_err());
         assert!(resolve_key(b'c', &[(0x08, "cx")]).is_err());
-    }
-
-    #[test]
-    fn unavailable_layout_character_keeps_other_capture_chords_available() {
-        let plan = capture_hotkeys_for_keys(Err("missing period".into()), Ok(Code::KeyC), true);
-        assert_eq!(plan.hotkeys.len(), 1);
-        assert_eq!(plan.hotkeys[0].label, "Ctrl+Shift+C");
-        assert!(plan.errors[0].contains("missing period"));
-
-        let plan = capture_hotkeys_for_keys(Ok(Code::Period), Err("missing c".into()), true);
-        assert_eq!(plan.hotkeys.len(), 2);
-        assert_eq!(plan.hotkeys[0].label, "Ctrl+Shift+.");
-        assert_eq!(plan.hotkeys[1].label, "Cmd+Shift+.");
-        assert!(plan.errors[0].contains("missing c"));
-
-        let plan =
-            capture_hotkeys_for_keys(Err("missing period".into()), Err("missing c".into()), true);
-        assert!(plan.hotkeys.is_empty());
-        assert_eq!(plan.errors.len(), 2);
     }
 
     #[test]

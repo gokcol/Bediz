@@ -869,16 +869,9 @@ fn launcher_content(
             response.on_hover_cursor(egui::CursorIcon::PointingHand)
         })
         .inner;
-    hint(
-        &capture,
-        if !enabled {
-            "Finish the current task in Editor first"
-        } else if cfg!(target_os = "macos") {
-            "Also ⌃ ⇧ .  or  ⌘ ⇧ ."
-        } else {
-            "Also Ctrl + Shift + ."
-        },
-    );
+    if !enabled {
+        hint(&capture, "Finish the current task in Editor first");
+    }
     if capture.clicked() {
         action = Some(Action::Capture);
     }

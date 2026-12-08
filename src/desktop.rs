@@ -207,7 +207,6 @@ pub struct DesktopIntegration {
     manager: Option<GlobalHotKeyManager>,
     hotkeys: Vec<Arc<RegisteredHotkey>>,
     primary_shortcut: shortcut::CaptureShortcut,
-    hotkey_resolution_errors: Vec<String>,
     hotkey_error: Option<String>,
     sink: Arc<EventSink>,
     capture_active: bool,
@@ -234,12 +233,7 @@ impl DesktopIntegration {
         let menu = Menu::new();
         // A label, rather than a second local accelerator, avoids dispatching
         // both a menu event and a global-hotkey event for the same keypress.
-        let capture_label = if cfg!(target_os = "macos") {
-            "Capture now    ⌃⇧C / ⌃⇧. / ⌘⇧."
-        } else {
-            "Capture now    Ctrl+Shift+C / Ctrl+Shift+."
-        };
-        let capture = MenuItem::with_id(CAPTURE_ID, capture_label, true, None);
+        let capture = MenuItem::with_id(CAPTURE_ID, "Capture now", true, None);
         let panel = MenuItem::with_id(PANEL_ID, "Capture panel…", true, None);
         let summary = MenuItem::new("Loading capture setup…", false, None);
         let settings = MenuItem::with_id(CAPTURE_SETTINGS_ID, "Capture settings…", true, None);
@@ -273,15 +267,6 @@ impl DesktopIntegration {
         install_callbacks();
         let tray = TrayIconBuilder::new()
             .with_id("myimage.tray")
-            .with_tooltip(format!(
-                "{} — Capture: {}",
-                crate::branding::NAME,
-                if cfg!(target_os = "macos") {
-                    "Ctrl+Shift+C / Ctrl+Shift+. / Cmd+Shift+."
-                } else {
-                    "Ctrl+Shift+C / Ctrl+Shift+."
-                }
-            ))
             .with_icon(camera_icon()?)
             .with_icon_as_template(cfg!(target_os = "macos"))
             .with_menu(Box::new(menu))
@@ -307,7 +292,6 @@ impl DesktopIntegration {
                 (
                     RegisteredHotkey::new(shortcut::CaptureHotkey {
                         label: label.into(),
-                        alternative: false,
                         hotkey: HotKey::new(None, code),
                     }),
                     action,
@@ -328,7 +312,6 @@ impl DesktopIntegration {
             manager: None,
             hotkeys: Vec::new(),
             primary_shortcut,
-            hotkey_resolution_errors: Vec::new(),
             hotkey_error: None,
             sink,
             capture_active: false,
@@ -398,17 +381,10 @@ impl DesktopIntegration {
     }
 
     fn update_shortcut_label(&self) {
-        let alternatives = if cfg!(target_os = "macos") {
-            "⌃⇧. / ⌘⇧."
-        } else {
-            "Ctrl+Shift+."
-        };
-        self.capture_item.set_text(format!(
-            "Capture now    {} / {alternatives}",
-            self.primary_shortcut.label()
-        ));
+        self.capture_item
+            .set_text(format!("Capture now    {}", self.primary_shortcut.label()));
         let _ = self._tray.set_tooltip(Some(format!(
-            "{} — Capture: {} / {alternatives}",
+            "{} — Capture: {}",
             crate::branding::NAME,
             self.primary_shortcut.label()
         )));
@@ -448,14 +424,7 @@ impl DesktopIntegration {
         *routed = self.hotkeys.clone();
         result?;
         self.primary_shortcut = shortcut.clone();
-        // Recompute any surviving alias errors without re-registering good keys.
-        self.hotkey_resolution_errors
-            .retain(|e| e.starts_with("Period capture shortcuts unavailable:"));
-        self.hotkey_error =
-            register_missing_hotkeys(&self.hotkeys, &self.hotkey_resolution_errors, |key| {
-                register_capture_hotkey(manager, key)
-            })
-            .err();
+        self.hotkey_error = None;
         self.update_shortcut_label();
         Ok(())
     }
@@ -547,13 +516,9 @@ impl DesktopIntegration {
 
     fn register_hotkeys(&mut self) -> Result<(), String> {
         if self.hotkeys.is_empty() {
-            let resolved = shortcut::capture_hotkeys(&self.primary_shortcut);
-            self.hotkey_resolution_errors = resolved.errors;
-            let hotkeys: Vec<_> = resolved
-                .hotkeys
-                .into_iter()
-                .map(|shortcut| Arc::new(RegisteredHotkey::new(shortcut)))
-                .collect();
+            let hotkeys = vec![Arc::new(RegisteredHotkey::new(
+                self.primary_shortcut.resolve()?,
+            ))];
             *self
                 .sink
                 .hotkeys
@@ -568,7 +533,7 @@ impl DesktopIntegration {
             .manager
             .as_ref()
             .ok_or("The operating system did not provide a shortcut manager")?;
-        register_missing_hotkeys(&self.hotkeys, &self.hotkey_resolution_errors, |hotkey| {
+        register_missing_hotkeys(&self.hotkeys, |hotkey| {
             register_capture_hotkey(manager, hotkey)
         })
     }
@@ -606,7 +571,7 @@ fn replace_primary_hotkey(
     }
     let obsolete: Vec<_> = hotkeys
         .iter()
-        .filter(|h| !h.shortcut.alternative && h.shortcut.hotkey.id() != id)
+        .filter(|h| h.shortcut.hotkey.id() != id)
         .cloned()
         .collect();
     let mut released: Vec<Arc<RegisteredHotkey>> = Vec::new();
@@ -646,7 +611,7 @@ fn replace_primary_hotkey(
         }
         return Err(error);
     }
-    hotkeys.retain(|h| h.shortcut.alternative || h.shortcut.hotkey.id() == id);
+    hotkeys.retain(|h| h.shortcut.hotkey.id() == id);
     if !hotkeys.iter().any(|h| h.shortcut.hotkey.id() == id) {
         hotkeys.insert(0, candidate);
     }
@@ -655,10 +620,9 @@ fn replace_primary_hotkey(
 
 fn register_missing_hotkeys(
     hotkeys: &[Arc<RegisteredHotkey>],
-    resolution_errors: &[String],
     mut register: impl FnMut(HotKey) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut errors = resolution_errors.to_vec();
+    let mut errors = Vec::new();
     for hotkey in hotkeys {
         if hotkey.registered.load(Ordering::Acquire) {
             continue;
@@ -764,35 +728,24 @@ mod tests {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers};
 
-    fn three_shortcuts() -> Vec<Arc<RegisteredHotkey>> {
-        [
-            ("Ctrl+Shift+C", Modifiers::CONTROL, Code::KeyC),
-            ("Ctrl+Shift+.", Modifiers::CONTROL, Code::Period),
-            ("Cmd+Shift+.", Modifiers::SUPER, Code::Period),
-        ]
-        .into_iter()
-        .map(|(label, modifier, key)| {
-            Arc::new(RegisteredHotkey::new(shortcut::CaptureHotkey {
-                label: label.into(),
-                alternative: key == Code::Period,
-                hotkey: HotKey::new(Some(modifier | Modifiers::SHIFT), key),
-            }))
-        })
-        .collect()
+    fn capture_keys() -> Vec<Arc<RegisteredHotkey>> {
+        vec![Arc::new(RegisteredHotkey::new(shortcut::CaptureHotkey {
+            label: "Ctrl+Shift+C".into(),
+            hotkey: HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyC),
+        }))]
     }
 
     fn replacement() -> shortcut::CaptureHotkey {
         shortcut::CaptureHotkey {
             label: "Ctrl+Shift+F8".into(),
-            alternative: false,
             hotkey: HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F8),
         }
     }
 
     #[test]
     fn conflicting_replacement_keeps_existing_shortcuts_and_preferences() {
-        let mut keys = three_shortcuts();
-        register_missing_hotkeys(&keys, &[], |_| Ok(())).unwrap();
+        let mut keys = capture_keys();
+        register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
         let ids: Vec<_> = keys.iter().map(|h| h.shortcut.hotkey.id()).collect();
         let error = replace_primary_hotkey(
             &mut keys,
@@ -816,8 +769,8 @@ mod tests {
 
     #[test]
     fn failed_preference_write_restores_old_registration_and_releases_new_one() {
-        let mut keys = three_shortcuts();
-        register_missing_hotkeys(&keys, &[], |_| Ok(())).unwrap();
+        let mut keys = capture_keys();
+        register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
         let old = keys[0].shortcut.hotkey.id();
         let new = replacement().hotkey.id();
         let mut calls = Vec::new();
@@ -836,13 +789,13 @@ mod tests {
             vec![(new, true), (old, false), (old, true), (new, false)]
         );
         assert!(keys.iter().all(|h| h.registered.load(Ordering::Acquire)));
-        assert_eq!(keys.len(), 3);
+        assert_eq!(keys.len(), 1);
     }
 
     #[test]
-    fn replacement_preserves_aliases_and_reuses_an_already_registered_alias() {
-        let mut keys = three_shortcuts();
-        register_missing_hotkeys(&keys, &[], |_| Ok(())).unwrap();
+    fn replacement_releases_the_old_chord_and_reuses_the_current_registration() {
+        let mut keys = capture_keys();
+        register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
         let old = keys[0].shortcut.hotkey.id();
         let new = replacement().hotkey.id();
         let mut calls = Vec::new();
@@ -857,29 +810,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(calls, vec![(new, true), (old, false)]);
-        assert_eq!(keys.len(), 3);
-        let alias = shortcut::CaptureHotkey {
-            label: "Ctrl+Shift+.".into(),
-            alternative: false,
-            hotkey: keys[1].shortcut.hotkey,
-        };
-        calls.clear();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].shortcut.hotkey.id(), new);
         replace_primary_hotkey(
             &mut keys,
-            alias,
-            |key, register| {
-                calls.push((key.id(), register));
-                Ok(())
-            },
+            replacement(),
+            |_, _| panic!("the current shortcut is already registered"),
             || Ok(()),
         )
         .unwrap();
-        assert_eq!(calls, vec![(new, false)]);
-        assert_eq!(keys.len(), 2);
-        assert!(
-            keys.iter()
-                .all(|h| h.shortcut.alternative && h.registered.load(Ordering::Acquire))
-        );
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0].registered.load(Ordering::Acquire));
     }
 
     #[test]
@@ -896,97 +837,20 @@ mod tests {
     }
 
     #[test]
-    fn all_capture_shortcuts_keep_independent_press_state() {
-        let hotkeys = three_shortcuts();
-        register_missing_hotkeys(&hotkeys, &[], |_| Ok(())).unwrap();
-        let ids: std::collections::HashSet<_> = hotkeys
-            .iter()
-            .map(|hotkey| hotkey.shortcut.hotkey.id())
-            .collect();
-        assert_eq!(ids.len(), hotkeys.len());
-        for hotkey in &hotkeys {
-            assert!(!hotkey.capture_on_event(HotKeyState::Released));
-            for _ in 0..8 {
-                assert!(!hotkey.capture_on_event(HotKeyState::Pressed));
-            }
-        }
-        for hotkey in &hotkeys {
-            assert!(hotkey.capture_on_event(HotKeyState::Released));
-            assert!(!hotkey.capture_on_event(HotKeyState::Released));
-        }
-    }
-
-    #[test]
-    fn partial_registration_keeps_working_shortcut_and_retries_only_failure() {
-        for failed_index in 0..3 {
-            let hotkeys = three_shortcuts();
-            let failed = &hotkeys[failed_index];
-            let working: Vec<_> = hotkeys
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != failed_index)
-                .map(|(_, hotkey)| hotkey)
-                .collect();
-            let error = register_missing_hotkeys(&hotkeys, &[], |hotkey| {
-                if hotkey.id() == failed.shortcut.hotkey.id() {
-                    Err("already registered by another application".to_owned())
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap_err();
-            assert!(error.contains(&format!(
-                "{} could not be registered",
-                failed.shortcut.label
-            )));
-            let working_labels: Vec<_> = working
-                .iter()
-                .map(|hotkey| hotkey.shortcut.label.as_str())
-                .collect();
-            assert!(error.contains(&format!("Still available: {}", working_labels.join(", "))));
-            assert!(!failed.capture_on_event(HotKeyState::Pressed));
-            assert!(!failed.capture_on_event(HotKeyState::Released));
-            for hotkey in &working {
-                assert!(!hotkey.capture_on_event(HotKeyState::Pressed));
-            }
-
-            let mut retried = Vec::new();
-            register_missing_hotkeys(&hotkeys, &[], |hotkey| {
-                retried.push(hotkey.id());
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(retried, vec![failed.shortcut.hotkey.id()]);
-            // Retrying the failed chord must not reset a held working chord.
-            for hotkey in &working {
-                assert!(hotkey.capture_on_event(HotKeyState::Released));
-                assert!(!hotkey.capture_on_event(HotKeyState::Released));
-            }
-            assert!(!failed.capture_on_event(HotKeyState::Released));
-            assert!(!failed.capture_on_event(HotKeyState::Pressed));
-            assert!(failed.capture_on_event(HotKeyState::Released));
-            register_missing_hotkeys(&hotkeys, &[], |_| {
-                panic!("registered shortcuts must not be registered again")
-            })
-            .unwrap();
-        }
-    }
-
-    #[test]
-    fn unresolved_period_does_not_disable_c_or_lose_its_error_on_retry() {
-        let hotkeys = vec![three_shortcuts().remove(0)];
-        let errors = vec!["Period capture shortcuts unavailable: missing period key".to_owned()];
-        let error = register_missing_hotkeys(&hotkeys, &errors, |_| Ok(())).unwrap_err();
-        assert!(error.contains(&errors[0]));
-        assert!(error.contains("Still available: Ctrl+Shift+C"));
+    fn retry_recovers_a_conflict_and_preserves_a_held_shortcut() {
+        let hotkeys = capture_keys();
+        let error =
+            register_missing_hotkeys(&hotkeys, |_| Err("already registered".into())).unwrap_err();
+        assert!(error.contains("Ctrl+Shift+C could not be registered"));
         assert!(!hotkeys[0].capture_on_event(HotKeyState::Pressed));
-        assert_eq!(
-            register_missing_hotkeys(&hotkeys, &errors, |_| panic!(
-                "working shortcut must not be registered again"
-            ))
-            .unwrap_err(),
-            error
-        );
+        assert!(!hotkeys[0].capture_on_event(HotKeyState::Released));
+
+        register_missing_hotkeys(&hotkeys, |_| Ok(())).unwrap();
+        assert!(!hotkeys[0].capture_on_event(HotKeyState::Pressed));
+        register_missing_hotkeys(&hotkeys, |_| {
+            panic!("the current shortcut is already registered")
+        })
+        .unwrap();
         assert!(hotkeys[0].capture_on_event(HotKeyState::Released));
         assert!(!hotkeys[0].capture_on_event(HotKeyState::Released));
     }

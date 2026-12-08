@@ -1,8 +1,9 @@
 {
-  "version": "4.3.1",
-  "build": 218,
-  "store_version": "4.3.1.0",
+  "version": "4.3.2",
+  "build": 219,
+  "store_version": "4.3.2.0",
   "changes": [
+    "Bediz uses Ctrl+Shift+C as its single default capture shortcut on Mac and Windows. Removing the built-in period shortcuts frees Command+Shift+. for showing or hiding hidden files in Finder.",
     "Window capture on Mac skips system overlays, including the camera notch surface, so it selects the app window underneath.",
     "On Mac, Bediz waits for the final capture frame to finish before clearing the overlay’s full-size Metal buffers.",
     "Window auto-scroll can start from a visible part of the selected window when its center is covered. Scrolling stays tied to that window.",

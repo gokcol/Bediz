@@ -86,11 +86,6 @@ impl MyImageApp {
                         }
                     });
             });
-            ui.small(if cfg!(target_os = "macos") {
-                "⌃⇧. and ⌘⇧. also remain available."
-            } else {
-                "Ctrl+Shift+. also remains available."
-            });
             if let Err(error) = state.draft.validate() {
                 ui.colored_label(dialogs::DANGER, error);
             }

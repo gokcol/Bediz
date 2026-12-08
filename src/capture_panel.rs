@@ -1019,11 +1019,7 @@ fn shortcut_keys(ui: &mut egui::Ui, settings: &Settings, p: appearance::Palette)
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if cfg!(target_os = "macos") {
-            "Change capture hotkey. Also available with ⌃⇧. or ⌘⇧."
-        } else {
-            "Change capture hotkey. Also available with Ctrl + Shift + ."
-        })
+        .on_hover_text("Change capture hotkey")
 }
 
 fn capture_preview(ui: &mut egui::Ui, mode: CaptureMode, look: &CaptureLook) {
