@@ -82,6 +82,13 @@ impl FileSelection {
             .then(|| self.paths.first())
             .flatten()
     }
+
+    pub(super) fn preview_path(&self) -> Option<&PathBuf> {
+        self.anchor
+            .as_ref()
+            .filter(|path| self.paths.contains(*path))
+            .or_else(|| self.paths.first())
+    }
     pub fn list(&self) -> Vec<PathBuf> {
         self.paths.iter().cloned().collect()
     }

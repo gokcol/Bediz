@@ -101,6 +101,16 @@ impl LibraryPanel {
             action = Some(LibraryAction::Duplicate(paths.clone()));
             ui.close();
         }
+        if !recent
+            && !paths.is_empty()
+            && paths
+                .iter()
+                .all(|path| crate::project_store::is_project(path))
+            && item(ui, "Move to Album…", Icon::Album, true).clicked()
+        {
+            action = Some(LibraryAction::MoveToAlbum(paths.clone()));
+            ui.close();
+        }
         if item(ui, "File info…", Icon::Info, single).clicked() {
             action = Some(LibraryAction::Info(path.to_owned()));
             ui.close();
@@ -346,6 +356,8 @@ mod tests {
             find(&out, "Copy");
             if recent {
                 find(&out, "Remove from Recents");
+            } else {
+                find(&out, "Move to Album…");
             }
         }
     }
@@ -371,6 +383,7 @@ mod tests {
         panel.root = Some("/test".into());
         panel.needs_scan = false;
         panel.preferences.view = view;
+        panel.preferences.layout = LibraryLayout::Classic;
         panel.preferences.sort = crate::library::SortBy::Name;
         panel.preferences.descending = false;
         let paths: Vec<_> = (0..count)
@@ -414,6 +427,68 @@ mod tests {
             egui::pos2(b.x0 as f32, b.y0 as f32),
             egui::pos2(b.x1 as f32, b.y1 as f32),
         )
+    }
+
+    #[test]
+    fn five_library_views_preserve_search_date_selection_and_thumbnail_cache() {
+        let (ctx, mut panel, paths) = selection_fixture(crate::library::GalleryView::Grid, 10);
+        let old: library::BrowserPreferences = serde_json::from_str(r#"{"view":"List"}"#).unwrap();
+        assert_eq!(old.layout, LibraryLayout::GalleryCards);
+        assert_eq!(old.view, crate::library::GalleryView::List);
+        panel.filter = DateFilter::Month(2026, 10);
+        panel.search = "Project0".into();
+        panel.filter_dirty = true;
+        panel.update_filter();
+        panel.selection.click(&paths[0], &[], false, false);
+        let texture = ctx.load_texture(
+            "test-thumbnail",
+            egui::ColorImage::filled([1, 1], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let texture_id = texture.id();
+        panel.previews.insert(
+            paths[0].clone(),
+            CachedPreview {
+                preview: Preview::Ready {
+                    texture,
+                    original_size: [640, 480],
+                    album: None,
+                },
+                bytes: 4,
+                used: 0,
+            },
+        );
+        panel.preview_bytes = 4;
+
+        for layout in LibraryLayout::ALL {
+            panel.set_layout(layout);
+            let (out, action) = frame(
+                &ctx,
+                &mut panel,
+                false,
+                &paths,
+                vec![],
+                egui::Modifiers::NONE,
+            );
+            assert!(action.is_none());
+            assert!(bounds(&out, "Project00.myimage").is_positive());
+            assert_eq!(panel.selection.single(), Some(&paths[0]));
+            assert_eq!(panel.search, "Project0");
+            assert_eq!(panel.filter, DateFilter::Month(2026, 10));
+            assert!(
+                matches!(&panel.previews[&paths[0]].preview, Preview::Ready { texture, .. } if texture.id() == texture_id)
+            );
+            if layout == LibraryLayout::PreviewDesk {
+                find(&out, "Oct 28, 2026  ·  640 × 480 px");
+            }
+            if layout == LibraryLayout::DateTimeline {
+                let (_, gallery) = panel.gallery.as_ref().unwrap();
+                assert!(gallery.cards[0].left() > 90.);
+            }
+            let saved = serde_json::to_vec(&panel.take_preferences_change().unwrap()).unwrap();
+            let loaded: library::BrowserPreferences = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(loaded.layout, layout);
+        }
     }
     fn primary(pos: Pos2, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::PointerButton {

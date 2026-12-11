@@ -14,6 +14,10 @@ pub(super) enum FileDialog {
         paths: Vec<PathBuf>,
         skip_confirmation: bool,
     },
+    MoveToAlbum {
+        paths: Vec<PathBuf>,
+        destination: Option<PathBuf>,
+    },
     Rename {
         path: PathBuf,
         name: String,
@@ -157,6 +161,12 @@ impl MyImageApp {
             LibraryAction::Open(p) => self.open_path(ctx, p, true),
             LibraryAction::Copy(path) => self.copy_library_image(ctx, path),
             LibraryAction::Storage => self.file_dialog = Some(FileDialog::Storage),
+            LibraryAction::MoveToAlbum(paths) => {
+                self.file_dialog = Some(FileDialog::MoveToAlbum {
+                    paths,
+                    destination: None,
+                });
+            }
             LibraryAction::Trash(paths) => {
                 if self.settings.confirm_trash {
                     self.file_dialog = Some(FileDialog::Trash {
@@ -351,6 +361,7 @@ impl MyImageApp {
         let mut choose_storage = false;
         let mut storage_change = None;
         let mut album_rename = None;
+        let mut album_move = None;
         let (title, icon) = match &dialog {
             FileDialog::ImportNotes(_) => ("Snagit import notes".to_owned(), Icon::Info),
             FileDialog::Storage => ("Storage folder".to_owned(), Icon::OpenProject),
@@ -361,14 +372,15 @@ impl MyImageApp {
                 format!("Move {} file(s) to Trash?", paths.len()),
                 Icon::Trash,
             ),
+            FileDialog::MoveToAlbum { .. } => ("Move to Album".to_owned(), Icon::Album),
             FileDialog::Rename { .. } => ("Rename file".to_owned(), Icon::Edit),
             FileDialog::RenameAlbum { .. } => ("Rename album".to_owned(), Icon::Pencil),
             FileDialog::Info(_) => ("File info".to_owned(), Icon::Info),
         };
-        let subtitle = if matches!(&dialog, FileDialog::ImportNotes(_)) {
-            "Your original .snagx file is unchanged."
-        } else {
-            "Your project library."
+        let subtitle = match &dialog {
+            FileDialog::ImportNotes(_) => "Your original .snagx file is unchanged.",
+            FileDialog::MoveToAlbum { .. } => "Choose a destination album.",
+            _ => "Your project library.",
         };
         let shown=Dialog::new(&title, subtitle, icon, 470.).modal(ctx,egui::Id::new("library-file-dialog"),|ui| {
             match &mut dialog {
@@ -438,6 +450,25 @@ impl MyImageApp {
                             confirm_trash = Some(!*skip_confirmation);
                             operation=Some(Operation::Trash(paths.clone()));
                             close=true;
+                        }
+                    });
+                }
+                FileDialog::MoveToAlbum { paths, destination } => {
+                    ui.label(if paths.len() == 1 {
+                        paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned()
+                    } else {
+                        format!("{} selected images", paths.len())
+                    });
+                    self.library.album_picker(ui, &self.settings.output_dir, &self.settings.recent_files,
+                        &self.settings.album_capture, destination);
+                    ui.weak("Projects stay editable in the album. Standalone files go to the system Trash after saving.");
+                    ui.horizontal_wrapped(|ui| {
+                        if dialogs::secondary(ui, "Cancel", DialogIcon::Close).clicked() { close = true; }
+                        if ui.add_enabled_ui(destination.is_some(), |ui| {
+                            dialogs::primary(ui, "Move", DialogIcon::Album).clicked()
+                        }).inner && let Some(path) = destination.take() {
+                            album_move = Some((path, std::mem::take(paths)));
+                            close = true;
                         }
                     });
                 }
@@ -511,6 +542,9 @@ impl MyImageApp {
         }
         if let Some((path, title)) = album_rename {
             self.change_album(ctx, path, crate::album::Change::Title(title));
+        }
+        if let Some((path, sources)) = album_move {
+            self.move_library_projects(ctx, path, sources);
         }
     }
 }

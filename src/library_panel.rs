@@ -1,6 +1,6 @@
 use crate::{
     appearance,
-    library::{self, EntryKind, LibraryEntry, LibraryIndex},
+    library::{self, EntryKind, LibraryEntry, LibraryIndex, LibraryLayout},
 };
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
@@ -27,6 +27,8 @@ pub(crate) use albums::AlbumAction;
 mod availability;
 #[path = "library_browser.rs"]
 mod browser;
+#[path = "library_desk.rs"]
+mod desk;
 #[path = "library_gallery.rs"]
 mod gallery;
 #[path = "library_selection.rs"]
@@ -39,6 +41,7 @@ pub enum LibraryAction {
     Copy(PathBuf),
     Storage,
     Trash(Vec<PathBuf>),
+    MoveToAlbum(Vec<PathBuf>),
     Duplicate(Vec<PathBuf>),
     Rename(PathBuf),
     Info(PathBuf),
@@ -72,12 +75,14 @@ enum Request {
     Scan(u64, PathBuf),
     CheckPaths(u64, Vec<PathBuf>),
     Thumbnail(u64, LibraryEntry),
+    DeskPreview(u64, LibraryEntry),
 }
 
 enum Reply {
     Scan(u64, Result<LibraryIndex, String>),
     Missing(u64, Vec<PathBuf>),
     Thumbnail(u64, PathBuf, Result<PreparedThumbnail, String>),
+    DeskPreview(u64, PathBuf, Result<PreparedThumbnail, String>),
 }
 
 struct PreparedThumbnail {
@@ -112,6 +117,7 @@ impl Worker {
                     let version = match &request {
                         Request::Scan(version, _)
                         | Request::Thumbnail(version, _)
+                        | Request::DeskPreview(version, _)
                         | Request::CheckPaths(version, _) => *version,
                     };
                     if version != generation.load(Ordering::Relaxed) {
@@ -142,6 +148,11 @@ impl Worker {
                                 Reply::Thumbnail(version, entry.path, result)
                             }
                         }
+                        Request::DeskPreview(version, entry) => Reply::DeskPreview(
+                            version,
+                            entry.path.clone(),
+                            desk::prepare_preview(&entry),
+                        ),
                     };
                     if version == generation.load(Ordering::Relaxed) {
                         if send.send(reply).is_err() {
@@ -188,6 +199,7 @@ pub struct LibraryPanel {
     filter: DateFilter,
     search: String,
     filtered: Vec<usize>,
+    gallery: Option<(gallery::Geometry, gallery::Gallery)>,
     filter_dirty: bool,
     reset_scroll: bool,
     selection: FileSelection,
@@ -200,6 +212,7 @@ pub struct LibraryPanel {
     checked_paths: HashMap<PathBuf, std::time::Instant>,
     missing_paths: HashSet<PathBuf>,
     previews: HashMap<PathBuf, CachedPreview>,
+    desk: desk::DeskPreview,
     preview_bytes: usize,
     frame: u64,
     error: Option<String>,
@@ -224,6 +237,7 @@ impl Default for LibraryPanel {
             filter: DateFilter::All,
             search: String::new(),
             filtered: Vec::new(),
+            gallery: None,
             filter_dirty: true,
             reset_scroll: true,
             selection: FileSelection::default(),
@@ -236,6 +250,7 @@ impl Default for LibraryPanel {
             checked_paths: HashMap::new(),
             missing_paths: HashSet::new(),
             previews: HashMap::new(),
+            desk: Default::default(),
             preview_bytes: 0,
             frame: 0,
             error: None,
@@ -252,6 +267,19 @@ impl Drop for LibraryPanel {
 }
 
 impl LibraryPanel {
+    pub(crate) fn set_layout(&mut self, layout: LibraryLayout) {
+        if self.preferences.layout != layout {
+            self.cancel_marquee();
+            self.preferences.layout = layout;
+            self.preferences_dirty = true;
+            self.desk.clear();
+        }
+    }
+
+    pub(crate) fn clear_desk_preview(&mut self) {
+        self.desk.clear();
+    }
+
     pub fn recents_have_focus(&self, ctx: &egui::Context) -> bool {
         self.recent_selection
             .focus
@@ -648,6 +676,7 @@ impl LibraryPanel {
     }
 
     pub fn refresh(&mut self) {
+        self.desk.clear();
         self.cancel_marquee();
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.needs_scan = true;
@@ -655,6 +684,7 @@ impl LibraryPanel {
         self.entries.clear();
         self.calendar.clear();
         self.filtered.clear();
+        self.gallery = None;
         self.filter_dirty = true;
         self.pending.clear();
         self.outdated_previews.clear();
@@ -682,6 +712,7 @@ impl LibraryPanel {
         self.forget_paths(paths);
         self.entries.retain(|entry| !paths.contains(&entry.path));
         for path in paths {
+            self.desk.invalidate(path);
             self.checked_paths.remove(path);
             self.outdated_previews.remove(path);
             if let Some(preview) = self.previews.remove(path) {
@@ -697,6 +728,7 @@ impl LibraryPanel {
     /// A completed save changes one preview, not every visible library item.
     /// Keep the previous thumbnail on screen while its replacement is prepared.
     pub fn file_saved(&mut self, path: &Path) {
+        self.desk.invalidate(path);
         // Replies queued before the atomic save must not replace its new preview
         // or index. Other cached textures remain valid across this generation.
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -801,11 +833,15 @@ impl LibraryPanel {
                     }
                     self.preview_bytes += bytes;
                 }
+                Reply::DeskPreview(version, path, result) if version == generation => {
+                    self.desk.receive(ctx, version, path, result);
+                }
                 _ => {}
             }
         }
         self.trim_previews();
         if disconnected {
+            self.desk.clear();
             self.worker = None;
             self.scanning = false;
             self.pending.clear();
@@ -885,6 +921,7 @@ impl LibraryPanel {
             return;
         }
         self.cancel_marquee();
+        self.gallery = None;
         self.filtered = filter_entries(&self.entries, self.filter, &self.search);
         self.filtered.retain(|&i| {
             self.collection
@@ -923,6 +960,7 @@ impl LibraryPanel {
 
     fn calendar_ui(&mut self, ui: &mut egui::Ui) {
         let mut filter = self.filter;
+        let classic = self.preferences.layout == LibraryLayout::Classic;
         date_button(
             ui,
             &mut filter,
@@ -933,6 +971,7 @@ impl LibraryPanel {
                 .flat_map(|months| months.values())
                 .flat_map(|days| days.values())
                 .sum(),
+            classic,
         );
         ui.add_space(2.0);
         let newest = self.calendar.keys().next_back().copied();
@@ -950,6 +989,7 @@ impl LibraryPanel {
                     DateFilter::Year(year),
                     &year.to_string(),
                     count,
+                    classic,
                 );
             })
             .body(|ui| {
@@ -971,6 +1011,7 @@ impl LibraryPanel {
                             DateFilter::Month(year, month),
                             &title,
                             days.values().sum(),
+                            classic,
                         );
                     })
                     .body(|ui| {
@@ -981,6 +1022,7 @@ impl LibraryPanel {
                                 DateFilter::Day(day),
                                 &day.format("%b %d · %a").to_string(),
                                 count,
+                                classic,
                             );
                         }
                     });
@@ -1029,13 +1071,14 @@ fn date_button(
     value: DateFilter,
     name: &str,
     count: usize,
+    classic: bool,
 ) {
     let icon = match value {
         DateFilter::All | DateFilter::Year(_) => appearance::Icon::CalendarYear,
         DateFilter::Month(_, _) => appearance::Icon::CalendarMonth,
         DateFilter::Day(_) => appearance::Icon::CalendarDay,
     };
-    if browser::navigation_row(ui, name, count, *filter == value, Some(icon)).clicked() {
+    if browser::navigation_row(ui, name, count, *filter == value, Some(icon), classic).clicked() {
         *filter = value;
     }
 }

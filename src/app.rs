@@ -139,6 +139,7 @@ enum PendingAction {
     OpenPath { path: PathBuf, edit: bool },
     Quit,
     Files(crate::library_files::Operation),
+    MoveToAlbum(PathBuf, Vec<PathBuf>),
 }
 
 struct Selection {
@@ -1342,6 +1343,9 @@ impl MyImageApp {
             PendingAction::OpenPath { path, edit } => self.open_path(ctx, path, edit),
             PendingAction::Quit => self.request_quit(ctx),
             PendingAction::Files(op) => self.start_file_operation(ctx, op),
+            PendingAction::MoveToAlbum(path, sources) => {
+                self.move_library_projects(ctx, path, sources)
+            }
         }
         self.allow_discard = false;
     }
@@ -2457,6 +2461,9 @@ impl MyImageApp {
     }
 
     fn workspace_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.view != View::Library {
+            self.library.clear_desk_preview();
+        }
         let unobscured = self.workspace_unobscured();
         let animate_canvas = self.view == View::Editor
             && self.document.is_some()

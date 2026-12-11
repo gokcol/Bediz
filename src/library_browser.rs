@@ -106,6 +106,7 @@ impl LibraryPanel {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path) -> Option<LibraryAction> {
+        let classic = self.preferences.layout == LibraryLayout::Classic;
         self.update_index(ui.ctx(), root);
         self.update_filter();
         let cached: Vec<_> = self.previews.keys().cloned().collect();
@@ -197,19 +198,30 @@ impl LibraryPanel {
             ui.add_space(3.);
             let height = (ui.available_height() - 43.).max(140.);
             ui.horizontal_top(|ui| {
+                let palette = appearance::palette(ui.ctx());
+                let rail_fill = if classic {
+                    palette.navy
+                } else {
+                    palette.surface
+                };
                 egui::Frame::new()
-                    .fill(crate::appearance::palette(ui.ctx()).navy)
+                    .fill(rail_fill)
                     .corner_radius(6)
                     .inner_margin(10)
-                    .stroke(Stroke::new(1., crate::appearance::palette(ui.ctx()).navy))
+                    .stroke(Stroke::new(
+                        1.,
+                        if classic { rail_fill } else { palette.border },
+                    ))
                     .show(ui, |ui| {
-                        ui.set_width(168.);
-                        ui.visuals_mut().widgets.inactive.fg_stroke.color = Color32::from_gray(195);
-                        ui.visuals_mut().widgets.hovered.fg_stroke.color =
-                            appearance::palette(ui.ctx()).ginger;
+                        ui.set_width(if classic { 168. } else { 146. });
                         ui.set_height(height - 20.);
-                        ui.visuals_mut().override_text_color = Some(Color32::from_gray(225));
-                        ui.visuals_mut().weak_text_color = Some(Color32::from_gray(165));
+                        if classic {
+                            ui.visuals_mut().widgets.inactive.fg_stroke.color =
+                                Color32::from_gray(195);
+                            ui.visuals_mut().widgets.hovered.fg_stroke.color = palette.ginger;
+                            ui.visuals_mut().override_text_color = Some(Color32::from_gray(225));
+                            ui.visuals_mut().weak_text_color = Some(Color32::from_gray(165));
+                        }
                         ui.vertical(|ui| self.sidebar(ui, height - 20.));
                     });
                 ui.allocate_ui_with_layout(
@@ -227,13 +239,25 @@ impl LibraryPanel {
                 action = Some(next);
             }
         });
-        let order: Vec<_> = self
-            .filtered
-            .iter()
-            .map(|&i| self.entries[i].path.clone())
-            .collect();
-        if let Some(paths) = self.selection.keyboard(ui, &order) {
-            action = Some(LibraryAction::Trash(paths));
+        if self
+            .selection
+            .focus
+            .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)))
+            && ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+            })
+        {
+            let order: Vec<_> = self
+                .filtered
+                .iter()
+                .map(|&i| self.entries[i].path.clone())
+                .collect();
+            if let Some(paths) = self.selection.keyboard(ui, &order) {
+                action = Some(LibraryAction::Trash(paths));
+            }
         }
         action
     }
@@ -315,6 +339,7 @@ impl LibraryPanel {
                         count,
                         self.collection == collection,
                         Some(icon),
+                        self.preferences.layout == LibraryLayout::Classic,
                     )
                     .clicked()
                     {
@@ -343,17 +368,34 @@ impl LibraryPanel {
     }
 
     fn gallery_ui(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
+        let layout = self.preferences.layout;
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
-            for sort in SortBy::ALL {
-                if sort_tab(ui, sort.label(), self.preferences.sort == sort).clicked() {
-                    if self.preferences.sort == sort {
-                        self.preferences.descending = !self.preferences.descending;
-                    } else {
-                        self.preferences.sort = sort;
-                        self.preferences.descending = sort != SortBy::Name;
+            if layout == LibraryLayout::Classic {
+                for sort in SortBy::ALL {
+                    if sort_tab(ui, sort.label(), self.preferences.sort == sort).clicked() {
+                        if self.preferences.sort == sort {
+                            self.preferences.descending = !self.preferences.descending;
+                        } else {
+                            self.preferences.sort = sort;
+                            self.preferences.descending = sort != SortBy::Name;
+                        }
+                        changed = true;
                     }
+                }
+            } else {
+                let previous = self.preferences.sort;
+                egui::ComboBox::from_id_salt("library-sort")
+                    .selected_text(previous.label())
+                    .width(114.)
+                    .show_ui(ui, |ui| {
+                        for sort in SortBy::ALL {
+                            ui.selectable_value(&mut self.preferences.sort, sort, sort.label());
+                        }
+                    });
+                if self.preferences.sort != previous {
+                    self.preferences.descending = self.preferences.sort != SortBy::Name;
                     changed = true;
                 }
             }
@@ -378,17 +420,21 @@ impl LibraryPanel {
                 self.preferences.descending = !self.preferences.descending;
                 changed = true;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (view, name, icon) in [
-                    (GalleryView::List, "List view", appearance::Icon::List),
-                    (GalleryView::Grid, "Grid view", appearance::Icon::Library),
-                ] {
-                    if icon_button(ui, name, icon, true, self.preferences.view == view).clicked() {
-                        self.preferences.view = view;
-                        changed = true;
+            if layout == LibraryLayout::Classic {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (view, name, icon) in [
+                        (GalleryView::List, "List view", appearance::Icon::List),
+                        (GalleryView::Grid, "Grid view", appearance::Icon::Library),
+                    ] {
+                        if icon_button(ui, name, icon, true, self.preferences.view == view)
+                            .clicked()
+                        {
+                            self.preferences.view = view;
+                            changed = true;
+                        }
                     }
-                }
-            });
+                });
+            }
         });
         ui.horizontal(|ui| {
             ui.label(
@@ -437,7 +483,9 @@ impl LibraryPanel {
                 )
                 .on_hover_text(self.warnings.join("\n"));
             }
-            if self.preferences.view == GalleryView::Grid {
+            if layout == LibraryLayout::GalleryCards
+                || (layout == LibraryLayout::Classic && self.preferences.view == GalleryView::Grid)
+            {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (size, label) in [
                         (TileSize::Large, "L"),
@@ -482,6 +530,7 @@ impl LibraryPanel {
             return None;
         }
         if self.filtered.is_empty() {
+            self.clear_desk_preview();
             empty_state(
                 ui,
                 if self.entries.is_empty() {
@@ -497,23 +546,87 @@ impl LibraryPanel {
             );
             return None;
         }
-        let list = self.preferences.view == GalleryView::List;
+        if layout != LibraryLayout::PreviewDesk {
+            return self.gallery_content(ui);
+        }
+        let size = ui.available_size();
+        if size.x >= 490. {
+            return ui
+                .horizontal_top(|ui| {
+                    let list_width = (size.x * 0.38).clamp(194., 360.);
+                    let action = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(list_width, size.y),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(list_width);
+                                self.gallery_content(ui)
+                            },
+                        )
+                        .inner;
+                    ui.separator();
+                    ui.allocate_ui_with_layout(
+                        ui.available_size(),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.preview_desk(ui),
+                    );
+                    action
+                })
+                .inner;
+        }
+        let list_height = (size.y * 0.44).max(70.);
+        let action = ui
+            .allocate_ui_with_layout(
+                Vec2::new(size.x, list_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_height(list_height);
+                    self.gallery_content(ui)
+                },
+            )
+            .inner;
+        self.preview_desk(ui);
+        action
+    }
+
+    fn gallery_content(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
+        let mode = self.preferences.layout;
+        let list = mode == LibraryLayout::PreviewDesk
+            || (mode == LibraryLayout::Classic && self.preferences.view == GalleryView::List);
         let (minimum, card_height) = match self.preferences.tile_size {
             TileSize::Small => (148., 150.),
             TileSize::Medium => (200., 194.),
             TileSize::Large => (270., 248.),
         };
         let gap = ui.spacing().item_spacing.x;
-        let available = ui.available_width() - 14.;
+        let (minimum, card_height, dates) = match mode {
+            LibraryLayout::GalleryCards => {
+                (minimum, card_height * 0.86, gallery::DatePlacement::Header)
+            }
+            LibraryLayout::DateTimeline => (142., 115., gallery::DatePlacement::Lane(105.)),
+            LibraryLayout::PreviewDesk => (0., 56., gallery::DatePlacement::Hidden),
+            LibraryLayout::ContactSheet => (110., 105., gallery::DatePlacement::Hidden),
+            LibraryLayout::Classic => (
+                minimum,
+                if list { 72. } else { card_height },
+                gallery::DatePlacement::Header,
+            ),
+        };
+        let gutter = if let gallery::DatePlacement::Lane(width) = dates {
+            width + gap
+        } else {
+            0.
+        };
+        let available = (ui.available_width() - 14. - gutter).max(40.);
         let columns = if list {
             1
         } else {
             ((available + gap) / (minimum + gap)).floor().max(1.) as usize
         };
         let width = (available - gap * (columns - 1) as f32) / columns as f32;
-        let row_height = if list { 72. } else { card_height };
+        let row_height = card_height;
         let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("library-thumbnails")
+            .id_salt(("library-thumbnails", mode))
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: false,
                 ..Default::default()
@@ -524,13 +637,18 @@ impl LibraryPanel {
             self.reset_scroll = false;
         }
         let mut action = None;
-        let gallery = gallery::Gallery::new(
-            &self.entries,
-            &self.filtered,
+        let geometry = gallery::Geometry {
             columns,
-            Vec2::new(width, row_height),
-            ui.spacing().item_spacing,
-        );
+            card: Vec2::new(width, row_height),
+            gap: ui.spacing().item_spacing,
+            dates,
+        };
+        let gallery = self
+            .gallery
+            .take()
+            .filter(|(cached, _)| *cached == geometry)
+            .map(|(_, gallery)| gallery)
+            .unwrap_or_else(|| gallery::Gallery::new(&self.entries, &self.filtered, geometry));
         scroll.show_viewport(ui, |ui, visible| {
             ui.set_height(gallery.height);
             let origin = ui.max_rect().min;
@@ -558,12 +676,7 @@ impl LibraryPanel {
                 )
             });
             let marquee = self.marquee_selection(ui, &background, &layout);
-            for (row_index, row) in gallery
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.rect.intersects(visible))
-            {
+            for (row_index, row) in gallery.visible_rows(visible) {
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .id_salt(("gallery-row", row_index))
@@ -573,7 +686,17 @@ impl LibraryPanel {
                             gallery::RowContent::Date(date, range) => {
                                 ui.style_mut().interaction.selectable_labels = false;
                                 let palette = appearance::palette(ui.ctx());
-                                ui.painter().rect_filled(ui.max_rect(), 4., palette.base);
+                                let lane = matches!(dates, gallery::DatePlacement::Lane(_));
+                                if lane {
+                                    let rect = ui.max_rect();
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(rect.left_top(), Vec2::new(2., 45.)),
+                                        1.,
+                                        palette.accent,
+                                    );
+                                } else {
+                                    ui.painter().rect_filled(ui.max_rect(), 5., palette.base);
+                                }
                                 let count = range.len();
                                 let selected = range
                                     .clone()
@@ -624,6 +747,22 @@ impl LibraryPanel {
                                 } else {
                                     "Select this day's displayed projects"
                                 });
+                                if lane {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(date.format("%b %-d").to_string())
+                                                .size(16.)
+                                                .strong()
+                                                .color(palette.accent),
+                                        );
+                                        ui.label(
+                                            RichText::new(date.format("%a").to_string())
+                                                .small()
+                                                .color(palette.muted),
+                                        );
+                                    });
+                                    return;
+                                }
                                 let (icon, _) =
                                     ui.allocate_exact_size(Vec2::splat(24.), egui::Sense::hover());
                                 appearance::icon(
@@ -675,6 +814,7 @@ impl LibraryPanel {
                 self.marquee = None;
             }
         });
+        self.gallery = Some((geometry, gallery));
         action
     }
 
@@ -701,6 +841,11 @@ impl LibraryPanel {
             Vec::new()
         };
         self.item_interaction(ui, &response, &entry.path, false, &order);
+        let mode = self.preferences.layout;
+        let classic = mode == LibraryLayout::Classic;
+        let contact_sheet = mode == LibraryLayout::ContactSheet && !list;
+        let palette = appearance::palette(ui.ctx());
+        let radius = if contact_sheet || classic { 6. } else { 10. };
         let selected = self.selection.paths.contains(&entry.path);
         response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -719,12 +864,12 @@ impl LibraryPanel {
         };
         ui.painter().rect_filled(
             rect.shrink(2.).translate(Vec2::new(0., 2.)),
-            6.,
+            radius,
             Color32::from_black_alpha(9),
         );
         ui.painter().rect(
             rect.shrink(1.),
-            6.,
+            radius,
             if selected {
                 appearance::palette(ui.ctx()).cream
             } else {
@@ -733,37 +878,29 @@ impl LibraryPanel {
             border,
             egui::StrokeKind::Inside,
         );
-        let preview = if list {
+        let preview = if list && classic {
             Rect::from_min_size(rect.min + Vec2::splat(7.), Vec2::new(78., 58.))
-        } else {
+        } else if list {
+            Rect::from_min_size(rect.min + Vec2::splat(6.), Vec2::new(58., height - 12.))
+        } else if classic {
             Rect::from_min_max(rect.min + Vec2::splat(5.), rect.max - Vec2::new(5., 50.))
-        };
-        ui.painter()
-            .rect_filled(preview, 3., appearance::palette(ui.ctx()).base);
-        if let Some(cached) = self.previews.get_mut(&entry.path) {
-            cached.used = self.frame;
-            match &cached.preview {
-                Preview::Ready { texture, .. } => {
-                    let size = texture.size_vec2();
-                    let scale = (preview.width() / size.x).min(preview.height() / size.y);
-                    ui.painter().image(
-                        texture.id(),
-                        Rect::from_center_size(preview.center(), size * scale),
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                        Color32::WHITE,
-                    );
-                }
-                Preview::Failed(_) => {
-                    appearance::icon(
-                        ui.painter(),
-                        preview.center(),
-                        appearance::Icon::View,
-                        appearance::palette(ui.ctx()).muted,
-                        22.,
-                    );
-                }
-            }
         } else {
+            let footer_height = if contact_sheet { 25. } else { 40. };
+            Rect::from_min_max(
+                rect.min + Vec2::splat(4.),
+                rect.max - Vec2::new(4., footer_height),
+            )
+        };
+        ui.painter().rect_filled(
+            preview,
+            if classic { 3. } else { radius - 3. },
+            palette.base,
+        );
+        let image = self.previews.get_mut(&entry.path).map(|cached| {
+            cached.used = self.frame;
+            &cached.preview
+        });
+        if classic && image.is_none() {
             appearance::icon(
                 ui.painter(),
                 preview.center(),
@@ -771,10 +908,19 @@ impl LibraryPanel {
                 Color32::from_rgb(181, 194, 208),
                 24.,
             );
+        } else {
+            desk::paint_preview(
+                ui,
+                if classic { preview } else { preview.shrink(3.) },
+                image,
+            );
         }
         let checkbox_rect = Rect::from_min_size(rect.min + Vec2::splat(6.), Vec2::splat(24.));
-        ui.painter()
-            .rect_filled(checkbox_rect, 4., crate::appearance::surface(ui.ctx()));
+        ui.painter().rect_filled(
+            checkbox_rect,
+            if classic { 4. } else { 8. },
+            palette.surface,
+        );
         let mut checked = self.selection.paths.contains(&entry.path);
         let checkbox = ui.put(checkbox_rect, egui::Checkbox::without_text(&mut checked));
         checkbox.widget_info(|| {
@@ -809,14 +955,25 @@ impl LibraryPanel {
             )
         });
         if favorite || response.hovered() || star.hovered() || selected {
-            ui.painter()
-                .rect_filled(star_rect, 6., Color32::WHITE.gamma_multiply(0.94));
+            ui.painter().rect_filled(
+                star_rect,
+                6.,
+                if classic {
+                    Color32::WHITE.gamma_multiply(0.94)
+                } else {
+                    palette.surface
+                },
+            );
             appearance::icon(
                 ui.painter(),
                 star_rect.center(),
                 appearance::Icon::Favorite,
                 if favorite {
-                    appearance::palette(ui.ctx()).accent
+                    if classic {
+                        palette.accent
+                    } else {
+                        palette.ginger
+                    }
                 } else {
                     appearance::palette(ui.ctx()).muted
                 },
@@ -833,20 +990,32 @@ impl LibraryPanel {
         if star_clicked {
             self.toggle_favorite(&entry.path);
         }
-        let text_pos = if list {
+        let text_pos = if list && classic {
             rect.min + Vec2::new(96., 12.)
+        } else if list {
+            rect.min + Vec2::new(71., 9.)
+        } else if contact_sheet {
+            rect.min + Vec2::new(8., height - 20.)
+        } else if !classic {
+            rect.min + Vec2::new(9., height - 35.)
         } else {
             rect.min + Vec2::new(11., height - 40.)
         };
+        let text_width = if classic {
+            if list { width - 134. } else { width - 24. }
+        } else {
+            rect.right() - text_pos.x - if list { 36. } else { 9. }
+        }
+        .max(1.);
         clipped_label(
             ui,
             text_pos,
-            if list { width - 134. } else { width - 24. },
+            text_width,
             self.display_name(entry),
-            13.,
-            appearance::palette(ui.ctx()).ink,
+            if contact_sheet { 12. } else { 13. },
+            palette.ink,
         );
-        let details = if list {
+        let details = if list && classic {
             format!(
                 "{}   ·   {}   ·   {}",
                 match entry.kind {
@@ -862,17 +1031,25 @@ impl LibraryPanel {
                 },
                 size_text(entry.bytes)
             )
+        } else if list {
+            entry.date.format("%b %d, %Y").to_string()
         } else {
             self.entry_detail(entry)
         };
-        clipped_label(
-            ui,
-            text_pos + Vec2::new(0., 20.),
-            if list { width - 112. } else { width - 24. },
-            &details,
-            11.,
-            appearance::palette(ui.ctx()).muted,
-        );
+        if !contact_sheet {
+            clipped_label(
+                ui,
+                text_pos + Vec2::new(0., if classic { 20. } else { 16. }),
+                if classic && list {
+                    width - 112.
+                } else {
+                    text_width
+                },
+                &details,
+                11.,
+                palette.muted,
+            );
+        }
         let mut action = None;
         if !ui.input(|i| i.modifiers.ctrl) {
             response.context_menu(|ui| {
@@ -921,6 +1098,11 @@ impl LibraryPanel {
             let count=self.selection.paths.len();
             if count > 0 {
                 ui.small(format!("{count} selected"));
+                if self.selection.paths.iter().all(|path| crate::project_store::is_project(path))
+                    && appearance::action_button(ui, "Move to Album…", appearance::Icon::Album, true, false).clicked()
+                {
+                    action = Some(LibraryAction::MoveToAlbum(self.selection.list()));
+                }
                 if ui.small_button("Move to Trash…").clicked() { action=Some(LibraryAction::Trash(self.selection.list())); }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1004,6 +1186,7 @@ pub(super) fn navigation_row(
     count: usize,
     selected: bool,
     icon: Option<appearance::Icon>,
+    classic: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().max(40.), 23.),
@@ -1017,7 +1200,14 @@ pub(super) fn navigation_row(
             format!("{name} ({count})"),
         )
     });
-    let color = if selected {
+    let palette = appearance::palette(ui.ctx());
+    let color = if !classic {
+        if selected {
+            palette.accent
+        } else {
+            palette.ink
+        }
+    } else if selected {
         Color32::WHITE
     } else {
         Color32::from_gray(226)
@@ -1026,14 +1216,20 @@ pub(super) fn navigation_row(
         ui.painter().rect_filled(
             rect,
             3.,
-            if selected {
-                appearance::palette(ui.ctx()).accent
+            if !classic {
+                if selected {
+                    palette.cream
+                } else {
+                    palette.base
+                }
+            } else if selected {
+                palette.accent
             } else {
                 appearance::palette(ui.ctx()).ink
             },
         );
     }
-    if selected {
+    if selected && classic {
         appearance::satin(
             ui.painter(),
             rect,
@@ -1071,7 +1267,13 @@ pub(super) fn navigation_row(
     ui.painter().rect_filled(
         badge,
         3.,
-        if selected {
+        if !classic {
+            if selected {
+                palette.surface
+            } else {
+                palette.base
+            }
+        } else if selected {
             Color32::from_white_alpha(38)
         } else if appearance::palette(ui.ctx()).is_dark() {
             appearance::palette(ui.ctx()).border
@@ -1084,7 +1286,9 @@ pub(super) fn navigation_row(
         egui::Align2::CENTER_CENTER,
         count,
         FontId::proportional(10.),
-        if selected {
+        if !classic {
+            palette.muted
+        } else if selected {
             Color32::WHITE
         } else {
             Color32::from_gray(200)

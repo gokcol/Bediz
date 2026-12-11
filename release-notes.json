@@ -1,8 +1,10 @@
 {
-  "version": "4.3.2",
-  "build": 219,
-  "store_version": "4.3.2.0",
+  "version": "4.3.3",
+  "build": 221,
+  "store_version": "4.3.3.0",
   "changes": [
+    "Gallery Cards is the new default. Choose it, Date Timeline, Preview Desk, Contact Sheet, or Classic under Settings → Library view.",
+    "Select images in Library and choose Move to Album to move them into an editable album.",
     "Bediz uses Ctrl+Shift+C as its single default capture shortcut on Mac and Windows. Removing the built-in period shortcuts frees Command+Shift+. for showing or hiding hidden files in Finder.",
     "Window capture on Mac skips system overlays, including the camera notch surface, so it selects the app window underneath.",
     "On Mac, Bediz waits for the final capture frame to finish before clearing the overlay’s full-size Metal buffers.",

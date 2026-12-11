@@ -65,6 +65,38 @@ pub enum GalleryView {
     List,
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum LibraryLayout {
+    #[default]
+    GalleryCards,
+    DateTimeline,
+    PreviewDesk,
+    ContactSheet,
+    Classic,
+}
+
+impl LibraryLayout {
+    pub const ALL: [Self; 5] = [
+        Self::GalleryCards,
+        Self::DateTimeline,
+        Self::PreviewDesk,
+        Self::ContactSheet,
+        Self::Classic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GalleryCards => "Gallery Cards",
+            Self::DateTimeline => "Date Timeline",
+            Self::PreviewDesk => "Preview Desk",
+            Self::ContactSheet => "Contact Sheet",
+            Self::Classic => "Classic",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TileSize {
     Small,
@@ -79,6 +111,7 @@ pub struct BrowserPreferences {
     pub sort: SortBy,
     pub descending: bool,
     pub view: GalleryView,
+    pub layout: LibraryLayout,
     pub tile_size: TileSize,
     pub favorites: std::collections::BTreeSet<PathBuf>,
     pub hidden_recents: std::collections::BTreeSet<PathBuf>,
@@ -90,6 +123,7 @@ impl Default for BrowserPreferences {
             sort: SortBy::Modified,
             descending: true,
             view: GalleryView::Grid,
+            layout: LibraryLayout::default(),
             tile_size: TileSize::Medium,
             favorites: Default::default(),
             hidden_recents: Default::default(),
@@ -367,15 +401,21 @@ pub fn is_recording(path: &Path) -> bool {
 /// An annotated project is rendered at up to four times tile resolution instead
 /// of allocating another full-size image and annotation overlay for every tile.
 pub fn thumbnail(entry: &LibraryEntry) -> Result<Thumbnail, String> {
+    thumbnail_at(entry, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+}
+
+pub(crate) fn thumbnail_at(
+    entry: &LibraryEntry,
+    width: u32,
+    height: u32,
+) -> Result<Thumbnail, String> {
     match entry.kind {
-        EntryKind::Recording => {
-            crate::app::video_session::thumbnail(&entry.path, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
-        }
+        EntryKind::Recording => crate::app::video_session::thumbnail(&entry.path, width, height),
         EntryKind::Image => {
             let image = decode_image(&entry.path)?;
             let original_size = [image.width(), image.height()];
             Ok(Thumbnail {
-                image: fit_image(&image, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT),
+                image: fit_image(&image, width, height),
                 original_size,
                 album: None,
             })
@@ -383,7 +423,7 @@ pub fn thumbnail(entry: &LibraryEntry) -> Result<Thumbnail, String> {
         EntryKind::Project => {
             let document = document::load_project(&entry.path)?;
             Ok(Thumbnail {
-                image: render::thumbnail(&document, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)?,
+                image: render::thumbnail(&document, width, height)?,
                 original_size: document.output_size(),
                 album: None,
             })

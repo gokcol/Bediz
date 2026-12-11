@@ -247,6 +247,8 @@ pub(crate) struct Album {
     pub(crate) title: String,
     pub(crate) layout: Layout,
     pub(crate) entries: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    moved_projects: BTreeMap<u64, u64>,
 }
 
 pub(crate) enum Change {
@@ -320,6 +322,14 @@ impl Album {
             size: None,
         });
         Ok(index)
+    }
+
+    fn capture_slot(&mut self, proposed_title: &str) -> Result<&mut Entry, String> {
+        let index = match self.entries.iter().position(|entry| entry.size.is_none()) {
+            Some(index) => index,
+            None => self.add_empty(proposed_title)?,
+        };
+        Ok(&mut self.entries[index])
     }
 
     fn index(&self, id: u64) -> Result<usize, String> {
@@ -435,20 +445,17 @@ impl Reader {
 
 fn temporary(
     parent: &Path,
-    album: &Album,
+    album: &mut Album,
     mut source: Option<ZipArchive<File>>,
     replacement: Option<(u64, &Document)>,
+    add_projects: impl FnOnce(
+        &mut Album,
+        Option<&mut ZipArchive<File>>,
+        &mut ZipWriter<&mut File>,
+    ) -> Result<(), String>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let json = serde_json::to_vec(album).map_err(|e| e.to_string())?;
-    if json.len() as u64 > MAX_MANIFEST {
-        return Err("The album details exceed the supported size.".into());
-    }
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut writer = ZipWriter::new(file.as_file_mut());
-    writer
-        .start_file(MANIFEST, STORED)
-        .map_err(|e| e.to_string())?;
-    writer.write_all(&json).map_err(|e| e.to_string())?;
     for entry in album.entries.iter().filter(|entry| entry.size.is_some()) {
         if let Some((id, document)) = replacement.filter(|(id, _)| *id == entry.id) {
             let mut project = tempfile::tempfile().map_err(|e| e.to_string())?;
@@ -459,18 +466,7 @@ fn temporary(
                 .start_file(project_name(id), STORED)
                 .map_err(|e| e.to_string())?;
             io::copy(&mut project, &mut writer).map_err(|e| e.to_string())?;
-            let preview = render::thumbnail(document, PREVIEW_SIZE[0], PREVIEW_SIZE[1])?;
-            writer
-                .start_file(preview_name(id), STORED)
-                .map_err(|e| e.to_string())?;
-            image::codecs::png::PngEncoder::new(&mut writer)
-                .write_image(
-                    preview.as_raw(),
-                    preview.width(),
-                    preview.height(),
-                    image::ExtendedColorType::Rgba8,
-                )
-                .map_err(|e| format!("Cannot write album preview: {e}"))?;
+            write_preview(&mut writer, id, document)?;
         } else {
             let source = source
                 .as_mut()
@@ -485,6 +481,15 @@ fn temporary(
             }
         }
     }
+    add_projects(album, source.as_mut(), &mut writer)?;
+    let json = serde_json::to_vec(album).map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_MANIFEST {
+        return Err("The album details exceed the supported size.".into());
+    }
+    writer
+        .start_file(MANIFEST, STORED)
+        .map_err(|e| e.to_string())?;
+    writer.write_all(&json).map_err(|e| e.to_string())?;
     writer
         .finish()
         .map_err(|e| format!("Cannot finish album: {e}"))?;
@@ -494,18 +499,38 @@ fn temporary(
     Ok(file)
 }
 
+fn write_preview(
+    writer: &mut ZipWriter<&mut File>,
+    id: u64,
+    document: &Document,
+) -> Result<(), String> {
+    let preview = render::thumbnail(document, PREVIEW_SIZE[0], PREVIEW_SIZE[1])?;
+    writer
+        .start_file(preview_name(id), STORED)
+        .map_err(|e| e.to_string())?;
+    image::codecs::png::PngEncoder::new(writer)
+        .write_image(
+            preview.as_raw(),
+            preview.width(),
+            preview.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| format!("Cannot write album preview: {e}"))
+}
+
 pub(crate) fn create(
     folder: &Path,
     name: &str,
     layout: Layout,
 ) -> Result<(PathBuf, Album), String> {
     fs::create_dir_all(folder).map_err(|e| format!("Cannot create the album folder: {e}"))?;
-    let album = Album {
+    let mut album = Album {
         version: 1,
         next_id: 1,
         title: title(name, "Untitled album"),
         layout,
         entries: Vec::new(),
+        moved_projects: BTreeMap::new(),
     };
     let mut stem = String::new();
     for character in album
@@ -524,7 +549,7 @@ pub(crate) fn create(
     } else {
         stem
     };
-    let mut file = temporary(folder, &album, None, None)?;
+    let mut file = temporary(folder, &mut album, None, None, |_, _, _| Ok(()))?;
     for index in 0..10000 {
         let label = if index == 0 {
             stem.to_owned()
@@ -544,16 +569,22 @@ pub(crate) fn create(
 
 fn publish(
     path: &Path,
-    reader: Reader,
+    mut reader: Reader,
     replacement: Option<(u64, &Document)>,
 ) -> Result<Album, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    temporary(parent, &reader.album, Some(reader.archive), replacement)?
-        .persist(path)
-        .map_err(|e| format!("Cannot save album {}: {}", path.display(), e.error))?;
+    temporary(
+        parent,
+        &mut reader.album,
+        Some(reader.archive),
+        replacement,
+        |_, _, _| Ok(()),
+    )?
+    .persist(path)
+    .map_err(|e| format!("Cannot save album {}: {}", path.display(), e.error))?;
     Ok(reader.album)
 }
 
@@ -563,16 +594,7 @@ pub(crate) fn append(
     proposed_title: &str,
 ) -> Result<Album, String> {
     let mut reader = Reader::open(path)?;
-    let index = match reader
-        .album
-        .entries
-        .iter()
-        .position(|entry| entry.size.is_none())
-    {
-        Some(index) => index,
-        None => reader.album.add_empty(proposed_title)?,
-    };
-    let entry = &mut reader.album.entries[index];
+    let entry = reader.album.capture_slot(proposed_title)?;
     entry.size = Some(document.output_size());
     let id = entry.id;
     publish(path, reader, Some((id, document)))
@@ -583,6 +605,7 @@ pub(crate) fn save_entry(path: &Path, id: u64, document: &Document) -> Result<Al
     reader.album.filled(id)?;
     let index = reader.album.index(id)?;
     reader.album.entries[index].size = Some(document.output_size());
+    reader.album.moved_projects.remove(&id);
     publish(path, reader, Some((id, document)))
 }
 
@@ -615,11 +638,16 @@ pub(crate) fn change(path: &Path, change: Change) -> Result<Album, String> {
         Change::Remove(id) => {
             let index = album.index(id)?;
             album.entries.remove(index);
+            album.moved_projects.remove(&id);
         }
         Change::Layout(layout) => album.layout = layout,
     }
     publish(path, reader, None)
 }
+
+#[path = "album_move.rs"]
+mod library_move;
+pub(crate) use library_move::move_projects;
 
 #[path = "album_pdf.rs"]
 mod pdf;

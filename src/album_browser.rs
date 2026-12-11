@@ -21,6 +21,59 @@ pub(crate) enum AlbumAction {
 }
 
 impl LibraryPanel {
+    pub(crate) fn album_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        recents: &[PathBuf],
+        capture: &CapturePreferences,
+        chosen: &mut Option<PathBuf>,
+    ) {
+        self.update_index(ui.ctx(), root);
+        let entries = self.album_entries(recents.iter().chain(capture.known_paths()));
+        if entries.is_empty() {
+            if self.scanning {
+                ui.spinner();
+            } else if let Some(error) = &self.error {
+                ui.label(error);
+            } else {
+                ui.weak("Create an album in Albums first.");
+            }
+        }
+        if chosen
+            .as_ref()
+            .is_some_and(|path| !entries.iter().any(|entry| &entry.path == path))
+        {
+            *chosen = None;
+        }
+        egui::ScrollArea::vertical().max_height(220.).show_rows(
+            ui,
+            30.,
+            entries.len(),
+            |ui, rows| {
+                for entry in &entries[rows] {
+                    self.request_preview(entry);
+                    let title = self.album_summary(&entry.path).map_or_else(
+                        || entry.path.file_stem().unwrap_or_default().to_string_lossy(),
+                        |summary| summary.title.as_str().into(),
+                    );
+                    let selected = chosen.as_ref() == Some(&entry.path);
+                    let row = egui::Button::selectable(selected, title.as_ref())
+                        .min_size(Vec2::new(ui.available_width(), 30.))
+                        .truncate();
+                    if ui
+                        .push_id(&entry.path, |ui| ui.add(row))
+                        .inner
+                        .on_hover_text(format!("{title}\n{}", entry.path.display()))
+                        .clicked()
+                    {
+                        *chosen = Some(entry.path.clone());
+                    }
+                }
+            },
+        );
+    }
+
     pub(crate) fn albums_ui(
         &mut self,
         ui: &mut egui::Ui,

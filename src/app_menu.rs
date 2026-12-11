@@ -292,6 +292,7 @@ impl MyImageApp {
         let mut icon_style = self.settings.icon_style;
         let mut pointer_style = self.settings.pointer_style;
         let mut confirm_trash = self.settings.confirm_trash;
+        let mut library_layout = self.settings.library.layout;
         let response = Dialog::new("Settings", "", Icon::Settings, 380.)
             .modal(ctx, egui::Id::new("appearance-settings"), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
@@ -362,6 +363,16 @@ impl MyImageApp {
                         }
                     }
                 }).response.on_hover_text("Calico gives every pointer a subtle cat accent: drawing, text, links, resizing, moving and tool cursors. Hotspots stay precise.");
+                ui.horizontal(|ui| {
+                    ui.strong("Library view");
+                    egui::ComboBox::from_id_salt("library-view-setting")
+                        .selected_text(library_layout.label())
+                        .show_ui(ui, |ui| {
+                            for layout in crate::library::LibraryLayout::ALL {
+                                ui.selectable_value(&mut library_layout, layout, layout.label());
+                            }
+                        });
+                });
                 ui.separator();
                 self.startup.ui(ui);
                 ui.separator();
@@ -389,6 +400,10 @@ impl MyImageApp {
         if confirm_trash != self.settings.confirm_trash {
             self.settings.confirm_trash = confirm_trash;
             self.persist_settings();
+        }
+        if library_layout != self.settings.library.layout {
+            self.library.set_layout(library_layout);
+            self.sync_library_references();
         }
         if response.inner || response.should_close() {
             self.appearance_open = false;

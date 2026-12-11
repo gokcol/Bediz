@@ -88,9 +88,9 @@ pub fn prepare_pixels(image: &image::RgbaImage, max_side: u32) -> ColorImage {
     ))
 }
 
-#[derive(PartialEq)]
-struct FileVersion {
-    bytes: u64,
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct FileVersion {
+    pub(crate) bytes: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
     #[cfg(unix)]
@@ -98,8 +98,11 @@ struct FileVersion {
 }
 
 impl FileVersion {
-    fn read(path: &Path) -> Option<Self> {
-        let metadata = fs::metadata(path).ok()?;
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        Self::from_metadata(&fs::metadata(path).ok()?)
+    }
+
+    pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
         Some(Self {
             bytes: metadata.len(),
             modified: metadata.modified().ok()?,

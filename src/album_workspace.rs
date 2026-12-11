@@ -48,6 +48,10 @@ pub(super) enum Event {
     Exported(PathBuf, Result<(), String>),
     Previews(u64, Vec<(u64, Option<egui::ColorImage>)>),
     Captured(Target, CaptureResult),
+    Moved(
+        PathBuf,
+        Result<(Album, crate::library_files::Outcome), String>,
+    ),
 }
 
 pub(super) enum CaptureResult {
@@ -218,6 +222,33 @@ impl MyImageApp {
                 album::append(&path, &prepared.document, title)
             })();
             Event::Changed(path, result)
+        });
+    }
+
+    pub(super) fn move_library_projects(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        sources: Vec<PathBuf>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let includes_open_project = [&self.project_path, &self.last_path]
+            .into_iter()
+            .flatten()
+            .any(|source| sources.contains(source));
+        if includes_open_project
+            && !self.can_replace_image(
+                ctx,
+                PendingAction::MoveToAlbum(path.clone(), sources.clone()),
+            )
+        {
+            return;
+        }
+        self.album_work(ctx, "Moving images to album…", move || {
+            let result = album::move_projects(&path, sources);
+            Event::Moved(path, result)
         });
     }
 
@@ -407,6 +438,25 @@ impl MyImageApp {
             Event::Captured(_, CaptureResult::Failed(error)) => {
                 self.error = Some(error);
                 self.restore_window(ctx, false);
+            }
+            Event::Moved(path, Ok((album, files))) => {
+                let moved = files.removed.len() + files.missing.len();
+                let title = album.title.clone();
+                self.file_operation_finished(ctx, files);
+                self.album_changed(&path, album, None);
+                if let Some(error) = self.error.take() {
+                    self.status = format!("Saved in {title} · {moved} standalone files removed");
+                    self.error = Some(format!(
+                        "Images were saved in {title}. Some standalone files could not be moved to Trash.\n\n{error}"
+                    ));
+                } else {
+                    let images = if moved == 1 { "image" } else { "images" };
+                    self.status = format!("Moved {moved} {images} to {title}");
+                }
+            }
+            Event::Moved(_, Err(error)) => {
+                self.error = Some(error);
+                self.status = "Images could not be moved".into();
             }
             Event::Opened(Err(error))
             | Event::Changed(_, Err(error))
