@@ -1166,7 +1166,11 @@ impl EditHistory {
 }
 
 pub(crate) fn state_bytes(state: &EditState) -> usize {
-    let annotations = &state.annotations;
+    annotation_state_bytes(&state.annotations)
+}
+
+// Account for allocated capacity without cloning points, text and region masks.
+pub(crate) fn annotation_state_bytes(annotations: &Vec<Annotation>) -> usize {
     std::mem::size_of::<ImageGeometry>()
         + annotations.capacity() * std::mem::size_of::<Annotation>()
         + annotations

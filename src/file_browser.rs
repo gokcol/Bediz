@@ -2,6 +2,7 @@ use super::*;
 use crate::appearance::Icon as DialogIcon;
 use crate::dialogs::{self, Dialog};
 use crate::library_files::{self, Operation, Outcome};
+use crate::library_panel::{MovePicker, PickerAction};
 
 pub(super) enum FileDialog {
     ImportNotes(Vec<String>),
@@ -16,16 +17,21 @@ pub(super) enum FileDialog {
     },
     MoveToAlbum {
         paths: Vec<PathBuf>,
-        destination: Option<PathBuf>,
+        picker: MovePicker,
+    },
+    MoveToLibrary {
+        album: PathBuf,
+        ids: std::collections::BTreeSet<u64>,
     },
     Rename {
         path: PathBuf,
         name: String,
         error: Option<String>,
     },
-    RenameAlbum {
+    AlbumDetails {
         path: PathBuf,
-        name: String,
+        title: String,
+        description: String,
     },
     Info(PathBuf),
 }
@@ -164,7 +170,7 @@ impl MyImageApp {
             LibraryAction::MoveToAlbum(paths) => {
                 self.file_dialog = Some(FileDialog::MoveToAlbum {
                     paths,
-                    destination: None,
+                    picker: MovePicker::default(),
                 });
             }
             LibraryAction::Trash(paths) => {
@@ -360,9 +366,9 @@ impl MyImageApp {
         let mut confirm_trash = None;
         let mut choose_storage = false;
         let mut storage_change = None;
-        let mut album_rename = None;
-        let mut album_move = None;
-        let (title, icon) = match &dialog {
+        let mut album_details = None;
+        let mut move_to_library = false;
+        let (title, icon) = match &mut dialog {
             FileDialog::ImportNotes(_) => ("Snagit import notes".to_owned(), Icon::Info),
             FileDialog::Storage => ("Storage folder".to_owned(), Icon::OpenProject),
             FileDialog::ChangeStorage { .. } => {
@@ -372,14 +378,31 @@ impl MyImageApp {
                 format!("Move {} file(s) to Trash?", paths.len()),
                 Icon::Trash,
             ),
-            FileDialog::MoveToAlbum { .. } => ("Move to Album".to_owned(), Icon::Album),
+            FileDialog::MoveToAlbum { paths, picker } => {
+                match picker.show(ctx, &mut self.library, &self.settings, paths) {
+                    PickerAction::Cancel => {}
+                    PickerAction::Confirm(path) => {
+                        self.move_library_projects(ctx, path, std::mem::take(paths));
+                    }
+                    PickerAction::KeepOpen => self.file_dialog = Some(dialog),
+                }
+                return;
+            }
+            FileDialog::MoveToLibrary { ids, .. } => (
+                if ids.len() == 1 {
+                    "Move this image to Library?".to_owned()
+                } else {
+                    format!("Move {} images to Library?", ids.len())
+                },
+                Icon::Library,
+            ),
             FileDialog::Rename { .. } => ("Rename file".to_owned(), Icon::Edit),
-            FileDialog::RenameAlbum { .. } => ("Rename album".to_owned(), Icon::Pencil),
+            FileDialog::AlbumDetails { .. } => ("Album details".to_owned(), Icon::Album),
             FileDialog::Info(_) => ("File info".to_owned(), Icon::Info),
         };
         let subtitle = match &dialog {
             FileDialog::ImportNotes(_) => "Your original .snagx file is unchanged.",
-            FileDialog::MoveToAlbum { .. } => "Choose a destination album.",
+            FileDialog::AlbumDetails { .. } | FileDialog::MoveToLibrary { .. } => "",
             _ => "Your project library.",
         };
         let shown=Dialog::new(&title, subtitle, icon, 470.).modal(ctx,egui::Id::new("library-file-dialog"),|ui| {
@@ -453,23 +476,19 @@ impl MyImageApp {
                         }
                     });
                 }
-                FileDialog::MoveToAlbum { paths, destination } => {
-                    ui.label(if paths.len() == 1 {
-                        paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned()
+                FileDialog::MoveToAlbum { .. } => unreachable!("handled by the cover gallery"),
+                FileDialog::MoveToLibrary { album, ids } => {
+                    let valid = self.albums.review_move_to_library(ui, album, ids);
+                    let label = if ids.len() == 1 {
+                        "Move image".to_owned()
                     } else {
-                        format!("{} selected images", paths.len())
-                    });
-                    self.library.album_picker(ui, &self.settings.output_dir, &self.settings.recent_files,
-                        &self.settings.album_capture, destination);
-                    ui.weak("Projects stay editable in the album. Standalone files go to the system Trash after saving.");
-                    ui.horizontal_wrapped(|ui| {
-                        if dialogs::secondary(ui, "Cancel", DialogIcon::Close).clicked() { close = true; }
-                        if ui.add_enabled_ui(destination.is_some(), |ui| {
-                            dialogs::primary(ui, "Move", DialogIcon::Album).clicked()
-                        }).inner && let Some(path) = destination.take() {
-                            album_move = Some((path, std::mem::take(paths)));
-                            close = true;
-                        }
+                        format!("Move {} images", ids.len())
+                    };
+                    dialogs::actions(ui, |ui| {
+                        close = dialogs::secondary(ui, "Cancel", DialogIcon::Close).clicked();
+                        move_to_library = dialogs::button(
+                            ui, &label, Icon::Library, dialogs::Action::Primary, valid && !self.busy,
+                        ).clicked();
                     });
                 }
                 FileDialog::Rename{path,name,error} => {
@@ -488,15 +507,26 @@ impl MyImageApp {
                         }
                     });
                 }
-                FileDialog::RenameAlbum { path, name } => {
-                    ui.label("Album name");
-                    ui.add(egui::TextEdit::singleline(name).char_limit(crate::album::TITLE_LIMIT));
+                FileDialog::AlbumDetails { path, title, description } => {
+                    ui.strong("Title");
+                    ui.add(egui::TextEdit::singleline(title)
+                        .hint_text("Album title")
+                        .desired_width(f32::INFINITY)
+                        .char_limit(crate::album::TITLE_LIMIT));
+                    ui.add_space(8.);
+                    ui.strong("Description");
+                    ui.add(egui::TextEdit::multiline(description)
+                        .hint_text("What’s inside this album?")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3)
+                        .char_limit(crate::album::DESCRIPTION_LIMIT));
+                    ui.add_space(8.);
                     ui.horizontal_wrapped(|ui| {
                         if dialogs::secondary(ui, "Cancel", DialogIcon::Close).clicked() { close = true; }
-                        if ui.add_enabled_ui(!name.trim().is_empty(), |ui| {
-                            dialogs::primary(ui, "Rename", DialogIcon::Check).clicked()
+                        if ui.add_enabled_ui(!title.trim().is_empty(), |ui| {
+                            dialogs::primary(ui, "Save details", DialogIcon::Check).clicked()
                         }).inner {
-                            album_rename = Some((path.clone(), name.clone()));
+                            album_details = Some((path.clone(), title.clone(), description.clone()));
                             close = true;
                         }
                     });
@@ -522,9 +552,14 @@ impl MyImageApp {
         if shown.should_close() {
             close = true;
         }
-        if !close {
-            self.file_dialog = Some(dialog);
+        if move_to_library
+            && !close
+            && let FileDialog::MoveToLibrary { album, ids } = dialog
+        {
+            self.restore_album_projects(ctx, album, ids);
+            return;
         }
+        self.file_dialog = (!close).then_some(dialog);
         if choose_storage {
             self.choose_library_folder();
         }
@@ -540,11 +575,12 @@ impl MyImageApp {
         if let Some(op) = operation {
             self.start_file_operation(ctx, op);
         }
-        if let Some((path, title)) = album_rename {
-            self.change_album(ctx, path, crate::album::Change::Title(title));
-        }
-        if let Some((path, sources)) = album_move {
-            self.move_library_projects(ctx, path, sources);
+        if let Some((path, title, description)) = album_details {
+            self.change_album(
+                ctx,
+                path,
+                crate::album::Change::AlbumDetails { title, description },
+            );
         }
     }
 }
@@ -561,10 +597,17 @@ mod tests {
         ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                modifiers: match events.last() {
+                    Some(egui::Event::PointerButton { modifiers, .. }) => *modifiers,
+                    _ => egui::Modifiers::NONE,
+                },
                 events,
                 ..Default::default()
             },
             |ctx| {
+                if app.view == View::Album {
+                    egui::CentralPanel::default().show(ctx, |ui| app.workspace_ui(ui, ctx));
+                }
                 app.file_dialog_ui(ctx);
                 app.appearance_ui(ctx);
             },
@@ -572,6 +615,15 @@ mod tests {
     }
 
     fn click(app: &mut MyImageApp, ctx: &egui::Context, label: &str) {
+        click_with_modifiers(app, ctx, label, egui::Modifiers::NONE);
+    }
+
+    fn click_with_modifiers(
+        app: &mut MyImageApp,
+        ctx: &egui::Context,
+        label: &str,
+        modifiers: egui::Modifiers,
+    ) {
         for _ in 0..3 {
             frame(app, ctx, vec![]);
         }
@@ -598,11 +650,228 @@ mod tests {
                         pos: position,
                         button: egui::PointerButton::Primary,
                         pressed,
-                        modifiers: egui::Modifiers::NONE,
+                        modifiers,
                     },
                 ],
             );
         }
+    }
+
+    #[test]
+    fn move_to_library_requires_confirmation_and_cancel_keeps_selection() {
+        use crate::album;
+        let storage = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.output_dir = storage.path().to_owned();
+        app.guide_open = false;
+        let (path, _) = album::create(storage.path(), "Demo", album::Layout::Walkthrough).unwrap();
+        let doc = Document {
+            image: Arc::new(image::RgbaImage::new(64, 48)),
+            annotations: Vec::new(),
+            geometry: Default::default(),
+        };
+        album::append(&path, &doc, "First", None).unwrap();
+        album::append(&path, &doc, "Second", None).unwrap();
+        album::append(&path, &doc, "Third", None).unwrap();
+        let album = album::change(
+            &path,
+            album::Change::Details {
+                id: 2,
+                title: "Second".into(),
+                note: "Only in this album".into(),
+            },
+        )
+        .unwrap();
+        app.album_event(
+            &ctx,
+            album_workspace::Event::Opened(Ok((path.clone(), album))),
+        );
+
+        click(&mut app, &ctx, "First");
+        click(&mut app, &ctx, "Move to Library");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToLibrary { album, ids })
+            if album == &path && ids.iter().copied().eq([1]))
+        );
+        assert!(!app.busy);
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.file_dialog.is_none());
+        assert_eq!(album::Reader::open(&path).unwrap().album.captures(), 3);
+
+        click_with_modifiers(&mut app, &ctx, "Second", egui::Modifiers::CTRL);
+        click(&mut app, &ctx, "Move to Library");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToLibrary { album, ids })
+            if album == &path && ids.iter().copied().eq([1, 2]))
+        );
+        assert!(!app.busy);
+        let review = frame(&mut app, &ctx, vec![]);
+        assert!(review.shapes.iter().any(|shape|
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == "Album notes on the selected images will be lost.")));
+        click(&mut app, &ctx, "Move 2 images");
+        assert!(app.file_dialog.is_none());
+        assert!(app.busy);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.busy && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            app.handle_events(&ctx);
+        }
+        assert!(!app.busy);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        let album = album::Reader::open(&path).unwrap().album;
+        assert_eq!(album.captures(), 1);
+        assert_eq!(album.entries[0].title, "Third");
+        assert_eq!(app.status, "Moved 2 images to Library");
+
+        // A stale request must never silently shrink a multi-selection.
+        app.file_dialog = Some(FileDialog::MoveToLibrary {
+            album: path.clone(),
+            ids: [1, 3].into_iter().collect(),
+        });
+        click(&mut app, &ctx, "Move 2 images");
+        assert!(!app.busy);
+        assert!(app.file_dialog.is_some());
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.file_dialog.is_none());
+        assert_eq!(album::Reader::open(&path).unwrap().album.captures(), 1);
+    }
+
+    #[test]
+    fn move_to_album_uses_the_selected_card_only_after_confirmation() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.output_dir = directory.path().to_path_buf();
+        let create = |title| {
+            crate::album::create(directory.path(), title, crate::album::Layout::Walkthrough)
+                .unwrap()
+                .0
+        };
+        let first = create("Design notes");
+        let second = create("Review");
+        app.settings.recent_files = vec![first.clone(), second.clone()];
+        let files = vec![
+            directory.path().join("missing-a.myimage"),
+            directory.path().join("missing-b.myimage"),
+        ];
+        app.library_action(&ctx, LibraryAction::MoveToAlbum(files.clone()));
+        click(&mut app, &ctx, "Review move");
+        assert!(!app.busy);
+        click(&mut app, &ctx, "Design notes");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { picker, .. }) if !picker.reviewing && picker.destination.as_ref() == Some(&first))
+        );
+        click(&mut app, &ctx, "Search albums");
+        frame(&mut app, &ctx, vec![egui::Event::Text("reviEW".into())]);
+        let filtered = frame(&mut app, &ctx, vec![]);
+        assert!(
+            filtered
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Review"))
+        );
+        assert!(!filtered.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Design notes")
+        ));
+        click(&mut app, &ctx, "Review move");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { picker, .. }) if !picker.reviewing)
+        );
+        click(&mut app, &ctx, "Review");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { picker, .. }) if !picker.reviewing && picker.destination.as_ref() == Some(&second))
+        );
+        assert!(!app.busy);
+        click(&mut app, &ctx, "Review move");
+        assert!(!app.busy);
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { picker, .. }) if picker.reviewing && picker.destination.as_ref() == Some(&second))
+        );
+        click(&mut app, &ctx, "Back");
+        let back = frame(&mut app, &ctx, vec![]);
+        assert!(
+            back.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "reviEW"))
+        );
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { picker, .. }) if !picker.reviewing && picker.destination.as_ref() == Some(&second))
+        );
+        click(&mut app, &ctx, "Review move");
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.file_dialog.is_none());
+        assert!(!app.busy);
+        app.library_action(&ctx, LibraryAction::MoveToAlbum(files));
+        click(&mut app, &ctx, "Review");
+        click(&mut app, &ctx, "Review move");
+        click(&mut app, &ctx, "Move 2 images");
+        assert!(app.file_dialog.is_none());
+        assert!(app.busy);
+        let WorkEvent::Album(super::super::album_workspace::Event::Moved(path, _)) =
+            app.work_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("Expected the album move worker");
+        };
+        assert_eq!(path, second);
+    }
+
+    #[test]
+    fn settings_tabs_keep_independent_choices_without_showing_hidden_controls() {
+        use crate::app::app_menu::SettingsTab;
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.appearance_open = true;
+        let visible = |app: &mut MyImageApp, label: &str| {
+            frame(app, &ctx, vec![])
+                .shapes
+                .into_iter()
+                .any(|s| matches!(s.shape, egui::Shape::Text(t) if t.galley.job.text == label))
+        };
+        click(&mut app, &ctx, "Tools");
+        assert_eq!(app.settings_tab, SettingsTab::Tools);
+        assert!(!visible(&mut app, "Interface size"));
+        click(&mut app, &ctx, "Calico");
+        click(&mut app, &ctx, "Precision Outline");
+        click(&mut app, &ctx, "Capture");
+        assert_eq!(app.settings_tab, SettingsTab::Capture);
+        assert!(!visible(&mut app, "Tool icons"));
+        click(&mut app, &ctx, "Aurora");
+        click(&mut app, &ctx, "Library");
+        assert_eq!(app.settings_tab, SettingsTab::Library);
+        assert!(!visible(&mut app, "Capture Now"));
+        click(&mut app, &ctx, "Date Timeline");
+        click(&mut app, &ctx, "Workspace");
+        assert_eq!(app.settings_tab, SettingsTab::Workspace);
+        assert!(!visible(&mut app, "Library view"));
+        click(&mut app, &ctx, "Done");
+        assert!(!app.appearance_open);
+        assert_eq!(
+            app.settings.library.layout,
+            crate::library::LibraryLayout::DateTimeline
+        );
+        assert_eq!(
+            app.settings.capture_theme,
+            crate::capture_panel::CaptureTheme::Aurora
+        );
+        assert_eq!(
+            app.settings.pointer_style,
+            crate::pointer_style::PointerStyle::Calico
+        );
+        assert_eq!(
+            app.settings.icon_style,
+            crate::icon_style::IconStyle::PrecisionOutline
+        );
     }
 
     #[test]
@@ -640,6 +909,7 @@ mod tests {
         };
         app.file_operation_finished(&ctx, result);
         app.appearance_open = true;
+        click(&mut app, &ctx, "Library");
         click(&mut app, &ctx, "Ask before moving files to Trash");
         assert!(app.settings.confirm_trash);
         app.appearance_open = false;

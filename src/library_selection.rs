@@ -42,10 +42,20 @@ impl FileSelection {
             self.click(path, &[], false, false);
         }
     }
-    pub fn retain(&mut self, order: &[PathBuf]) {
-        let visible: std::collections::HashSet<_> = order.iter().collect();
+    pub fn retain<'a>(&mut self, order: impl IntoIterator<Item = &'a PathBuf>) {
+        // A filter can touch the whole library. Borrow paths, and keep the
+        // usual empty/single-selection cases free of temporary allocations.
+        if self.paths.len() <= 1 && self.paths.first() == self.anchor.as_ref() {
+            if let Some(selected) = self.paths.first()
+                && !order.into_iter().any(|p| p == selected)
+            {
+                self.clear();
+            }
+            return;
+        }
+        let visible: std::collections::HashSet<_> = order.into_iter().collect();
         self.paths.retain(|p| visible.contains(p));
-        if self.anchor.as_ref().is_some_and(|p| !order.contains(p)) {
+        if self.anchor.as_ref().is_some_and(|p| !visible.contains(p)) {
             self.anchor = None;
         }
     }
@@ -274,6 +284,31 @@ impl super::LibraryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_and_single_selection_filter_without_allocating_an_order_copy() {
+        let order = ["a", "b", "c"].map(PathBuf::from);
+        let mut s = FileSelection::default();
+        s.retain(
+            order
+                .iter()
+                .inspect(|_| panic!("empty selection walked the index")),
+        );
+        s.click(&order[1], &order, false, false);
+        s.retain(order.iter().inspect(|path| assert_ne!(**path, order[2])));
+        assert_eq!(s.single(), Some(&order[1]));
+        s.retain(&order[..1]);
+        assert!(s.paths.is_empty());
+        assert!(s.anchor.is_none());
+
+        // Toggling an item off leaves an independent range anchor.
+        s.click(&order[0], &order, false, false);
+        s.click(&order[1], &order, true, false);
+        s.click(&order[1], &order, true, false);
+        s.retain(&order[..1]);
+        assert_eq!(s.single(), Some(&order[0]));
+        assert!(s.anchor.is_none());
+    }
+
     #[test]
     fn toggles_ranges_and_context_keep_the_intended_batch() {
         let order: Vec<PathBuf> = ["a", "b", "c", "d"].map(PathBuf::from).into();

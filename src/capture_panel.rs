@@ -567,9 +567,7 @@ fn capture_header(
             );
         }
         ui.label(
-            egui::RichText::new("Capture your screen")
-                .size(25.)
-                .strong(),
+            egui::RichText::new("Capture your screen").font(appearance::heading(ui.ctx(), 25.)),
         );
     };
     let mut actions = |ui: &mut egui::Ui| {
@@ -1209,51 +1207,49 @@ fn mode_tile(ui: &mut egui::Ui, mode: CaptureMode, selected: bool, width: f32) -
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 73.), egui::Sense::click());
     mode_widget_info(ui, mode, selected, &response);
     let p = appearance::palette(ui.ctx());
-    let tone = mode_tone(mode);
-    let ink = appearance::satin_ink(ui.ctx(), tone);
+    let active = selected || response.hovered() || response.has_focus();
+    let ink = if active { p.highlight() } else { p.ink };
     let fill = if selected {
-        0.20
-    } else if response.hovered() {
-        0.13
+        p.cream
+    } else if active {
+        p.surface.lerp_to_gamma(p.highlight(), 0.08)
     } else {
-        0.06
+        p.surface
     };
-    appearance::gradient(
-        ui.painter(),
+    ui.painter().rect(
         rect,
-        12.,
-        p.surface.lerp_to_gamma(ink, fill),
-        p.surface,
-    );
-    let emphasized = selected || response.hovered() || response.has_focus();
-    ui.painter().rect_stroke(
-        rect,
-        12,
+        11,
+        fill,
         Stroke::new(
             if selected { 1.7 } else { 1. },
-            if emphasized { ink } else { p.border },
+            if active { ink } else { p.border },
         ),
         egui::StrokeKind::Inside,
     );
-    let center = rect.center_top() + Vec2::new(0., 25.);
-    appearance::sculpted_tile(ui.painter(), center, tone, 34.);
+    let center = rect.center_top() + Vec2::new(0., 24.);
     mode_icon(
         ui.painter(),
         mode,
-        Rect::from_center_size(center, Vec2::new(20., 16.)),
-        Color32::WHITE,
+        Rect::from_center_size(center, Vec2::new(25., 20.)),
+        if active { ink } else { p.muted },
     );
     ui.painter().text(
-        rect.center_bottom() - Vec2::new(0., 16.),
+        rect.center_bottom() - Vec2::new(0., 19.),
         egui::Align2::CENTER_CENTER,
         mode.label(),
-        egui::FontId::proportional(13.),
-        p.ink,
+        appearance::heading(ui.ctx(), 13.),
+        ink,
     );
     if selected {
         let mark = rect.right_top() + Vec2::new(-12., 12.);
         ui.painter().circle_filled(mark, 6.5, ink);
-        appearance::icon(ui.painter(), mark, appearance::Icon::Check, p.surface, 8.);
+        appearance::icon(
+            ui.painter(),
+            mark,
+            appearance::Icon::Check,
+            p.on_highlight(),
+            8.,
+        );
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)

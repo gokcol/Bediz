@@ -150,6 +150,19 @@ struct InkPreviewCache {
     bytes: usize,
 }
 
+const INK_CACHE_ID: &str = "annotation ink previews";
+const TEXT_CACHE_ID: &str = "myimage-annotation-textures";
+
+/// Explicit backgrounding releases rasterized text and ink, while a temporary
+/// hide for capture keeps them warm. Editable objects remain in the document.
+pub(crate) fn release_previews(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<Arc<Mutex<InkPreviewCache>>>(egui::Id::new(INK_CACHE_ID));
+        data.remove::<Arc<Mutex<PreviewCache>>>(egui::Id::new(TEXT_CACHE_ID));
+    });
+    TEXT_CACHE.with_borrow_mut(|cache| *cache = TextCache::default());
+}
+
 fn text_raster(annotation: &Annotation) -> Result<Arc<TextRaster>, String> {
     TEXT_CACHE.with_borrow_mut(|cache| {
         if let Some(index) = cache
@@ -636,8 +649,25 @@ pub fn paint_document_image(
     document: &Document,
     rect: Rect,
 ) {
-    let original = [document.image.width(), document.image.height()];
-    let source_bounds = document.geometry.canvas.map_or(
+    paint_image_geometry(
+        painter,
+        texture,
+        [document.image.width(), document.image.height()],
+        document.geometry,
+        rect,
+    );
+}
+
+/// Resizing and dragging can change only the presentation geometry. Keep the
+/// document's annotation buffers borrowed throughout the paint pass.
+pub(crate) fn paint_image_geometry(
+    painter: &egui::Painter,
+    texture: egui::TextureId,
+    original: [u32; 2],
+    geometry: crate::geometry::ImageGeometry,
+    rect: Rect,
+) {
+    let source_bounds = geometry.canvas.map_or(
         Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(original[0] as f32, original[1] as f32),
@@ -650,8 +680,9 @@ pub fn paint_document_image(
         },
     );
     let mut mesh = egui::Mesh::with_texture(texture);
-    for (left, right) in document.geometry.kept_intervals(original, 0) {
-        for (top, bottom) in document.geometry.kept_intervals(original, 1) {
+    let rows = geometry.kept_intervals(original, 1);
+    for (left, right) in geometry.kept_intervals(original, 0) {
+        for &(top, bottom) in &rows {
             let source = Rect::from_min_max(
                 egui::pos2(left as f32, top as f32),
                 egui::pos2(right as f32, bottom as f32),
@@ -669,10 +700,10 @@ pub fn paint_document_image(
             mesh.add_rect_with_uv(source, uv, Color32::WHITE);
         }
     }
-    let output = document.output_size();
+    let output = geometry.output_size(original);
     let scale = rect.size() / egui::vec2(output[0] as f32, output[1] as f32);
     for vertex in &mut mesh.vertices {
-        let mapped = document.geometry.unwarped().map_point(
+        let mapped = geometry.unwarped().map_point(
             Point {
                 x: vertex.pos.x,
                 y: vertex.pos.y,
@@ -1112,6 +1143,8 @@ pub fn interactive_preview(document: &Document, max_side: u32) -> Result<RgbaIma
     let mut output = if let Some(page) = document.geometry.page {
         let clip = document.geometry.canvas.map(|_| crop);
         page.render(&document.image, bounds, dimensions, clip)
+    } else if document.geometry.canvas.is_none() && dimensions == original {
+        (*document.image).clone()
     } else {
         RgbaImage::from_fn(dimensions[0], dimensions[1], |x, y| {
             let sx = bounds.x as i64
@@ -1134,9 +1167,9 @@ pub fn interactive_preview(document: &Document, max_side: u32) -> Result<RgbaIma
             }
         })
     };
-    let mut annotations = document.annotations.clone();
+    let mut annotations = std::borrow::Cow::Borrowed(document.annotations.as_slice());
     if document.geometry.canvas.is_some() {
-        for a in &mut annotations {
+        for a in annotations.to_mut() {
             let shift = |p: &mut Point| {
                 p.x -= bounds.x as f32;
                 p.y -= bounds.y as f32;
@@ -1979,10 +2012,8 @@ fn ink_preview_texture(
         size[long_axis] = (pixel_budget / size[1 - long_axis] as usize).max(1) as u32;
     }
     let cache = ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Arc<Mutex<InkPreviewCache>>>(egui::Id::new(
-            "annotation ink previews",
-        ))
-        .clone()
+        data.get_temp_mut_or_default::<Arc<Mutex<InkPreviewCache>>>(egui::Id::new(INK_CACHE_ID))
+            .clone()
     });
     let mut cache = cache
         .lock()
@@ -2125,10 +2156,8 @@ fn preview_texture(
     raster: &TextRaster,
 ) -> Result<egui::TextureHandle, ()> {
     let cache = ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Arc<Mutex<PreviewCache>>>(egui::Id::new(
-            "myimage-annotation-textures",
-        ))
-        .clone()
+        data.get_temp_mut_or_default::<Arc<Mutex<PreviewCache>>>(egui::Id::new(TEXT_CACHE_ID))
+            .clone()
     });
     let mut cache = cache
         .lock()
@@ -2273,6 +2302,35 @@ fn blend_text_pixel(overlay: &mut Pixmap, x: u32, y: u32, color: [u8; 4], covera
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn backgrounding_releases_ink_and_text_and_both_can_be_drawn_again() {
+        let ctx = egui::Context::default();
+        let text = annotation(AnnotationKind::Text, [0., 0.], [220., 60.]);
+        let ink = freehand(&[[0., 0.], [24., 30.]], 3.);
+        let draw = || {
+            let raster = text_raster(&text).unwrap();
+            let text_id = preview_texture(&ctx, &text, &raster).unwrap().id();
+            let ink_id = ink_preview_texture(
+                &ctx,
+                &ink,
+                annotation_bounds(&ink),
+                MAX_INK_PREVIEW_PIXELS as usize,
+            )
+            .unwrap()
+            .id();
+            [text_id, ink_id]
+        };
+        let ids = draw();
+        let textures = ctx.tex_manager();
+        assert_eq!(draw(), ids);
+        assert!(TEXT_CACHE.with_borrow(|cache| !cache.entries.is_empty()));
+        assert!(ids.iter().all(|&id| textures.read().meta(id).is_some()));
+        release_previews(&ctx);
+        assert!(TEXT_CACHE.with_borrow(|cache| cache.entries.is_empty()));
+        assert!(ids.iter().all(|&id| textures.read().meta(id).is_none()));
+        assert!(draw().iter().all(|&id| textures.read().meta(id).is_some()));
+    }
 
     #[test]
     fn dotted_stroke_preview_has_full_round_coverage() {

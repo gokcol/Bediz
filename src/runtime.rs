@@ -37,6 +37,14 @@ pub fn run(
     let proxy = event_loop.create_proxy();
     let options = NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        // Metal allocates one more drawable than the queued frame count.
+        // WindowServer can also retain the last frame across orderOut/show.
+        // Leave room for that frame within a three-drawable editor budget.
+        #[cfg(target_os = "macos")]
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_title(crate::branding::NAME)
             // eframe configures backbuffer alpha support once from the root,

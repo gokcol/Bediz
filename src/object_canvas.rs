@@ -326,14 +326,15 @@ mod tests {
             .collect();
         assert_eq!(
             meshes.len(),
-            1,
-            "one unchanged source image, no reduced composition"
+            2,
+            "only the grid and the unchanged source image"
         );
+        assert_eq!(Some(meshes[0].texture_id), checkerboard_texture(ctx));
         assert_eq!(
-            meshes[0].texture_id, source,
+            meshes[1].texture_id, source,
             "the screenshot texture must not flicker"
         );
-        meshes[0]
+        meshes[1]
             .vertices
             .iter()
             .map(|vertex| (vertex.pos, vertex.uv))

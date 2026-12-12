@@ -23,6 +23,9 @@ mod actions;
 #[path = "album_browser.rs"]
 mod albums;
 pub(crate) use albums::AlbumAction;
+#[path = "album_picker.rs"]
+mod picker;
+pub(crate) use picker::{MovePicker, PickerAction};
 #[path = "library_availability.rs"]
 mod availability;
 #[path = "library_browser.rs"]
@@ -74,6 +77,7 @@ type Calendar = BTreeMap<i32, BTreeMap<u32, BTreeMap<NaiveDate, usize>>>;
 enum Request {
     Scan(u64, PathBuf),
     CheckPaths(u64, Vec<PathBuf>),
+    AlbumTitles(u64, Vec<PathBuf>),
     Thumbnail(u64, LibraryEntry),
     DeskPreview(u64, LibraryEntry),
 }
@@ -81,6 +85,7 @@ enum Request {
 enum Reply {
     Scan(u64, Result<LibraryIndex, String>),
     Missing(u64, Vec<PathBuf>),
+    AlbumTitles(u64, Vec<(PathBuf, Option<String>)>),
     Thumbnail(u64, PathBuf, Result<PreparedThumbnail, String>),
     DeskPreview(u64, PathBuf, Result<PreparedThumbnail, String>),
 }
@@ -116,6 +121,7 @@ impl Worker {
                 while let Ok(request) = receive.recv() {
                     let version = match &request {
                         Request::Scan(version, _)
+                        | Request::AlbumTitles(version, _)
                         | Request::Thumbnail(version, _)
                         | Request::DeskPreview(version, _)
                         | Request::CheckPaths(version, _) => *version,
@@ -124,6 +130,19 @@ impl Worker {
                         continue;
                     }
                     let reply = match request {
+                        Request::AlbumTitles(version, paths) => Reply::AlbumTitles(
+                            version,
+                            paths
+                                .into_iter()
+                                .take_while(|_| version == generation.load(Ordering::Relaxed))
+                                .map(|path| {
+                                    let title = crate::album::Reader::open(&path)
+                                        .ok()
+                                        .map(|reader| reader.album.title);
+                                    (path, title)
+                                })
+                                .collect(),
+                        ),
                         Request::CheckPaths(version, paths) => Reply::Missing(
                             version,
                             paths
@@ -196,6 +215,7 @@ pub struct LibraryPanel {
     scanning: bool,
     entries: Vec<LibraryEntry>,
     calendar: Calendar,
+    collection_counts: Option<(usize, usize)>,
     filter: DateFilter,
     search: String,
     filtered: Vec<usize>,
@@ -211,6 +231,10 @@ pub struct LibraryPanel {
     preserve_scan_scroll: bool,
     checked_paths: HashMap<PathBuf, std::time::Instant>,
     missing_paths: HashSet<PathBuf>,
+    // Keep searched names independently of texture eviction. None records an
+    // unreadable manifest so a bad album cannot keep the worker busy forever.
+    album_titles: HashMap<PathBuf, Option<String>>,
+    reading_album_titles: bool,
     previews: HashMap<PathBuf, CachedPreview>,
     desk: desk::DeskPreview,
     preview_bytes: usize,
@@ -234,6 +258,7 @@ impl Default for LibraryPanel {
             scanning: false,
             entries: Vec::new(),
             calendar: Calendar::new(),
+            collection_counts: None,
             filter: DateFilter::All,
             search: String::new(),
             filtered: Vec::new(),
@@ -249,6 +274,8 @@ impl Default for LibraryPanel {
             preserve_scan_scroll: false,
             checked_paths: HashMap::new(),
             missing_paths: HashSet::new(),
+            album_titles: HashMap::new(),
+            reading_album_titles: false,
             previews: HashMap::new(),
             desk: Default::default(),
             preview_bytes: 0,
@@ -291,50 +318,35 @@ impl LibraryPanel {
         self.recent_scroll_to = Some(path);
     }
 
-    pub fn recent_paths(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
-        self.recent_entries(paths)
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect()
+    // The prefetcher only needs the neighbors of the active project. Share the
+    // strip's borrowed order so it doesn't rebuild 24 entries and their names.
+    pub(crate) fn recent_order<'a>(
+        &'a self,
+        paths: &'a [PathBuf],
+    ) -> impl Iterator<Item = &'a PathBuf> {
+        let mut seen = HashSet::with_capacity(24);
+        let explicit = paths.iter().take(24).filter(|path| {
+            crate::project_store::is_project(path)
+                || library::is_recording(path)
+                || crate::album::is_album(path)
+        });
+        let scanned = self
+            .entries
+            .iter()
+            .map(|entry| &entry.path)
+            .filter(|path| crate::project_store::is_project(path));
+        explicit
+            .chain(scanned)
+            .filter(move |&path| {
+                !self.preferences.hidden_recents.contains(path)
+                    && !self.missing_paths.contains(path)
+                    && seen.insert(path)
+            })
+            .take(24)
     }
 
-    fn recent_entries(&self, paths: &[PathBuf]) -> Vec<LibraryEntry> {
-        let mut entries = Vec::new();
-        let mut seen = HashSet::new();
-        for path in paths.iter().take(24) {
-            if let Some(kind @ (EntryKind::Project | EntryKind::Recording | EntryKind::Album)) =
-                library::entry_kind(path)
-                && !self.preferences.hidden_recents.contains(path)
-                && !self.missing_paths.contains(path)
-                && seen.insert(path.clone())
-            {
-                entries.push(LibraryEntry {
-                    path: path.clone(),
-                    name: path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    date: chrono::Local::now().date_naive(),
-                    kind,
-                    modified: None,
-                    created: None,
-                    bytes: 0,
-                });
-            }
-        }
-        for entry in &self.entries {
-            if entries.len() >= 24 {
-                break;
-            }
-            if crate::project_store::is_project(&entry.path)
-                && !self.preferences.hidden_recents.contains(&entry.path)
-                && seen.insert(entry.path.clone())
-            {
-                entries.push(entry.clone());
-            }
-        }
-        entries
+    pub fn recent_paths(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        self.recent_order(paths).cloned().collect()
     }
 
     pub fn recents_header(
@@ -354,28 +366,28 @@ impl LibraryPanel {
             } else {
                 "Show recents"
             };
-            let toggle = ui.add_sized(
-                [28., 24.],
-                egui::Button::new("")
-                    .fill(if *open {
-                        crate::appearance::palette(ui.ctx()).navy
-                    } else {
-                        appearance::palette(ui.ctx()).paper
-                    })
-                    .stroke(Stroke::new(
-                        1.,
-                        if *open {
-                            crate::appearance::palette(ui.ctx()).navy
-                        } else {
-                            appearance::palette(ui.ctx()).border
-                        },
-                    ))
-                    .corner_radius(5),
+            let p = appearance::palette(ui.ctx());
+            let show_title = ui.available_width() >= 700.;
+            let (rect, toggle) = ui.allocate_exact_size(
+                Vec2::new(if show_title { 86. } else { 28. }, 24.),
+                egui::Sense::click(),
             );
+            if toggle.hovered() || toggle.has_focus() {
+                ui.painter().rect_filled(rect, 6, p.cream);
+            }
+            if show_title {
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(25., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    "Recents",
+                    appearance::heading(ui.ctx(), 13.),
+                    p.ink,
+                );
+            }
             toggle.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), *open, label)
             });
-            let center = toggle.rect.center();
+            let center = rect.left_center() + Vec2::new(14., 0.);
             let points = if *open {
                 [
                     center + Vec2::new(-4., -2.),
@@ -391,14 +403,7 @@ impl LibraryPanel {
             };
             ui.painter().add(egui::Shape::line(
                 points.to_vec(),
-                Stroke::new(
-                    1.8,
-                    if *open {
-                        appearance::palette(ui.ctx()).ginger
-                    } else {
-                        appearance::palette(ui.ctx()).ink
-                    },
-                ),
+                Stroke::new(1.8, p.highlight()),
             ));
             if toggle
                 .on_hover_text(label)
@@ -449,8 +454,7 @@ impl LibraryPanel {
         dirty: bool,
     ) -> Option<LibraryAction> {
         self.update_index(ui.ctx(), root);
-        let entries = self.recent_entries(paths);
-        let order: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+        let order = self.recent_paths(paths);
         self.check_paths(ui.ctx(), &order);
         self.recent_selection.retain(&order);
         let mut chosen = None;
@@ -459,13 +463,13 @@ impl LibraryPanel {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.;
-                    if entries.is_empty() {
+                    if order.is_empty() {
                         ui.weak("Recent projects appear here as you open or save them.");
                     }
-                    for entry in &entries {
+                    for path in &order {
                         let (rect, response) =
                             ui.allocate_exact_size(Vec2::new(100., 64.), egui::Sense::click());
-                        if self.recent_scroll_to.as_ref() == Some(&entry.path) && ui.is_enabled() {
+                        if self.recent_scroll_to.as_ref() == Some(path) && ui.is_enabled() {
                             ui.scroll_to_rect(rect, None);
                             response.request_focus();
                             self.recent_selection.focus = Some(response.id);
@@ -483,14 +487,13 @@ impl LibraryPanel {
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
-                        let is_active = active == Some(entry.path.as_path());
-                        let normal_click =
-                            self.item_interaction(ui, &response, &entry.path, true, &order);
-                        let selected = self.recent_selection.paths.contains(&entry.path);
+                        let is_active = active == Some(path.as_path());
+                        let normal_click = self.item_interaction(ui, &response, path, true, &order);
+                        let selected = self.recent_selection.paths.contains(path);
                         if normal_click && !is_active {
-                            chosen = Some(LibraryAction::Open(entry.path.clone()));
+                            chosen = Some(LibraryAction::Open(path.clone()));
                         }
-                        let recording = library::is_recording(&entry.path);
+                        let recording = library::is_recording(path);
                         if !ui.input(|i| i.modifiers.ctrl) {
                             response.context_menu(|ui| {
                                 if recording {
@@ -498,17 +501,17 @@ impl LibraryPanel {
                                         (
                                             "Play recording",
                                             appearance::Icon::Play,
-                                            LibraryAction::Open(entry.path.clone()),
+                                            LibraryAction::Open(path.clone()),
                                         ),
                                         (
                                             "Reveal in Finder",
                                             appearance::Icon::Open,
-                                            LibraryAction::Reveal(entry.path.clone()),
+                                            LibraryAction::Reveal(path.clone()),
                                         ),
                                         (
                                             "Move to Trash…",
                                             appearance::Icon::Trash,
-                                            LibraryAction::Trash(vec![entry.path.clone()]),
+                                            LibraryAction::Trash(vec![path.clone()]),
                                         ),
                                     ] {
                                         if appearance::action_button(ui, label, icon, true, false)
@@ -518,28 +521,31 @@ impl LibraryPanel {
                                             ui.close();
                                         }
                                     }
-                                } else if let Some(a) = self.file_menu(ui, &entry.path, true) {
+                                } else if let Some(a) = self.file_menu(ui, path, true) {
                                     chosen = Some(a);
                                 }
                             });
                         }
+                        let filename = path.file_name().unwrap_or_default().to_string_lossy();
+                        let name = self
+                            .album_summary(path)
+                            .map_or(filename.as_ref(), |album| album.title.as_str());
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::WidgetType::SelectableLabel,
                                 ui.is_enabled(),
                                 selected,
-                                self.display_name(entry),
+                                name,
                             )
                         });
+                        let p = appearance::palette(ui.ctx());
                         ui.painter().rect_filled(
                             rect,
-                            5,
-                            if selected {
-                                appearance::palette(ui.ctx()).cream
-                            } else if appearance::palette(ui.ctx()).is_dark() {
-                                appearance::palette(ui.ctx()).base
+                            7,
+                            if selected || response.hovered() {
+                                p.cream
                             } else {
-                                Color32::from_gray(239)
+                                p.base
                             },
                         );
                         let image_rect = Rect::from_min_max(
@@ -547,9 +553,17 @@ impl LibraryPanel {
                             rect.max - Vec2::new(3., 16.),
                         );
                         if ui.is_enabled() {
-                            self.request_preview(entry);
+                            self.request_preview_with(path, || LibraryEntry {
+                                path: path.clone(),
+                                name: filename.clone().into_owned(),
+                                date: chrono::Local::now().date_naive(),
+                                kind: library::entry_kind(path).expect("validated recent"),
+                                modified: None,
+                                created: None,
+                                bytes: 0,
+                            });
                         }
-                        if let Some(cache) = self.previews.get_mut(&entry.path) {
+                        if let Some(cache) = self.previews.get_mut(path) {
                             cache.used = self.frame;
                             match &cache.preview {
                                 Preview::Ready { texture, .. } => {
@@ -604,18 +618,16 @@ impl LibraryPanel {
                         if selected || is_active {
                             ui.painter().rect_stroke(
                                 rect,
-                                5,
-                                Stroke::new(
-                                    if is_active { 2. } else { 1.5 },
-                                    appearance::palette(ui.ctx()).accent,
-                                ),
+                                7,
+                                Stroke::new(if is_active { 2. } else { 1.5 }, p.highlight()),
                                 egui::StrokeKind::Inside,
                             );
                         }
                         let label = if is_active && dirty {
                             "Unsaved changes".into()
                         } else {
-                            self.display_name(entry).to_owned()
+                            self.album_summary(path)
+                                .map_or_else(|| filename.into_owned(), |album| album.title.clone())
                         };
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             label,
@@ -642,7 +654,7 @@ impl LibraryPanel {
                         }
                         response.on_hover_text(format!(
                             "{}\nCtrl/⌘-click to select · Right-click for actions",
-                            entry.path.display()
+                            path.display()
                         ));
                     }
                 });
@@ -670,9 +682,67 @@ impl LibraryPanel {
         }
     }
 
+    // Search also covers albums that have never scrolled into view. Let
+    // visible thumbnails run between small batches of manifest-only reads.
+    fn request_album_titles(&mut self, entries: &[LibraryEntry]) -> bool {
+        if self.scanning || self.needs_scan || self.reading_album_titles {
+            return true;
+        }
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        let mut paths = Vec::new();
+        let mut waiting_for_cover = false;
+        for entry in entries {
+            let path = &entry.path;
+            if entry.kind != EntryKind::Album
+                || self.album_titles.contains_key(path)
+                || self.missing_paths.contains(path)
+            {
+                continue;
+            }
+            if self.pending.contains(path) {
+                waiting_for_cover = true;
+                continue;
+            }
+            paths.push(path.clone());
+            if paths.len() == MAX_PENDING {
+                break;
+            }
+        }
+        if paths.is_empty() {
+            return waiting_for_cover;
+        }
+        let request = Request::AlbumTitles(self.generation.load(Ordering::Relaxed), paths);
+        self.reading_album_titles = worker.requests.try_send(request).is_ok();
+        true
+    }
+
+    pub(crate) fn album_title(&self, path: &Path) -> String {
+        if let Some(Some(title)) = self.album_titles.get(path) {
+            return title.clone();
+        }
+        self.album_summary(path).map_or_else(
+            || {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            },
+            |album| album.title.clone(),
+        )
+    }
+
     fn display_name<'a>(&'a self, entry: &'a LibraryEntry) -> &'a str {
         self.album_summary(&entry.path)
             .map_or(entry.name.as_str(), |album| album.title.as_str())
+    }
+
+    // Only membership and favorite edits affect the two sidebar totals.
+    // Searching, sorting and scrolling all reuse them.
+    fn collections_changed(&mut self) {
+        self.collection_counts = None;
+        self.filter_dirty = true;
     }
 
     pub fn refresh(&mut self) {
@@ -685,8 +755,10 @@ impl LibraryPanel {
         self.calendar.clear();
         self.filtered.clear();
         self.gallery = None;
-        self.filter_dirty = true;
+        self.collections_changed();
         self.pending.clear();
+        self.reading_album_titles = false;
+        self.album_titles.clear();
         self.outdated_previews.clear();
         self.preserve_scan_scroll = false;
         self.checked_paths.clear();
@@ -708,10 +780,12 @@ impl LibraryPanel {
         self.needs_scan |= self.scanning;
         self.scanning = false;
         self.pending.clear();
+        self.reading_album_titles = false;
         self.preserve_scan_scroll = true;
         self.forget_paths(paths);
         self.entries.retain(|entry| !paths.contains(&entry.path));
         for path in paths {
+            self.album_titles.remove(path);
             self.desk.invalidate(path);
             self.checked_paths.remove(path);
             self.outdated_previews.remove(path);
@@ -720,7 +794,6 @@ impl LibraryPanel {
             }
         }
         let reset_scroll = self.reset_scroll;
-        self.filter_dirty = true;
         self.update_filter();
         self.reset_scroll = reset_scroll;
     }
@@ -735,6 +808,8 @@ impl LibraryPanel {
         self.needs_scan = true;
         self.scanning = false;
         self.pending.clear();
+        self.reading_album_titles = false;
+        self.album_titles.remove(path);
         if self.previews.contains_key(path) {
             self.outdated_previews.insert(path.to_owned());
         }
@@ -768,16 +843,26 @@ impl LibraryPanel {
         for reply in replies {
             match reply {
                 Reply::Missing(version, paths) if version == generation => {
+                    for path in &paths {
+                        self.album_titles.remove(path);
+                    }
                     self.note_missing(&paths)
+                }
+                Reply::AlbumTitles(version, titles) if version == generation => {
+                    self.reading_album_titles = false;
+                    self.album_titles.extend(
+                        titles
+                            .into_iter()
+                            .filter(|(path, _)| !self.missing_paths.contains(path)),
+                    );
                 }
                 Reply::Scan(version, result) if version == generation => {
                     self.scanning = false;
                     match result {
                         Ok(index) => {
-                            self.calendar = build_calendar(&index.entries);
                             self.entries = index.entries;
                             self.warnings = index.warnings;
-                            self.filter_dirty = true;
+                            self.collections_changed();
                             if std::mem::take(&mut self.preserve_scan_scroll) {
                                 let reset_scroll = self.reset_scroll;
                                 self.update_filter();
@@ -804,6 +889,10 @@ impl LibraryPanel {
                     }
                     let (preview, bytes) = match result {
                         Ok(thumbnail) => {
+                            if let Some(album) = &thumbnail.album {
+                                self.album_titles
+                                    .insert(path.clone(), Some(album.title.clone()));
+                            }
                             let bytes = thumbnail.image.pixels.len() * 4;
                             let texture = ctx.load_texture(
                                 format!("library-{generation}-{}", path.display()),
@@ -845,6 +934,7 @@ impl LibraryPanel {
             self.worker = None;
             self.scanning = false;
             self.pending.clear();
+            self.reading_album_titles = false;
             self.error = Some("The library worker stopped. Click Refresh to retry.".into());
         }
     }
@@ -899,20 +989,23 @@ impl LibraryPanel {
     }
 
     fn request_preview(&mut self, entry: &LibraryEntry) {
+        self.request_preview_with(&entry.path, || entry.clone());
+    }
+
+    fn request_preview_with(&mut self, path: &Path, entry: impl FnOnce() -> LibraryEntry) {
         if self.scanning
             || self.pending.len() >= MAX_PENDING
-            || self.pending.contains(&entry.path)
-            || (self.previews.contains_key(&entry.path)
-                && !self.outdated_previews.contains(&entry.path))
+            || self.pending.contains(path)
+            || (self.previews.contains_key(path) && !self.outdated_previews.contains(path))
         {
             return;
         }
         let Some(worker) = &self.worker else {
             return;
         };
-        let request = Request::Thumbnail(self.generation.load(Ordering::Relaxed), entry.clone());
+        let request = Request::Thumbnail(self.generation.load(Ordering::Relaxed), entry());
         if worker.requests.try_send(request).is_ok() {
-            self.pending.insert(entry.path.clone());
+            self.pending.insert(path.to_owned());
         }
     }
 
@@ -948,12 +1041,8 @@ impl LibraryPanel {
                 .filter(|entry| self.collection.includes(entry, &self.preferences)),
         );
 
-        let order: Vec<_> = self
-            .filtered
-            .iter()
-            .map(|&i| self.entries[i].path.clone())
-            .collect();
-        self.selection.retain(&order);
+        self.selection
+            .retain(self.filtered.iter().map(|&i| &self.entries[i].path));
         self.filter_dirty = false;
         self.reset_scroll = true;
     }
@@ -1131,6 +1220,38 @@ mod tests {
     }
 
     #[test]
+    fn recents_interleave_media_then_fill_from_the_index_without_duplicate_paths() {
+        let mut panel = LibraryPanel::default();
+        panel.entries = (0..30)
+            .map(|i| entry(&format!("{i}.myimage"), 2026, 10, 17))
+            .collect();
+        panel.preferences.hidden_recents.insert("2.myimage".into());
+        panel.missing_paths.insert("3.myimage".into());
+        let explicit = [
+            "1.myimage",
+            "movie.MP4",
+            "1.myimage",
+            "album.bedizalbum",
+            "plain.jpg",
+        ]
+        .map(PathBuf::from);
+        let paths = panel.recent_paths(&explicit);
+        assert_eq!(paths.len(), 24);
+        assert_eq!(
+            paths[..5],
+            [
+                "1.myimage",
+                "movie.MP4",
+                "album.bedizalbum",
+                "0.myimage",
+                "4.myimage"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(paths.last().unwrap(), Path::new("23.myimage"));
+    }
+
+    #[test]
     fn calendar_and_filters_keep_year_month_and_search_boundaries() {
         let entries = vec![
             entry("Capture.PNG", 2026, 10, 17),
@@ -1173,6 +1294,49 @@ mod tests {
         assert!(panel.pending.is_empty());
         assert!(panel.entries.is_empty());
         assert!(panel.needs_scan);
+    }
+
+    #[test]
+    fn search_reads_renamed_offscreen_albums_without_loading_covers() {
+        use crate::album::{self, Change, Layout};
+        use std::time::{Duration, Instant};
+
+        let root = tempfile::tempdir().unwrap();
+        let (path, _) = album::create(root.path(), "Old name", Layout::Walkthrough).unwrap();
+        // Unreadable manifests in the first batch must not block later matches.
+        for i in 0..MAX_PENDING {
+            std::fs::write(root.path().join(format!("{i}.bedizalbum")), b"broken").unwrap();
+        }
+        let mut entries = library::scan(root.path()).unwrap().entries;
+        entries.sort_by_key(|entry| entry.path == path);
+        assert_eq!(entries.len(), MAX_PENDING + 1);
+        let ctx = egui::Context::default();
+        let mut panel = LibraryPanel::default();
+        for title in ["Design notes", "Revised notes"] {
+            album::change(
+                &path,
+                Change::AlbumDetails {
+                    title: title.into(),
+                    description: String::new(),
+                },
+            )
+            .unwrap();
+            panel.file_saved(&path);
+            let start = Instant::now();
+            loop {
+                panel.update_index(&ctx, root.path());
+                if !panel.request_album_titles(&entries) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(panel.album_title(&path), title);
+            assert!(panel.previews.is_empty());
+            assert!(panel.pending.is_empty());
+        }
+        panel.files_removed(std::slice::from_ref(&path));
+        assert!(!panel.album_titles.contains_key(&path));
     }
 
     #[test]

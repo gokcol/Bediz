@@ -7,8 +7,20 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 impl LibraryPanel {
     pub(super) fn check_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf]) {
         let now = Instant::now();
-        let paths: Vec<_> = paths
-            .iter()
+        self.schedule_check(ctx, now, self.due_paths(now, paths.iter()));
+    }
+
+    pub(super) fn check_cached_paths(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        self.schedule_check(ctx, now, self.due_paths(now, self.previews.keys()));
+    }
+
+    fn due_paths<'a>(
+        &self,
+        now: Instant,
+        paths: impl Iterator<Item = &'a PathBuf>,
+    ) -> Vec<PathBuf> {
+        paths
             .filter(|p| {
                 !self.missing_paths.contains(*p)
                     && self
@@ -17,7 +29,10 @@ impl LibraryPanel {
                         .is_none_or(|t| now.duration_since(*t) >= CHECK_INTERVAL)
             })
             .cloned()
-            .collect();
+            .collect()
+    }
+
+    fn schedule_check(&mut self, ctx: &egui::Context, now: Instant, paths: Vec<PathBuf>) {
         if !paths.is_empty()
             && let Some(worker) = &self.worker
             && worker
@@ -46,7 +61,6 @@ impl LibraryPanel {
         }
         self.forget_paths(paths);
         self.entries.retain(|e| !paths.contains(&e.path));
-        self.filter_dirty = true;
         for path in paths {
             self.pending.remove(path);
             self.outdated_previews.remove(path);

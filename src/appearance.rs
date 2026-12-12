@@ -1,5 +1,9 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
+#[path = "workspace_style.rs"]
+mod workspace_style;
+pub use workspace_style::{WorkspaceStyle, heading, set_workspace, workspace};
+
 /// A finish changes paint only: existing layout, typography and hit targets stay fixed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,11 +33,11 @@ impl GuiFinish {
     pub fn palette(self) -> Palette {
         let colors = match self {
             Self::CobaltSatin => [
-                0x293345, 0x6b7688, 0x2b65d9, 0x252a34, 0xfafbfe, 0x9cbdff, 0xe8f0ff, 0xc4cfe1,
-                0xe9edf3, 0x4180ed, 0xffffff,
+                0x1e293b, 0x586781, 0x2858d0, 0x19253a, 0xf6f7fb, 0xadc5ff, 0xe7efff, 0xdbe2ef,
+                0xe9edf5, 0x4377e9, 0xffffff,
             ],
             Self::AmberEnamel => [
-                0x332d26, 0x807463, 0xa85c20, 0x2c2924, 0xfaf7f0, 0xf2c086, 0xf7e9d1, 0xd4bfa2,
+                0x332d26, 0x807463, 0x9c5319, 0x2c2924, 0xfaf7f0, 0xf2c086, 0xf7e9d1, 0xd4bfa2,
                 0xeae5db, 0xc57c38, 0xffffff,
             ],
             Self::JadeGraphite => [
@@ -44,8 +48,15 @@ impl GuiFinish {
                 0xe9ecf3, 0x9ba4b7, 0x2f62da, 0x14161c, 0x23262e, 0x9cbdff, 0x2d3a5c, 0x3e4453,
                 0x1b1d24, 0x4f82f0, 0x2c303a,
             ],
-        }
-        .map(|hex| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
+        };
+        Palette::from_hex(colors)
+    }
+}
+
+impl Palette {
+    fn from_hex(colors: [u32; 11]) -> Self {
+        let colors =
+            colors.map(|hex| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
         Palette {
             ink: colors[0],
             muted: colors[1],
@@ -104,15 +115,14 @@ pub fn deep_text(ctx: &egui::Context) -> Color32 {
 }
 
 pub fn palette(ctx: &egui::Context) -> Palette {
-    ctx.data(|data| data.get_temp::<GuiFinish>(egui::Id::new("gui-finish")))
-        .unwrap_or_default()
-        .palette()
+    ctx.data(|data| data.get_temp::<Palette>(egui::Id::new("ui-palette")))
+        .unwrap_or_else(|| GuiFinish::default().palette())
 }
 
 /// Context-local state also keeps previews and independent application windows isolated.
 pub fn set_finish(ctx: &egui::Context, finish: GuiFinish) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("gui-finish"), finish));
-    let p = finish.palette();
+    let p = workspace(ctx).palette(finish);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("ui-palette"), p));
     let mut style = (*ctx.style()).clone();
     let v = &mut style.visuals;
     v.dark_mode = p.is_dark();
@@ -126,22 +136,26 @@ pub fn set_finish(ctx: &egui::Context, finish: GuiFinish) {
     v.window_stroke = Stroke::new(1., p.border);
     v.extreme_bg_color = if p.is_dark() { p.navy } else { p.surface };
     v.faint_bg_color = p.base;
-    v.hyperlink_color = p.accent;
+    v.hyperlink_color = p.highlight();
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(7);
     v.selection.bg_fill = p.cream;
-    v.selection.stroke = Stroke::new(1., p.accent);
+    v.selection.stroke = Stroke::new(1., p.highlight());
     v.widgets.noninteractive.bg_stroke.color = p.border;
     v.widgets.noninteractive.fg_stroke.color = p.muted;
     for (widget, fill, stroke) in [
         (&mut v.widgets.inactive, p.surface, p.border),
-        (&mut v.widgets.hovered, p.cream, p.accent),
-        (&mut v.widgets.active, p.cream, p.accent),
-        (&mut v.widgets.open, p.cream, p.accent),
+        (&mut v.widgets.hovered, p.cream, p.highlight()),
+        (&mut v.widgets.active, p.cream, p.highlight()),
+        (&mut v.widgets.open, p.cream, p.highlight()),
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
         widget.bg_stroke.color = stroke;
         widget.fg_stroke.color = p.ink;
     }
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, heading(ctx, 25.));
     style.animation_time = 0.13;
     ctx.set_style(style);
     ctx.request_repaint();
@@ -246,8 +260,7 @@ pub fn gradient(painter: &egui::Painter, rect: Rect, radius: f32, top: Color32, 
 
 /// The workspace sits a step below the white bars and cards so they read as raised.
 pub fn workspace_fill(ctx: &egui::Context) -> Color32 {
-    let p = palette(ctx);
-    p.paper.lerp_to_gamma(p.base, 0.55)
+    palette(ctx).paper
 }
 
 /// A soft shadow cast by the toolbar onto the workspace; paint only, no layout.
@@ -286,8 +299,8 @@ pub fn calico_tabs(p: &egui::Painter, at: Pos2) {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    // The custom palette is light. Keep a late OS theme event from selecting
-    // egui's unstyled dark/light defaults after startup.
+    // Anchor the workspace to one base theme so an OS theme event cannot
+    // replace the chosen light or dark palette after startup.
     ctx.set_theme(egui::Theme::Light);
     // Use the platform UI face when present without redistributing OS fonts.
     // Annotation typography is rendered independently for portable projects.
@@ -331,6 +344,7 @@ pub fn apply(ctx: &egui::Context) {
         proportional.push("Hack".into());
     }
     ctx.set_fonts(fonts);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("bediz-ui-faces"), true));
     let mut style = (*ctx.style()).clone();
     style.visuals = egui::Visuals::light();
     style.visuals.override_text_color = Some(palette(ctx).ink);
@@ -372,7 +386,7 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.interact_size.y = 32.0;
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, egui::FontId::proportional(25.0));
+        .insert(egui::TextStyle::Heading, heading(ctx, 25.));
     style
         .text_styles
         .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
@@ -473,7 +487,7 @@ fn slider_track<N: egui::emath::Numeric>(
         painter.rect_filled(
             Rect::from_min_max(rail.min, Pos2::new(center.x, rail.max.y)),
             2,
-            palette(ui.ctx()).accent,
+            palette(ui.ctx()).highlight(),
         );
         if response.has_focus() {
             painter.circle_stroke(center, 10., Stroke::new(1.5, palette(ui.ctx()).accent));
@@ -1541,7 +1555,12 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
 }
 
 pub fn nav_button(ui: &mut egui::Ui, label: &str, kind: Icon, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(48.0, 40.0), egui::Sense::click());
+    let p = palette(ui.ctx());
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), heading(ui.ctx(), 13.), p.ink);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(43. + text.size().x, 34.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
@@ -1550,34 +1569,49 @@ pub fn nav_button(ui: &mut egui::Ui, label: &str, kind: Icon, selected: bool) ->
             label,
         )
     });
-    if ui.is_rect_visible(rect) {
-        let tone = match kind {
-            Icon::Edit | Icon::Album => TileTone::Teal,
-            Icon::Library => TileTone::Clay,
-            Icon::Create => TileTone::Violet,
-            _ => TileTone::Blue,
-        };
-        let ink = satin_button(ui, rect, &response, selected, satin_ink(ui.ctx(), tone));
-        let nudge = if response.is_pointer_button_down_on() {
-            0.75
-        } else {
-            0.
-        };
-        icon(
-            ui.painter(),
-            rect.center() + Vec2::new(0., -7. + nudge),
-            kind,
-            ink,
-            18.,
-        );
-        ui.painter().text(
-            rect.center() + Vec2::new(0., 11.),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(10.5),
-            satin_label_color(ui.ctx(), selected),
+    let solid = selected && workspace(ui.ctx()) == WorkspaceStyle::Linen;
+    let ink = if solid {
+        p.on_highlight()
+    } else if selected {
+        p.highlight()
+    } else if response.hovered() {
+        p.ink
+    } else {
+        p.muted
+    };
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            8,
+            if solid {
+                p.highlight()
+            } else if selected {
+                p.cream
+            } else {
+                p.paper
+            },
         );
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            8,
+            Stroke::new(1., p.highlight()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    icon(
+        ui.painter(),
+        rect.left_center() + Vec2::new(18., 0.),
+        kind,
+        ink,
+        16.,
+    );
+    ui.painter().galley_with_override_text_color(
+        rect.left_center() + Vec2::new(32., -text.size().y / 2.),
+        text,
+        ink,
+    );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1658,8 +1692,28 @@ pub(crate) fn segmented_with_palette<T: PartialEq + Copy>(
     items: &[(T, &str, Option<Icon>, &str)],
     p: Palette,
 ) -> bool {
+    segmented_track(ui, name, value, items, p, false)
+}
+
+pub(crate) fn segmented_row<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut T,
+    items: &[(T, &str, Option<Icon>, &str)],
+) -> bool {
+    segmented_track(ui, name, value, items, palette(ui.ctx()), true)
+}
+
+fn segmented_track<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut T,
+    items: &[(T, &str, Option<Icon>, &str)],
+    p: Palette,
+    fill_row: bool,
+) -> bool {
     let font = egui::FontId::proportional(12.5);
-    let widths: Vec<f32> = items
+    let mut widths: Vec<f32> = items
         .iter()
         .map(|(_, label, icon, _)| {
             let text = ui
@@ -1668,6 +1722,13 @@ pub(crate) fn segmented_with_palette<T: PartialEq + Copy>(
             (text.size().x + if icon.is_some() { 44. } else { 24. }).max(42.)
         })
         .collect();
+    if fill_row && !widths.is_empty() {
+        let extra =
+            (ui.available_width() - 4. - widths.iter().sum::<f32>()).max(0.) / widths.len() as f32;
+        for width in &mut widths {
+            *width += extra;
+        }
+    }
     let (track, _) = ui.allocate_exact_size(
         Vec2::new(widths.iter().sum::<f32>() + 4., 28.),
         egui::Sense::hover(),
@@ -2252,19 +2313,24 @@ mod tests {
             let b = luminance(b);
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         };
-        for finish in GuiFinish::ALL {
-            let p = finish.palette();
-            for (text, background) in [
-                (p.ink, p.paper),
-                (Color32::WHITE, p.accent),
-                (Color32::WHITE, p.accent.lerp_to_gamma(p.accent_top, 0.2)),
-                (p.ginger, p.navy),
-            ] {
-                assert!(
-                    ratio(text, background) >= 4.5,
-                    "{finish:?}: {}",
-                    ratio(text, background)
-                );
+        for workspace in WorkspaceStyle::ALL {
+            for finish in GuiFinish::ALL {
+                let p = workspace.palette(finish);
+                for (text, background) in [
+                    (p.highlight(), p.surface),
+                    (p.on_highlight(), p.highlight()),
+                    (p.highlight(), p.cream),
+                    (p.ink, p.paper),
+                    (Color32::WHITE, p.accent),
+                    (Color32::WHITE, p.accent.lerp_to_gamma(p.accent_top, 0.2)),
+                    (p.ginger, p.navy),
+                ] {
+                    assert!(
+                        ratio(text, background) >= 4.5,
+                        "{workspace:?} {finish:?}: {text:?} on {background:?} {}",
+                        ratio(text, background)
+                    );
+                }
             }
         }
     }

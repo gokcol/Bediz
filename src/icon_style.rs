@@ -51,10 +51,11 @@ pub fn color(ctx: &egui::Context, base: Color32, family: Family) -> Color32 {
 }
 fn color_for(style: IconStyle, ctx: &egui::Context, base: Color32, family: Family) -> Color32 {
     // Preserve selected, disabled, destructive and dark-surface foregrounds.
-    if base != crate::appearance::palette(ctx).ink {
+    let palette = crate::appearance::palette(ctx);
+    if base != palette.ink {
         return base;
     }
-    match style {
+    let ink = match style {
         IconStyle::PrecisionOutline => base,
         IconStyle::CobaltDuotone => match family {
             Family::Neutral => base,
@@ -67,6 +68,11 @@ fn color_for(style: IconStyle, ctx: &egui::Context, base: Color32, family: Famil
             Family::Teal => Color32::from_rgb(24, 124, 121),
             Family::Neutral => base,
         },
+    };
+    if palette.is_dark() && ink != base {
+        ink.lerp_to_gamma(Color32::WHITE, 0.45)
+    } else {
+        ink
     }
 }
 #[derive(Clone, Copy)]

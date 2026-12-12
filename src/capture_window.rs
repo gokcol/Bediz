@@ -9,6 +9,9 @@ pub(crate) mod panorama;
 #[cfg(target_os = "macos")]
 mod macos_texture_cleanup;
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) use macos::overlay_revealed_at;
+
 fn title_prefix() -> String {
     format!("{} Capture — ", crate::branding::NAME)
 }
@@ -57,6 +60,23 @@ mod macos {
     thread_local! {
         static REVEALS: RefCell<BTreeMap<String, Reveal>> = const { RefCell::new(BTreeMap::new()) };
         static OVERLAY_HOSTS: RefCell<BTreeMap<String, OverlayHost>> = const { RefCell::new(BTreeMap::new()) };
+        #[cfg(debug_assertions)]
+        static LAST_REVEAL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    // The graphical test must time actual native reveal. The egui frame
+    // requesting reveal can precede it by several paints on a different Space.
+    #[cfg(debug_assertions)]
+    pub(crate) fn overlay_revealed_at(expected: usize) -> Option<Instant> {
+        let visible = OVERLAY_HOSTS.with_borrow(|hosts| {
+            hosts.len() == expected
+                && hosts.values().all(|host| {
+                    host.window.isVisible()
+                        && host.window.isOnActiveSpace()
+                        && host.window.alphaValue() == 1.
+                })
+        });
+        visible.then(|| LAST_REVEAL.get()).flatten()
     }
 
     struct OverlayHost {
@@ -127,11 +147,15 @@ mod macos {
             if name == crate::branding::NAME || name == launcher {
                 window.setAnimationBehavior(NSWindowAnimationBehavior::None);
                 window.setAlphaValue(0.);
-                // eframe applies Visible(false) after painting. Order out now,
-                // before the pending-capture update returns an empty scene.
-                window.orderOut(None);
+                // The launcher can close immediately. Let eframe order the
+                // transparent editor out after painting Visible(false) so
+                // Metal can still present that last frame without a stall.
+                if name == launcher {
+                    window.orderOut(None);
+                }
             }
         });
+        objc2_quartz_core::CATransaction::flush();
     }
 
     pub fn prepare() {
@@ -205,6 +229,8 @@ mod macos {
     }
 
     pub fn forget_overlay_reveals() {
+        #[cfg(debug_assertions)]
+        LAST_REVEAL.set(None);
         REVEALS.with(|pending| {
             pending
                 .borrow_mut()
@@ -254,6 +280,8 @@ mod macos {
                         return;
                     }
                     window.setAlphaValue(1.);
+                    #[cfg(debug_assertions)]
+                    LAST_REVEAL.set(Some(Instant::now()));
                     // If Bediz already owns the keyboard, keep Space/Enter on
                     // the display under the pointer. Otherwise leave the other
                     // application active; Escape uses our capture-only hotkey.

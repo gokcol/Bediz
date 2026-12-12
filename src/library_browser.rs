@@ -22,6 +22,9 @@ impl Collection {
     }
 
     pub(super) fn includes(self, entry: &LibraryEntry, preferences: &BrowserPreferences) -> bool {
+        if entry.kind == EntryKind::Album {
+            return false;
+        }
         match self {
             Self::All => true,
             #[cfg(test)]
@@ -92,7 +95,7 @@ impl LibraryPanel {
             self.preferences.favorites.insert(path.to_owned());
         }
         self.preferences_dirty = true;
-        self.filter_dirty = true;
+        self.collections_changed();
     }
 
     pub(super) fn reset_location(&mut self) {
@@ -109,8 +112,7 @@ impl LibraryPanel {
         let classic = self.preferences.layout == LibraryLayout::Classic;
         self.update_index(ui.ctx(), root);
         self.update_filter();
-        let cached: Vec<_> = self.previews.keys().cloned().collect();
-        self.check_paths(ui.ctx(), &cached);
+        self.check_cached_paths(ui.ctx());
         let mut action = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(10., 6.);
@@ -196,7 +198,8 @@ impl LibraryPanel {
                     });
                 });
             ui.add_space(3.);
-            let height = (ui.available_height() - 43.).max(140.);
+            // Keep the thumbnail viewport fixed when a selection reveals quick actions.
+            let height = (ui.available_height() - 52.).max(140.);
             ui.horizontal_top(|ui| {
                 let palette = appearance::palette(ui.ctx());
                 let rail_fill = if classic {
@@ -234,10 +237,17 @@ impl LibraryPanel {
                     },
                 );
             });
-            ui.separator();
-            if let Some(next) = self.footer(ui) {
-                action = Some(next);
-            }
+            let p = appearance::palette(ui.ctx());
+            egui::Frame::NONE
+                .fill(p.surface)
+                .stroke(Stroke::new(1., p.border))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(7, 4))
+                .show(ui, |ui| {
+                    if let Some(next) = self.footer(ui) {
+                        action = Some(next);
+                    }
+                });
         });
         if self
             .selection
@@ -307,16 +317,37 @@ impl LibraryPanel {
         }
     }
 
+    fn collection_counts(&mut self) -> (usize, usize) {
+        *self.collection_counts.get_or_insert_with(|| {
+            let mut all = 0;
+            let mut favorites = 0;
+            for entry in &self.entries {
+                if Collection::All.includes(entry, &self.preferences) {
+                    all += 1;
+                    favorites += usize::from(self.preferences.favorites.contains(&entry.path));
+                }
+            }
+            (all, favorites)
+        })
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui, height: f32) {
         ui.spacing_mut().item_spacing.y = 2.;
         ui.spacing_mut().indent = 12.;
         ui.spacing_mut().interact_size.y = 23.;
         ui.visuals_mut().indent_has_left_vline = false;
+        let palette = appearance::palette(ui.ctx());
+        let classic = self.preferences.layout == LibraryLayout::Classic;
+        let label_ink = if classic {
+            palette.ginger
+        } else {
+            palette.highlight()
+        };
         ui.label(
             RichText::new("Collections")
                 .size(10.)
                 .strong()
-                .color(appearance::palette(ui.ctx()).ginger),
+                .color(label_ink),
         );
         ui.add_space(5.);
         egui::ScrollArea::vertical()
@@ -324,22 +355,18 @@ impl LibraryPanel {
             .max_height((height - 26.).max(50.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (collection, icon) in [
-                    (Collection::All, appearance::Icon::Open),
-                    (Collection::Favorites, appearance::Icon::Favorite),
+                let (all, favorites) = self.collection_counts();
+                for (collection, icon, count) in [
+                    (Collection::All, appearance::Icon::Open, all),
+                    (Collection::Favorites, appearance::Icon::Favorite, favorites),
                 ] {
-                    let count = self
-                        .entries
-                        .iter()
-                        .filter(|e| collection.includes(e, &self.preferences))
-                        .count();
                     if navigation_row(
                         ui,
                         collection.label(),
                         count,
                         self.collection == collection,
                         Some(icon),
-                        self.preferences.layout == LibraryLayout::Classic,
+                        classic,
                     )
                     .clicked()
                     {
@@ -354,14 +381,21 @@ impl LibraryPanel {
                     .allocate_exact_size(Vec2::new(ui.available_width(), 1.), egui::Sense::hover());
                 ui.painter().line_segment(
                     [divider.left_center(), divider.right_center()],
-                    Stroke::new(1., Color32::from_gray(68)),
+                    Stroke::new(
+                        1.,
+                        if classic {
+                            Color32::from_gray(68)
+                        } else {
+                            palette.border
+                        },
+                    ),
                 );
                 ui.add_space(5.);
                 ui.label(
                     RichText::new("Capture date")
                         .size(10.)
                         .strong()
-                        .color(appearance::palette(ui.ctx()).ginger),
+                        .color(label_ink),
                 );
                 self.calendar_ui(ui);
             });
@@ -531,14 +565,15 @@ impl LibraryPanel {
         }
         if self.filtered.is_empty() {
             self.clear_desk_preview();
+            let has_projects = self.collection_counts().0 > 0;
             empty_state(
                 ui,
-                if self.entries.is_empty() {
+                if !has_projects {
                     "A home for your ideas"
                 } else {
                     "No matching images"
                 },
-                if self.entries.is_empty() {
+                if !has_projects {
                     "Capture your screen or choose a folder with images and projects."
                 } else {
                     "Try another collection, date or search. Star an image to keep it in Favorites."
@@ -593,11 +628,7 @@ impl LibraryPanel {
         let mode = self.preferences.layout;
         let list = mode == LibraryLayout::PreviewDesk
             || (mode == LibraryLayout::Classic && self.preferences.view == GalleryView::List);
-        let (minimum, card_height) = match self.preferences.tile_size {
-            TileSize::Small => (148., 150.),
-            TileSize::Medium => (200., 194.),
-            TileSize::Large => (270., 248.),
-        };
+        let (minimum, card_height) = self.preferences.tile_size.card_size();
         let gap = ui.spacing().item_spacing.x;
         let (minimum, card_height, dates) = match mode {
             LibraryLayout::GalleryCards => {
@@ -692,7 +723,7 @@ impl LibraryPanel {
                                     ui.painter().rect_filled(
                                         Rect::from_min_size(rect.left_top(), Vec2::new(2., 45.)),
                                         1.,
-                                        palette.accent,
+                                        palette.highlight(),
                                     );
                                 } else {
                                     ui.painter().rect_filled(ui.max_rect(), 5., palette.base);
@@ -753,7 +784,7 @@ impl LibraryPanel {
                                             RichText::new(date.format("%b %-d").to_string())
                                                 .size(16.)
                                                 .strong()
-                                                .color(palette.accent),
+                                                .color(palette.highlight()),
                                         );
                                         ui.label(
                                             RichText::new(date.format("%a").to_string())
@@ -769,7 +800,7 @@ impl LibraryPanel {
                                     ui.painter(),
                                     icon.center(),
                                     appearance::Icon::CalendarDay,
-                                    palette.accent,
+                                    palette.highlight(),
                                     16.,
                                 );
                                 ui.strong(date.format("%Y / %B / %d · %A").to_string());
@@ -801,7 +832,7 @@ impl LibraryPanel {
                 );
             }
             if let Some(rect) = marquee {
-                let accent = appearance::palette(ui.ctx()).accent;
+                let accent = appearance::palette(ui.ctx()).highlight();
                 ui.painter().with_clip_rect(layout.viewport).rect(
                     rect,
                     2.,
@@ -856,9 +887,9 @@ impl LibraryPanel {
             )
         });
         let border = if selected {
-            Stroke::new(2., appearance::palette(ui.ctx()).accent)
+            Stroke::new(2., appearance::palette(ui.ctx()).highlight())
         } else if response.hovered() {
-            Stroke::new(1., appearance::palette(ui.ctx()).accent)
+            Stroke::new(1., appearance::palette(ui.ctx()).highlight())
         } else {
             Stroke::new(1., crate::appearance::palette(ui.ctx()).border)
         };
@@ -972,7 +1003,7 @@ impl LibraryPanel {
                     if classic {
                         palette.accent
                     } else {
-                        palette.ginger
+                        appearance::satin_ink(ui.ctx(), appearance::TileTone::Clay)
                     }
                 } else {
                     appearance::palette(ui.ctx()).muted
@@ -1015,28 +1046,28 @@ impl LibraryPanel {
             if contact_sheet { 12. } else { 13. },
             palette.ink,
         );
-        let details = if list && classic {
-            format!(
-                "{}   ·   {}   ·   {}",
-                match entry.kind {
-                    EntryKind::Project => "Editable project",
-                    EntryKind::Image => "Image",
-                    EntryKind::Recording => "Video",
-                    EntryKind::Album => "Capture album",
-                },
-                if self.preferences.sort == SortBy::Created {
-                    format!("Created {}", date_text(entry.created))
-                } else {
-                    format!("Modified {}", date_text(entry.modified))
-                },
-                size_text(entry.bytes)
-            )
-        } else if list {
-            entry.date.format("%b %d, %Y").to_string()
-        } else {
-            self.entry_detail(entry)
-        };
         if !contact_sheet {
+            let details = if list && classic {
+                format!(
+                    "{}   ·   {}   ·   {}",
+                    match entry.kind {
+                        EntryKind::Project => "Editable project",
+                        EntryKind::Image => "Image",
+                        EntryKind::Recording => "Video",
+                        EntryKind::Album => "Capture album",
+                    },
+                    if self.preferences.sort == SortBy::Created {
+                        format!("Created {}", date_text(entry.created))
+                    } else {
+                        format!("Modified {}", date_text(entry.modified))
+                    },
+                    size_text(entry.bytes)
+                )
+            } else if list {
+                entry.date.format("%b %d, %Y").to_string()
+            } else {
+                self.entry_detail(entry)
+            };
             clipped_label(
                 ui,
                 text_pos + Vec2::new(0., if classic { 20. } else { 16. }),
@@ -1089,38 +1120,37 @@ impl LibraryPanel {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
-        let entry = self
-            .selection
-            .single()
-            .and_then(|path| self.entries.iter().find(|entry| &entry.path == path));
         let mut action = None;
+        ui.spacing_mut().interact_size.y = 32.;
         ui.horizontal(|ui| {
-            let count=self.selection.paths.len();
+            ui.set_width(ui.available_width());
+            let count = self.selection.paths.len();
             if count > 0 {
-                ui.small(format!("{count} selected"));
-                if self.selection.paths.iter().all(|path| crate::project_store::is_project(path))
-                    && appearance::action_button(ui, "Move to Album…", appearance::Icon::Album, true, false).clicked()
-                {
-                    action = Some(LibraryAction::MoveToAlbum(self.selection.list()));
+                action = self.selection_actions(ui);
+                if count > 1 {
+                    return;
                 }
-                if ui.small_button("Move to Trash…").clicked() { action=Some(LibraryAction::Trash(self.selection.list())); }
             }
+            let entry = self
+                .selection
+                .single()
+                .and_then(|path| self.entries.iter().find(|entry| &entry.path == path));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, icon) = match entry.map(|entry| entry.kind) {
                     Some(EntryKind::Recording) => ("Play video", appearance::Icon::Play),
                     Some(EntryKind::Album) => ("Open album", appearance::Icon::Library),
                     _ => ("Open in Editor", appearance::Icon::Edit),
                 };
-                if appearance::action_button(
-                    ui,
-                    label,
-                    icon,
-                    entry.is_some(),
-                    true,
-                )
-                .clicked()
-                {
+                let open = if ui.available_width() >= 140. {
+                    appearance::action_button(ui, label, icon, entry.is_some(), true)
+                } else {
+                    icon_button(ui, label, icon, entry.is_some(), false)
+                };
+                if open.clicked() {
                     action = entry.map(|entry| LibraryAction::Open(entry.path.clone()));
+                }
+                if ui.available_width() < 80. {
+                    return;
                 }
                 ui.add(
                     egui::Label::new(
@@ -1203,7 +1233,7 @@ pub(super) fn navigation_row(
     let palette = appearance::palette(ui.ctx());
     let color = if !classic {
         if selected {
-            palette.accent
+            palette.highlight()
         } else {
             palette.ink
         }
@@ -1224,8 +1254,10 @@ pub(super) fn navigation_row(
                 }
             } else if selected {
                 palette.accent
+            } else if palette.is_dark() {
+                palette.border
             } else {
-                appearance::palette(ui.ctx()).ink
+                palette.ink
             },
         );
     }
@@ -1427,6 +1459,53 @@ mod tests {
     }
 
     #[test]
+    fn selection_bar_keeps_primary_actions_on_screen_at_compact_widths() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut panel = LibraryPanel::default();
+        let project = fixture(
+            "An exceptionally long Library project title.myimage",
+            EntryKind::Project,
+            18,
+        );
+        panel.selection.click(&project.path, &[], false, false);
+        panel.entries.push(project);
+        for width in [320., 390., 490., 720.] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 80.))),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        assert!(panel.footer(ui).is_none());
+                        assert!(
+                            ui.min_rect().width() <= width + 1.,
+                            "{width} {:?}",
+                            ui.min_rect()
+                        );
+                    });
+            });
+            let tree = out.platform_output.accesskit_update.unwrap();
+            for label in [
+                "Move to Album…",
+                "Move to Trash…",
+                "Quick actions",
+                "Clear selection",
+                "Open in Editor",
+            ] {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(label)),
+                    "{width} {label}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn grid_and_list_hover_show_file_metadata_and_wait_for_fresh_dimensions() {
         for list in [false, true] {
             let ctx = egui::Context::default();
@@ -1506,6 +1585,82 @@ mod tests {
             let refreshing = frame(&mut panel, 1.2, vec![]);
             assert!(refreshing.iter().any(|value| value == "Loading…"));
             assert!(!refreshing.iter().any(|value| value == "1200 × 600 px"));
+        }
+    }
+
+    #[test]
+    fn sidebar_counts_follow_the_index_and_favorites_but_ignore_album_and_search_filters() {
+        let mut panel = LibraryPanel::default();
+        panel.entries = vec![
+            fixture("a.myimage", EntryKind::Project, 17),
+            fixture("b.myimage", EntryKind::Project, 18),
+            fixture("album.bedizalbum", EntryKind::Album, 19),
+        ];
+        panel.restore_favorites(vec!["album.bedizalbum".into(), "outside.myimage".into()]);
+        assert_eq!(panel.collection_counts(), (2, 0));
+        panel.toggle_favorite(Path::new("a.myimage"));
+        assert_eq!(panel.collection_counts(), (2, 1));
+        panel.search = "b".into();
+        panel.update_filter();
+        assert_eq!(panel.filtered, [1]);
+        assert_eq!(panel.collection_counts, Some((2, 1)));
+        panel.restore_favorites(vec!["b.myimage".into()]);
+        assert_eq!(panel.collection_counts(), (2, 2));
+        panel.files_removed(&["b.myimage".into()]);
+        assert_eq!(panel.collection_counts(), (1, 1));
+        panel.note_missing(&["a.myimage".into()]);
+        assert_eq!(panel.collection_counts(), (0, 0));
+        panel.refresh();
+        assert_eq!(panel.collection_counts, None);
+    }
+
+    #[test]
+    #[ignore = "local benchmark for Library redraws with a large in-memory index"]
+    fn measure_library_frame_cost() {
+        let ctx = egui::Context::default();
+        let root = Path::new("synthetic-library");
+        let mut panel = LibraryPanel::default();
+        panel.root = Some(root.to_owned());
+        panel.needs_scan = false;
+        for i in 0..10_000 {
+            let entry = fixture(
+                &format!("2026/10/17/capture-{i:05}.myimage"),
+                EntryKind::Project,
+                17,
+            );
+            if i % 100 == 0 {
+                panel.preferences.favorites.insert(entry.path.clone());
+            }
+            panel.entries.push(entry);
+        }
+        let frame = |panel: &mut LibraryPanel| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 850.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        panel.ui(ui, root);
+                    });
+                },
+            );
+        };
+        frame(&mut panel);
+        frame(&mut panel);
+        assert_eq!(panel.collection_counts(), (10_000, 100));
+        for recount in [true, false] {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                if recount {
+                    panel.collection_counts = None;
+                }
+                frame(&mut panel);
+            }
+            eprintln!(
+                "Library UI frame, 10000 projects, 100 favorites, recount={recount}, {:?}",
+                start.elapsed() / 20
+            );
         }
     }
 

@@ -102,8 +102,9 @@ impl<'a> Dialog<'a> {
         ui.set_width(width);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut close = false;
+        let palette = appearance::palette(ui.ctx());
         let header = Frame::new()
-            .fill(appearance::palette(ui.ctx()).navy)
+            .fill(palette.surface)
             .corner_radius(CornerRadius {
                 nw: 8,
                 ne: 8,
@@ -118,13 +119,12 @@ impl<'a> Dialog<'a> {
                 ui.spacing_mut().interact_size = Vec2::splat(22.);
                 ui.horizontal_top(|ui| {
                     let (badge, _) = ui.allocate_exact_size(Vec2::splat(34.), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(badge, 7, appearance::palette(ui.ctx()).ink);
+                    ui.painter().rect_filled(badge, 9, palette.cream);
                     appearance::icon(
                         ui.painter(),
                         badge.center(),
                         self.icon,
-                        appearance::palette(ui.ctx()).ginger,
+                        palette.highlight(),
                         20.,
                     );
                     let text_width =
@@ -137,18 +137,15 @@ impl<'a> Dialog<'a> {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(self.title)
-                                        .size(18.)
-                                        .strong()
-                                        .color(Color32::WHITE),
+                                        .font(appearance::heading(ui.ctx(), 18.))
+                                        .color(palette.ink),
                                 )
                                 .wrap(),
                             );
                             if !self.subtitle.is_empty() {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(self.subtitle)
-                                            .size(12.)
-                                            .color(Color32::from_rgb(203, 200, 197)),
+                                        RichText::new(self.subtitle).size(12.).color(palette.muted),
                                     )
                                     .wrap(),
                                 );
@@ -157,10 +154,8 @@ impl<'a> Dialog<'a> {
                     );
                     if closable {
                         let button = ui.add(
-                            egui::Button::new(
-                                RichText::new("×").size(19.).color(Color32::from_gray(220)),
-                            )
-                            .frame(false),
+                            egui::Button::new(RichText::new("×").size(19.).color(palette.muted))
+                                .frame(false),
                         );
                         close = button.clone().on_hover_text("Close").clicked();
                         button.widget_info(|| {
@@ -231,8 +226,8 @@ fn apply_style(ui: &mut egui::Ui) {
     visuals.widgets.inactive.weak_bg_fill = palette.surface;
     visuals.widgets.hovered.bg_fill = palette.cream;
     visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1., palette.accent);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, palette.accent);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1., palette.highlight());
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5, palette.highlight());
 }
 
 #[derive(Clone, Copy)]

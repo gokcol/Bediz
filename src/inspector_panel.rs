@@ -132,7 +132,7 @@ impl EditorState {
 }
 
 pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool) -> egui::Response {
-    use crate::appearance::{self, TileTone};
+    use crate::appearance;
 
     let (rect, response) = ui.allocate_exact_size(Vec2::new(TOGGLE_WIDTH, 38.), Sense::click());
     response.widget_info(|| {
@@ -143,17 +143,13 @@ pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool) -> egui::Response
             "Properties",
         )
     });
-    let tone = if expanded {
-        TileTone::Blue
-    } else {
-        TileTone::Slate
-    };
+    let p = appearance::palette(ui.ctx());
     let ink = appearance::satin_button(
         ui,
         rect,
         &response,
         expanded,
-        appearance::satin_ink(ui.ctx(), tone),
+        if expanded { p.highlight() } else { p.muted },
     );
     let window = Rect::from_center_size(rect.center(), Vec2::new(21., 15.));
     let divider = window.right() - 7.;
@@ -263,7 +259,7 @@ pub(super) fn header(
             });
             let palette = appearance::palette(ui.ctx());
             let ink = if grip.hovered() || grip.dragged() {
-                palette.accent
+                palette.highlight()
             } else {
                 palette.muted
             };
@@ -528,7 +524,7 @@ pub(super) fn dock<R>(
         .show_separator_line(false)
         .frame(
             egui::Frame::side_top_panel(ui.style())
-                .fill(crate::appearance::palette(ui.ctx()).paper)
+                .fill(crate::appearance::surface(ui.ctx()))
                 .inner_margin(PANEL_MARGIN),
         )
         .show_inside(ui, contents);
@@ -573,7 +569,7 @@ pub(super) fn dock<R>(
         Stroke::new(
             if active { 2. } else { 1. },
             if active {
-                palette.accent
+                palette.highlight()
             } else {
                 palette.border
             },
@@ -584,7 +580,7 @@ pub(super) fn dock<R>(
         Rect::from_center_size(Pos2::new(edge, workspace.center().y), Vec2::new(3., 28.)),
         2.,
         if active {
-            palette.accent
+            palette.highlight()
         } else {
             palette.border
         },

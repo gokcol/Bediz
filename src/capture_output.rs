@@ -370,6 +370,10 @@ mod tests {
         for shape in output.shapes {
             collect(&shape.shape, &mut textures);
         }
+        // Every ready thumbnail is drawn over the same repeating grid.
+        if let Some(grid) = crate::editor::checkerboard_texture(ctx) {
+            textures.retain(|id| *id != grid);
+        }
         textures
     }
 

@@ -57,7 +57,7 @@ impl PreparedDocument {
 
     fn bytes(&self) -> usize {
         self.document.image.len()
-            + document::state_bytes(&self.document.edit_state())
+            + document::annotation_state_bytes(&self.document.annotations)
             + self.warnings.iter().map(String::len).sum::<usize>()
             + self.source.pixels.len() * 4
             + self
@@ -434,7 +434,10 @@ impl Loader {
         }
         let mut last = self.last_prefetch.lock().unwrap();
         let side = max_side.max(1);
-        if last.as_ref() == Some(&(path.clone(), side)) {
+        if last
+            .as_ref()
+            .is_some_and(|(last_path, last_side)| last_path == &path && *last_side == side)
+        {
             return;
         }
         let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;

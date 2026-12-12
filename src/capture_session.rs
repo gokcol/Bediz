@@ -874,22 +874,40 @@ impl MyImageApp {
         {
             return Some(SelectionAction::Cancel);
         }
-        let placing_overlay = selection.placement_frames < SELECTION_PLACEMENT_FRAMES;
+        // A discarded layout pass is still part of this hidden frame.
+        // Only start revealing on a new frame, after native preparation.
+        let placing_overlay = selection.placement_frames < SELECTION_PLACEMENT_FRAMES
+            || (selection.reveal_time.is_none() && ctx.current_pass_index() > 0);
         if !placing_overlay && selection.reveal_time.is_none() && !self.synthetic_capture() {
             crate::capture_window::reveal_after_paint(&crate::capture_window::title(
                 &selection.display,
             ));
         }
-        if placing_overlay {
+        if placing_overlay && ctx.current_pass_index() == 0 {
             let divisor = if cfg!(target_os = "windows") {
                 ctx.pixels_per_point()
             } else {
                 ctx.zoom_factor()
             };
             let (position, size) = overlay_geometry(&selection.display, divisor);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
-            selection.placement_frames += 1;
+            // The Mac viewport is often created at the target bounds. Keep
+            // this paint hidden so AppKit can prepare it on the next pass,
+            // but don't repaint identical full-screen frames just to wait.
+            let placed = cfg!(target_os = "macos")
+                && ctx.input(|input| {
+                    input.viewport().inner_rect.is_some_and(|rect| {
+                        (rect.min - position).abs().max_elem() <= 0.5
+                            && (rect.size() - size).abs().max_elem() <= 0.5
+                            && (input.content_rect().size() - size).abs().max_elem() <= 0.5
+                    })
+                });
+            if placed {
+                selection.placement_frames = SELECTION_PLACEMENT_FRAMES;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+                selection.placement_frames += 1;
+            }
         }
         if !placing_overlay {
             selection
@@ -897,6 +915,10 @@ impl MyImageApp {
                 .get_or_insert_with(|| ctx.input(|i| i.time));
         }
         let mut selection_events = ctx.input(|i| i.events.clone());
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        if self.demo {
+            capture_buffer_test::drive_drag(ctx, selection.display.id, &mut selection_events);
+        }
         // Hidden placement frames can still receive stale native positions.
         let had_position = !placing_overlay
             && update_pointer_presence(&mut selection.pointer_ready, &selection_events);
@@ -915,8 +937,20 @@ impl MyImageApp {
         {
             selection.webcam.enabled = self.settings.video.presenter_camera;
         }
+        // A held shortcut such as Control+Space must not switch capture modes.
+        let plain_press = |key| {
+            selection_events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: pressed_key, pressed: true, repeat: false, modifiers, ..
+                    } if *pressed_key == key && modifiers.is_none()
+                )
+            })
+        };
         if !menu_was_open
-            && ctx.input(|i| i.key_pressed(egui::Key::Space))
+            && !placing_overlay
+            && plain_press(egui::Key::Space)
             && matches!(mode, CaptureMode::Region | CaptureMode::Window)
         {
             mode = if mode == CaptureMode::Window {
@@ -929,17 +963,9 @@ impl MyImageApp {
         }
         if !menu_was_open
             && !setup_was_open
+            && !placing_overlay
             && uses_region_guides(mode)
-            && ctx.input(|i| {
-                i.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            key: egui::Key::M, pressed: true, repeat: false, modifiers, ..
-                        } if modifiers.is_none()
-                    )
-                })
-            })
+            && plain_press(egui::Key::M)
         {
             selection.magnifier = !selection.magnifier;
         }
@@ -2092,7 +2118,7 @@ impl MyImageApp {
                     Some(rect)
                 };
                 let image = if let Some(rect) = area {
-                    selection::crop_selection(&image, rect, CaptureShape::Rectangle, 0)?
+                    selection::crop_owned_selection(image, rect, CaptureShape::Rectangle, 0)?
                 } else {
                     image
                 };
@@ -4126,6 +4152,46 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_placement_keeps_one_hidden_paint_and_checks_the_target_display() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        ctx.set_zoom_factor(1.);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(1);
+        let (origin, size) = overlay_geometry(&screen.display, ctx.zoom_factor());
+        let target = Rect::from_min_size(origin, size);
+        for (actual, painted, ready) in [
+            (target.translate(Vec2::new(800., 600.)), size, false),
+            (target.shrink(3.), size, false),
+            (target, size - Vec2::splat(10.), false),
+            (target, size, true),
+        ] {
+            screen.placement_frames = 0;
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, painted)),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .inner_rect = Some(actual);
+            let output = ctx.run(input, |ctx| {
+                app.selection_overlay_ui(ctx, &mut screen, None, &mut Default::default());
+                if ctx.current_pass_index() == 0 {
+                    ctx.request_discard("Exercise a second layout pass before painting");
+                }
+            });
+            assert_eq!(output.platform_output.num_completed_passes, 2);
+            assert!(screen.reveal_time.is_none());
+            assert_eq!(screen.placement_frames == SELECTION_PLACEMENT_FRAMES, ready);
+        }
+        overlay_frame(&mut app, &ctx, &mut screen, vec![]);
+        assert!(screen.reveal_time.is_some());
+    }
+
+    #[test]
     fn selection_reaches_reveal_with_only_explicit_background_wakes() {
         let ctx = egui::Context::default();
         let hidden = Arc::new(AtomicBool::new(true));
@@ -4356,6 +4422,33 @@ mod tests {
             assert!(!screen.pointer_ready && !screen.drag.active);
             assert!(screen.drag.bounds().is_none());
         }
+    }
+
+    #[test]
+    fn modified_or_repeating_space_does_not_switch_the_capture_mode() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let mut shortcut = key(egui::Key::Space);
+        if let egui::Event::Key { modifiers, .. } = &mut shortcut {
+            *modifiers = egui::Modifiers::CTRL;
+        }
+        overlay_frame(&mut app, &ctx, &mut screen, vec![shortcut]);
+        assert_eq!(screen.mode, CaptureMode::Region);
+        // A second press without an intervening release is a key repeat.
+        overlay_frame(&mut app, &ctx, &mut screen, vec![key(egui::Key::Space)]);
+        assert_eq!(screen.mode, CaptureMode::Region);
+        let mut released = key(egui::Key::Space);
+        if let egui::Event::Key { pressed, .. } = &mut released {
+            *pressed = false;
+        }
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            vec![released, key(egui::Key::Space)],
+        );
+        assert_eq!(screen.mode, CaptureMode::Window);
     }
 
     #[test]

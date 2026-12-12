@@ -84,6 +84,9 @@ impl PrivacyPreview {
 
     /// Release cached pixels, invalidating even a reply still in flight.
     pub fn clear(&mut self) {
+        if self.requested.is_none() && !self.running {
+            return;
+        }
         if self.requested.take().is_some() {
             self.generation = self.generation.wrapping_add(1);
         }

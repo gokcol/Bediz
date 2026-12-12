@@ -79,8 +79,13 @@ impl RegisteredHotkey {
         }
     }
 
-    fn capture_on_event(&self, state: HotKeyState) -> bool {
-        self.registered.load(Ordering::Acquire) && capture_on_release(&self.pressed, state)
+    fn triggers(&self, state: HotKeyState, trigger: HotKeyState) -> bool {
+        if !self.registered.load(Ordering::Acquire) {
+            return false;
+        }
+        let down = state == HotKeyState::Pressed;
+        let changed = self.pressed.swap(down, Ordering::Relaxed) != down;
+        changed && state == trigger
     }
 }
 
@@ -158,7 +163,7 @@ fn install_callbacks() {
                 if let Some((key, action)) = sink.scroll_controls.iter().find(|(key, _)| {
                     key.shortcut.hotkey.id() == event.id && key.registered.load(Ordering::Acquire)
                 }) {
-                    if key.capture_on_event(event.state) {
+                    if key.triggers(event.state, HotKeyState::Released) {
                         sink.send(*action);
                     }
                     return;
@@ -169,9 +174,8 @@ fn install_callbacks() {
                         .find(|hotkey| hotkey.shortcut.hotkey.id() == event.id)
                         .cloned()
                 });
-                // Wait for release so key-repeat never opens multiple captures
-                // and the selection overlay does not inherit the shortcut press.
-                if hotkey.is_some_and(|hotkey| hotkey.capture_on_event(event.state)) {
+                // Start immediately. Repeats are ignored until key-up rearms the shortcut.
+                if hotkey.is_some_and(|key| key.triggers(event.state, HotKeyState::Pressed)) {
                     sink.send(DesktopEvent::Capture);
                 }
             });
@@ -181,16 +185,6 @@ fn install_callbacks() {
 
 fn capture_escape() -> HotKey {
     HotKey::new(None, Code::Escape)
-}
-
-fn capture_on_release(pressed: &AtomicBool, state: HotKeyState) -> bool {
-    match state {
-        HotKeyState::Pressed => {
-            pressed.store(true, Ordering::Relaxed);
-            false
-        }
-        HotKeyState::Released => pressed.swap(false, Ordering::Relaxed),
-    }
 }
 
 /// Owns the native tray/menu-bar icon and shortcut registration.
@@ -824,16 +818,33 @@ mod tests {
     }
 
     #[test]
-    fn held_shortcut_captures_once_on_release() {
-        let pressed = AtomicBool::new(false);
-        assert!(!capture_on_release(&pressed, HotKeyState::Released));
-        for _ in 0..8 {
-            assert!(!capture_on_release(&pressed, HotKeyState::Pressed));
+    fn held_shortcut_captures_on_first_press_and_rearms_on_release() {
+        use HotKeyState::{Pressed, Released};
+        let keys = capture_keys();
+        register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
+        let trigger = |state| keys[0].triggers(state, Pressed);
+        assert!(!trigger(Released));
+        for _ in 0..2 {
+            assert!(trigger(Pressed));
+            for _ in 0..8 {
+                assert!(!trigger(Pressed));
+            }
+            assert!(!trigger(Released));
+            assert!(!trigger(Released));
         }
-        assert!(capture_on_release(&pressed, HotKeyState::Released));
-        assert!(!capture_on_release(&pressed, HotKeyState::Released));
-        assert!(!capture_on_release(&pressed, HotKeyState::Pressed));
-        assert!(capture_on_release(&pressed, HotKeyState::Released));
+    }
+
+    #[test]
+    fn scroll_controls_still_fire_once_on_release() {
+        use HotKeyState::{Pressed, Released};
+        let keys = capture_keys();
+        register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
+        let trigger = |state| keys[0].triggers(state, Released);
+        assert!(!trigger(Released));
+        assert!(!trigger(Pressed));
+        assert!(!trigger(Pressed));
+        assert!(trigger(Released));
+        assert!(!trigger(Released));
     }
 
     #[test]
@@ -842,16 +853,18 @@ mod tests {
         let error =
             register_missing_hotkeys(&hotkeys, |_| Err("already registered".into())).unwrap_err();
         assert!(error.contains("Ctrl+Shift+C could not be registered"));
-        assert!(!hotkeys[0].capture_on_event(HotKeyState::Pressed));
-        assert!(!hotkeys[0].capture_on_event(HotKeyState::Released));
+        let trigger = |state| hotkeys[0].triggers(state, HotKeyState::Pressed);
+        assert!(!trigger(HotKeyState::Pressed));
+        assert!(!trigger(HotKeyState::Released));
 
         register_missing_hotkeys(&hotkeys, |_| Ok(())).unwrap();
-        assert!(!hotkeys[0].capture_on_event(HotKeyState::Pressed));
+        assert!(trigger(HotKeyState::Pressed));
         register_missing_hotkeys(&hotkeys, |_| {
             panic!("the current shortcut is already registered")
         })
         .unwrap();
-        assert!(hotkeys[0].capture_on_event(HotKeyState::Released));
-        assert!(!hotkeys[0].capture_on_event(HotKeyState::Released));
+        assert!(!trigger(HotKeyState::Pressed));
+        assert!(!trigger(HotKeyState::Released));
+        assert!(trigger(HotKeyState::Pressed));
     }
 }

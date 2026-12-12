@@ -2,8 +2,6 @@
 use super::*;
 use egui::{Align2, FontId, RichText, Sense};
 
-const INTERFACE_SIZE_LABEL: f32 = 10.5;
-
 pub(super) fn config(ctx: &egui::Context) -> egui::containers::menu::MenuConfig {
     let palette = appearance::palette(ctx);
     egui::containers::menu::MenuConfig::new()
@@ -62,7 +60,7 @@ pub(super) fn row(
             badge.center(),
             icon,
             if active {
-                appearance::palette(ui.ctx()).accent
+                appearance::palette(ui.ctx()).highlight()
             } else {
                 crate::appearance::deep_text(ui.ctx())
             },
@@ -87,52 +85,103 @@ pub(super) fn row(
     .inner
 }
 
-fn interface_size_choice(
-    ui: &mut egui::Ui,
-    width: f32,
-    label: &str,
-    selected: bool,
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 27.), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::RadioButton,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
-    });
-    let p = appearance::palette(ui.ctx());
-    let ink = if selected { Color32::WHITE } else { p.ink };
-    if selected {
-        ui.painter().rect_filled(rect, 4, p.accent);
-        ui.painter().rect_filled(
-            Rect::from_center_size(rect.center_bottom() - Vec2::new(0., 4.), Vec2::new(12., 2.)),
-            1,
-            ink,
-        );
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, 4, p.cream);
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.5),
-            3,
-            Stroke::new(1., ink),
+impl MyImageApp {
+    fn calico_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::calico_play::Act;
+        let palette = appearance::palette(ui.ctx());
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.), Sense::hover());
+        // Keep the picker next to the edge where the submenu opens.
+        let (film, title) = rect.split_left_right_at_x(rect.left() + 39.);
+        let picker = ui
+            .interact(film, ui.id().with("calico-picker"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let play = ui
+            .interact(title, ui.id().with("calico-surprise"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        for (response, label) in [
+            (&picker, "Choose Calico animation"),
+            (&play, "Play with Calico"),
+        ] {
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+            });
+        }
+        let p = ui.painter();
+        p.rect(
+            rect,
+            6,
+            palette.cream,
+            Stroke::new(1., palette.border),
             egui::StrokeKind::Inside,
         );
+        for response in [&picker, &play] {
+            if response.hovered() || response.has_focus() {
+                p.rect_filled(
+                    response.rect.shrink(2.),
+                    5,
+                    palette.highlight().gamma_multiply(0.16),
+                );
+            }
+        }
+        p.line_segment(
+            [
+                film.right_top() + Vec2::Y * 7.,
+                film.right_bottom() - Vec2::Y * 7.,
+            ],
+            Stroke::new(1., palette.border),
+        );
+        appearance::icon(p, film.center(), Icon::Film, palette.highlight(), 18.);
+        p.text(
+            title.left_center() + Vec2::new(10., 0.),
+            Align2::LEFT_CENTER,
+            "Play with Calico",
+            FontId::proportional(13.),
+            palette.ink,
+        );
+        p.text(
+            title.right_center() - Vec2::new(12., 0.),
+            Align2::RIGHT_CENTER,
+            "5s",
+            FontId::proportional(11.),
+            palette.highlight(),
+        );
+        if play
+            .on_hover_text("A five-second surprise · Escape to stop")
+            .clicked()
+        {
+            self.calico.start(ui.input(|i| i.time));
+            ui.close();
+        }
+        egui::containers::menu::SubMenu::new().show(ui, &picker, |ui| {
+            egui::Frame::NONE.inner_margin(6).show(ui, |ui| {
+                ui.set_width(168.);
+                egui::ScrollArea::vertical()
+                    .max_height((ui.ctx().content_rect().height() - 32.).max(90.))
+                    .show(ui, |ui| {
+                        for act in Act::ALL {
+                            let (label, icon) = match act {
+                                Act::Butterfly => ("Butterfly chase", Icon::Effects),
+                                Act::Snapshot => ("Instant photo", Icon::Camera),
+                                Act::Box => ("Box surprise", Icon::OpenProject),
+                                Act::Skateboard => ("Skateboard", Icon::Forward),
+                                Act::Balloons => ("Balloon ride", Icon::Up),
+                                Act::Run => ("Yarn dash", Icon::Play),
+                                Act::Hop => ("Bunny hops", Icon::ScrollVertical),
+                                Act::Orbit => ("In orbit", Icon::Refresh),
+                                Act::Peek => ("Peekaboo", Icon::Eye),
+                                Act::Zoomies => ("Zoomies", Icon::Favorite),
+                            };
+                            if row(ui, label, icon, true, "").clicked() {
+                                self.calico.play_act(ui.input(|i| i.time), act);
+                                ui.close();
+                            }
+                        }
+                    });
+            });
+        });
     }
-    ui.painter().text(
-        rect.center() - Vec2::new(0., 1.),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(INTERFACE_SIZE_LABEL),
-        ink,
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
 
-impl MyImageApp {
     pub(super) fn app_menu_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.set_width(278.);
         ui.set_max_height((ctx.content_rect().height() - 55.).max(200.));
@@ -182,20 +231,17 @@ impl MyImageApp {
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 105.).max(130.))
                 .show(ui, |ui| {
-                let (rect, play) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.), Sense::click());
-                play.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Play with Calico"));
-                ui.painter().rect(rect, 6, if play.hovered() { appearance::palette(ui.ctx()).ginger } else { appearance::palette(ui.ctx()).cream }, Stroke::new(1., appearance::palette(ui.ctx()).border), egui::StrokeKind::Inside);
-                appearance::icon(ui.painter(), rect.left_center() + Vec2::new(18., 0.), Icon::Favorite, appearance::palette(ui.ctx()).accent, 18.);
-                ui.painter().text(rect.left_center() + Vec2::new(37., 0.), Align2::LEFT_CENTER, "Play with Calico", FontId::proportional(13.), appearance::palette(ui.ctx()).ink);
-                ui.painter().text(rect.right_center() - Vec2::new(12., 0.), Align2::RIGHT_CENTER, "5s", FontId::proportional(11.), appearance::palette(ui.ctx()).accent);
-                if play.on_hover_text("A five-second surprise · Escape to stop").clicked() {
-                    self.calico.start(ctx.input(|i| i.time));
-                    ui.close();
-                }
+                self.calico_menu(ui);
                 ui.add_space(5.);
                 let can_open = !self.busy && self.capture_hotkey_editor.is_none() && !self.guide_open && !self.help.open && !self.about_open && !self.updates.open && !self.appearance_open && !self.recovery.prompt
                     && self.pending_action.is_none() && self.file_dialog.is_none()
                     && !self.editor.has_modal() && !self.save_as_panel.open;
+                if row(ui, "Settings", Icon::Settings, can_open, "›").clicked() {
+                    self.settings_tab = SettingsTab::for_view(self.view);
+                    self.startup.reset();
+                    self.appearance_open = true;
+                    ui.close();
+                }
                 if row(ui, if self.view == View::Viewer { "Return to Editor" } else { "View only" }, if self.view == View::Viewer { Icon::Edit } else { Icon::Eye }, can_open && self.document.is_some(), "›").clicked() {
                     self.finish_edit();
                     self.view = if self.view == View::Viewer { View::Editor } else { View::Viewer };
@@ -223,39 +269,6 @@ impl MyImageApp {
                     self.file_dialog = Some(file_browser::FileDialog::Storage);
                     ui.close();
                 }
-                ui.add_space(5.);
-                egui::Frame::new().fill(appearance::palette(ui.ctx()).base).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.), Sense::hover());
-                        appearance::icon(ui.painter(), r.center(), Icon::TextSize, crate::appearance::palette(ui.ctx()).muted, 13.);
-                        ui.label(RichText::new("Interface size").size(11.).color(crate::appearance::palette(ui.ctx()).muted));
-                    });
-                    ui.add_space(4.);
-                    ui.horizontal(|ui| {
-                        let gap = 2.;
-                        ui.spacing_mut().item_spacing.x = gap;
-                        let sizes = storage::UiTextSize::ALL;
-                        let label_widths = sizes.map(|size| {
-                            ui.painter().layout_no_wrap(
-                                size.label().into(),
-                                FontId::proportional(INTERFACE_SIZE_LABEL),
-                                Color32::WHITE,
-                            ).size().x
-                        });
-                        let spare = ui.available_width() - gap * (sizes.len() - 1) as f32
-                            - label_widths.iter().sum::<f32>();
-                        let padding = (spare / sizes.len() as f32).max(4.);
-                        for (size, label_width) in sizes.into_iter().zip(label_widths) {
-                            let selected = self.settings.ui_text_size == size;
-                            let response = interface_size_choice(ui, label_width + padding, size.label(), selected);
-                            if response.clicked() {
-                                self.settings.ui_text_size = size;
-                                ctx.set_zoom_factor(size.factor());
-                                self.persist_settings();
-                            }
-                        }
-                    });
-                }).response.on_hover_text("Scales the interface. Image pixels and annotation text stay unchanged.");
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 5.) / 2.;
@@ -272,14 +285,48 @@ impl MyImageApp {
                         }
                     });
                 });
-                if row(ui, "Settings", Icon::Settings, can_open, "›").clicked() {
-                    self.startup.reset();
-                    self.appearance_open = true;
-                    ui.close();
-                }
             });
         });
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum SettingsTab {
+    #[default]
+    Workspace,
+    Tools,
+    Capture,
+    Library,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 4] = [Self::Workspace, Self::Tools, Self::Capture, Self::Library];
+
+    fn for_view(view: View) -> Self {
+        match view {
+            View::Library | View::Albums | View::Album | View::NewAlbum => Self::Library,
+            View::Capture | View::VideoStart => Self::Capture,
+            _ => Self::Workspace,
+        }
+    }
+
+    fn control(self) -> (Self, &'static str, Option<Icon>, &'static str) {
+        let (title, icon, hint) = match self {
+            Self::Workspace => ("Workspace", Icon::View, "Layout, colors and interface size"),
+            Self::Tools => ("Tools", Icon::Edit, "Tool icons and pointer"),
+            Self::Capture => ("Capture", Icon::Camera, "Capture Now theme and startup"),
+            Self::Library => (
+                "Library",
+                Icon::Library,
+                "Library view and Trash confirmation",
+            ),
+        };
+        (self, title, Some(icon), hint)
+    }
+}
+
+fn setting_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).font(appearance::heading(ui.ctx(), 14.)));
 }
 
 impl MyImageApp {
@@ -287,105 +334,84 @@ impl MyImageApp {
         if !self.appearance_open {
             return;
         }
+        let mut workspace = self.settings.workspace_style;
         let mut finish = self.settings.gui_finish;
+        let mut size = self.settings.ui_text_size;
         let mut capture_theme = self.settings.capture_theme;
         let mut icon_style = self.settings.icon_style;
         let mut pointer_style = self.settings.pointer_style;
         let mut confirm_trash = self.settings.confirm_trash;
         let mut library_layout = self.settings.library.layout;
-        let response = Dialog::new("Settings", "", Icon::Settings, 380.)
-            .modal(ctx, egui::Id::new("appearance-settings"), |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
-                ui.strong("Interface").on_hover_text(
-                    "Changes the app’s appearance only. Your image and annotation colors stay the same.",
-                );
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 18.) / 4.;
-                    for choice in appearance::GuiFinish::ALL {
-                        let response = settings_choice(ui, choice.label(), finish == choice, width, |painter, center| {
-                            let colors = choice.palette();
-                            for (i, color) in [colors.navy, colors.accent, colors.cream].into_iter().enumerate() {
-                                painter.rect_filled(
-                                    Rect::from_center_size(center + Vec2::new((i as f32 - 1.) * 20., 0.), Vec2::splat(18.)),
-                                    4, color,
-                                );
-                            }
+        let response = Dialog::new(
+            "Settings",
+            "Changes apply immediately",
+            Icon::Settings,
+            462.,
+        )
+        .modal(ctx, egui::Id::new("appearance-settings"), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+            if appearance::segmented_row(
+                ui,
+                "settings-tabs",
+                &mut self.settings_tab,
+                &SettingsTab::ALL.map(SettingsTab::control),
+            ) && self.settings_tab == SettingsTab::Capture
+            {
+                self.startup.reset();
+            }
+            ui.add_space(4.);
+            // One stable panel, with independent scrolling on small displays.
+            egui::ScrollArea::vertical()
+                .id_salt(("settings-body", self.settings_tab))
+                .max_height((ctx.content_rect().height() - 222.).clamp(88., 224.))
+                .auto_shrink([false, false])
+                .show(ui, |ui| match self.settings_tab {
+                    SettingsTab::Workspace => {
+                        workspace_picker(ui, &mut workspace, &mut finish);
+                        ui.separator();
+                        setting_title(ui, "Interface size");
+                        let sizes = storage::UiTextSize::ALL.map(|choice| {
+                            (
+                                choice,
+                                choice.label(),
+                                None,
+                                "Scale controls and labels without changing images or annotations.",
+                            )
                         });
-                        if response.clicked() { finish = choice; }
+                        appearance::segmented_row(ui, "interface-size", &mut size, &sizes);
+                    }
+                    SettingsTab::Tools => tool_settings(ui, &mut icon_style, &mut pointer_style),
+                    SettingsTab::Capture => {
+                        capture_settings(ui, &mut capture_theme);
+                        ui.separator();
+                        setting_title(ui, "Startup");
+                        self.startup.ui(ui);
+                    }
+                    SettingsTab::Library => {
+                        library_settings(ui, &mut library_layout);
+                        ui.separator();
+                        appearance::checkbox(
+                            ui,
+                            &mut confirm_trash,
+                            "Ask before moving files to Trash",
+                        );
                     }
                 });
-                ui.strong("Capture Now").on_hover_text(
-                    "The look of the Capture Now panel in your menu bar or system tray.",
-                );
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 18.) / 4.;
-                    for choice in crate::capture_panel::CaptureTheme::ALL {
-                        let response = settings_choice(ui, choice.label(), capture_theme == choice, width, |painter, center| {
-                            let look = choice.look();
-                            let card = Rect::from_center_size(center, Vec2::new(46., 20.));
-                            appearance::gradient(painter, card, 5., look.top, look.palette.paper);
-                            painter.rect_stroke(card, 5, egui::Stroke::new(1., look.palette.border), egui::StrokeKind::Inside);
-                            appearance::gradient(
-                                painter,
-                                Rect::from_center_size(center - Vec2::new(8., 0.), Vec2::new(20., 10.)),
-                                3., look.palette.accent_top, look.palette.accent,
-                            );
-                            painter.circle_filled(center + Vec2::new(14., 0.), 5., egui::Color32::from_rgb(228, 62, 56));
-                        });
-                        if response.clicked() { capture_theme = choice; }
-                    }
-                });
-                ui.strong("Icons");
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 12.) / 3.;
-                    for choice in crate::icon_style::IconStyle::ALL {
-                        let response = settings_choice(ui, choice.label(), icon_style == choice, width, |painter, center| {
-                            for (i, glyph) in [
-                                crate::icon_style::Glyph::Arrow,
-                                crate::icon_style::Glyph::Callout,
-                                crate::icon_style::Glyph::Magnify,
-                            ].into_iter().enumerate() {
-                                crate::icon_style::preview(
-                                    painter, center + Vec2::new((i as f32 - 1.) * 22., 0.),
-                                    glyph, appearance::palette(painter.ctx()).ink, 17., choice,
-                                );
-                            }
-                        });
-                        if response.clicked() { icon_style = choice; }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.strong("Pointer");
-                    let width = (ui.available_width() - 6.) / 2.;
-                    for choice in crate::pointer_style::PointerStyle::ALL {
-                        if pointer_choice(ui, choice, pointer_style == choice, width).clicked() {
-                            pointer_style = choice;
-                        }
-                    }
-                }).response.on_hover_text("Calico gives every pointer a subtle cat accent: drawing, text, links, resizing, moving and tool cursors. Hotspots stay precise.");
-                ui.horizontal(|ui| {
-                    ui.strong("Library view");
-                    egui::ComboBox::from_id_salt("library-view-setting")
-                        .selected_text(library_layout.label())
-                        .show_ui(ui, |ui| {
-                            for layout in crate::library::LibraryLayout::ALL {
-                                ui.selectable_value(&mut library_layout, layout, layout.label());
-                            }
-                        });
-                });
-                ui.separator();
-                self.startup.ui(ui);
-                ui.separator();
-                crate::appearance::checkbox(ui, &mut confirm_trash, "Ask before moving files to Trash");
-                dialogs::actions(ui, |ui| dialogs::primary(ui, "Done", Icon::Check).clicked())
-            });
+            dialogs::actions(ui, |ui| dialogs::primary(ui, "Done", Icon::Check).clicked())
+        });
+        if size != self.settings.ui_text_size {
+            self.settings.ui_text_size = size;
+            ctx.set_zoom_factor(size.factor());
+            self.persist_settings();
+        }
         if capture_theme != self.settings.capture_theme {
             self.settings.capture_theme = capture_theme;
             self.persist_settings();
         }
-        if finish != self.settings.gui_finish {
+        if workspace != self.settings.workspace_style || finish != self.settings.gui_finish {
+            self.settings.workspace_style = workspace;
             self.settings.gui_finish = finish;
-            appearance::set_finish(ctx, finish);
+            appearance::set_workspace(ctx, workspace, finish);
             self.persist_settings();
         }
         if icon_style != self.settings.icon_style {
@@ -408,6 +434,178 @@ impl MyImageApp {
         if response.inner || response.should_close() {
             self.appearance_open = false;
         }
+    }
+}
+
+fn capture_settings(ui: &mut egui::Ui, active: &mut crate::capture_panel::CaptureTheme) {
+    setting_title(ui, "Capture Now");
+    ui.weak(if cfg!(target_os = "macos") {
+        "Choose the look of the capture panel in your menu bar."
+    } else {
+        "Choose the look of the capture panel in your system tray."
+    });
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 18.) / 4.;
+        for choice in crate::capture_panel::CaptureTheme::ALL {
+            let response = settings_choice(
+                ui,
+                choice.label(),
+                *active == choice,
+                width,
+                |painter, center| {
+                    let look = choice.look();
+                    let card = Rect::from_center_size(center, Vec2::new(46., 20.));
+                    appearance::gradient(painter, card, 5., look.top, look.palette.paper);
+                    painter.rect_stroke(
+                        card,
+                        5,
+                        egui::Stroke::new(1., look.palette.border),
+                        egui::StrokeKind::Inside,
+                    );
+                    appearance::gradient(
+                        painter,
+                        Rect::from_center_size(center - Vec2::new(8., 0.), Vec2::new(20., 10.)),
+                        3.,
+                        look.palette.accent_top,
+                        look.palette.accent,
+                    );
+                    painter.circle_filled(
+                        center + Vec2::new(14., 0.),
+                        5.,
+                        egui::Color32::from_rgb(228, 62, 56),
+                    );
+                },
+            );
+            if response.clicked() {
+                *active = choice;
+            }
+        }
+    });
+}
+
+fn tool_settings(
+    ui: &mut egui::Ui,
+    icons: &mut crate::icon_style::IconStyle,
+    pointer: &mut crate::pointer_style::PointerStyle,
+) {
+    setting_title(ui, "Tool icons");
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 12.) / 3.;
+        for choice in crate::icon_style::IconStyle::ALL {
+            let response = settings_choice(
+                ui,
+                choice.label(),
+                *icons == choice,
+                width,
+                |painter, center| {
+                    for (i, glyph) in [
+                        crate::icon_style::Glyph::Arrow,
+                        crate::icon_style::Glyph::Callout,
+                        crate::icon_style::Glyph::Magnify,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        crate::icon_style::preview(
+                            painter,
+                            center + Vec2::new((i as f32 - 1.) * 22., 0.),
+                            glyph,
+                            appearance::palette(painter.ctx()).ink,
+                            17.,
+                            choice,
+                        );
+                    }
+                },
+            );
+            if response.clicked() {
+                *icons = choice;
+            }
+        }
+    });
+    ui.separator();
+    setting_title(ui, "Pointer");
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 6.) / 2.;
+        for choice in crate::pointer_style::PointerStyle::ALL {
+            if pointer_choice(ui, choice, *pointer == choice, width).clicked() {
+                *pointer = choice;
+            }
+        }
+    });
+    ui.weak("Calico adds a cat accent to drawing, text and resize pointers.");
+}
+
+fn library_settings(ui: &mut egui::Ui, layout: &mut crate::library::LibraryLayout) {
+    use crate::library::LibraryLayout;
+    setting_title(ui, "Library view");
+    for choices in LibraryLayout::ALL.chunks(3) {
+        let count = choices.len() as f32;
+        let width = (ui.available_width() - (count - 1.) * ui.spacing().item_spacing.x) / count;
+        ui.horizontal(|ui| {
+            for &choice in choices {
+                let response = settings_choice(
+                    ui,
+                    choice.label(),
+                    choice == *layout,
+                    width,
+                    |painter, center| {
+                        let palette = appearance::palette(painter.ctx());
+                        let accent = palette.highlight();
+                        let muted = palette.muted;
+                        let block = |x, y, w, h, color| {
+                            painter.rect_filled(
+                                Rect::from_min_size(center + Vec2::new(x, y), Vec2::new(w, h)),
+                                1,
+                                color,
+                            );
+                        };
+                        match choice {
+                            LibraryLayout::PreviewDesk => {
+                                block(-23., -11., 30., 22., accent);
+                                for y in [-11., -3., 5.] {
+                                    block(10., y, 13., 6., muted);
+                                }
+                            }
+                            LibraryLayout::DateTimeline => {
+                                block(-20., -11., 2., 22., muted);
+                                for y in [-9., 3.] {
+                                    painter.circle_filled(
+                                        center + Vec2::new(-19., y + 3.),
+                                        3.,
+                                        accent,
+                                    );
+                                    for x in [-12., 0., 12.] {
+                                        block(x, y, 10., 7., accent);
+                                    }
+                                }
+                            }
+                            LibraryLayout::ContactSheet => {
+                                for y in [-11., -3., 5.] {
+                                    for x in [-23., -11., 1., 13.] {
+                                        block(x, y, 10., 6., accent);
+                                    }
+                                }
+                            }
+                            LibraryLayout::GalleryCards => {
+                                for x in [-23., -7., 9.] {
+                                    block(x, -10., 14., 16., accent);
+                                    block(x, 8., 10., 2., muted);
+                                }
+                            }
+                            LibraryLayout::Classic => {
+                                for x in [-23., -7., 9.] {
+                                    block(x, -10., 14., 9., accent);
+                                    block(x, 1., 14., 9., accent);
+                                }
+                            }
+                        }
+                    },
+                );
+                if response.clicked() {
+                    *layout = choice;
+                }
+            }
+        });
     }
 }
 
@@ -438,7 +636,7 @@ fn pointer_choice(
         Stroke::new(
             if selected { 1.5 } else { 1. },
             if selected || response.hovered() || response.has_focus() {
-                palette.accent
+                palette.highlight()
             } else {
                 palette.border
             },
@@ -490,7 +688,7 @@ fn settings_choice(
         Stroke::new(
             if selected { 1.5 } else { 1. },
             if highlighted {
-                palette.accent
+                palette.highlight()
             } else {
                 palette.border
             },
@@ -506,4 +704,162 @@ fn settings_choice(
         palette.ink,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn workspace_picker(
+    ui: &mut egui::Ui,
+    active: &mut appearance::WorkspaceStyle,
+    finish: &mut appearance::GuiFinish,
+) {
+    use appearance::WorkspaceStyle;
+    let theme = appearance::palette(ui.ctx());
+    setting_title(ui, "Layout");
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+        for style in WorkspaceStyle::ALL {
+            let selected = *active == style;
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 85.), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::RadioButton,
+                    ui.is_enabled(),
+                    selected,
+                    style.label(),
+                )
+            });
+            let stroke = if selected || response.hovered() || response.has_focus() {
+                Stroke::new(if selected { 2. } else { 1. }, theme.highlight())
+            } else {
+                Stroke::new(1., theme.border)
+            };
+            ui.painter().rect(
+                rect,
+                10,
+                if selected { theme.cream } else { theme.surface },
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            let preview =
+                Rect::from_min_max(rect.min + Vec2::splat(6.), rect.max - Vec2::new(6., 28.));
+            workspace_preview(ui.painter(), preview, style, *finish);
+            if selected {
+                let badge = preview.right_top() + Vec2::new(-9., 9.);
+                ui.painter().circle_filled(badge, 8., theme.highlight());
+                appearance::icon(ui.painter(), badge, Icon::Check, theme.on_highlight(), 10.);
+            }
+            ui.painter().text(
+                rect.center_bottom() - Vec2::new(0., 14.),
+                Align2::CENTER_CENTER,
+                style.label(),
+                appearance::heading(ui.ctx(), 12.),
+                theme.ink,
+            );
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(style.description())
+                .clicked()
+            {
+                *active = style;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 24.;
+        ui.spacing_mut().button_padding.y = 3.;
+        ui.weak(active.description());
+        if *active == WorkspaceStyle::Daylight {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("daylight-colors")
+                    .selected_text(finish.label())
+                    .width(136.)
+                    .show_ui(ui, |ui| {
+                        for choice in appearance::GuiFinish::ALL {
+                            ui.horizontal(|ui| {
+                                let p = choice.palette();
+                                let (swatch, _) =
+                                    ui.allocate_exact_size(Vec2::new(24., 14.), Sense::hover());
+                                ui.painter().rect_filled(swatch, 4, p.cream);
+                                ui.painter()
+                                    .circle_filled(swatch.center(), 5., p.highlight());
+                                ui.selectable_value(finish, choice, choice.label());
+                            });
+                        }
+                    })
+                    .response
+                    .on_hover_text("Daylight colors");
+            });
+        }
+    });
+}
+
+/// Draw the actual tool placement at thumbnail size without loading any images.
+fn workspace_preview(
+    painter: &egui::Painter,
+    rect: Rect,
+    style: appearance::WorkspaceStyle,
+    finish: appearance::GuiFinish,
+) {
+    use appearance::WorkspaceStyle;
+    let p = style.palette(finish);
+    let at = |x, y| rect.min + rect.size() * Vec2::new(x, y);
+    let block = |x, y, w, h, radius: u8, color| {
+        painter.rect_filled(
+            Rect::from_min_max(at(x, y), at(x + w, y + h)),
+            radius,
+            color,
+        );
+    };
+    painter.rect_filled(rect, 6, p.stage());
+    block(0., 0., 1., 0.16, 3, p.surface);
+    block(0.04, 0.055, 0.19, 0.05, 1, p.highlight());
+    block(0.78, 0.20, 0.19, 0.74, 3, p.surface);
+    for (i, length) in [0.114, 0.078, 0.125, 0.095].into_iter().enumerate() {
+        block(0.81, 0.31 + i as f32 * 0.14, length, 0.038, 1, p.muted);
+    }
+    let (x, y) = match style {
+        WorkspaceStyle::Daylight => (0.12, 0.42),
+        WorkspaceStyle::NightStudio => (0.12, 0.24),
+        WorkspaceStyle::Linen => (0.18, 0.32),
+    };
+    block(x, y, 0.51, 0.44, 3, p.surface);
+    block(x + 0.035, y + 0.065, 0.20, 0.31, 2, p.cream);
+    painter.circle_filled(at(x + 0.14, y + 0.22), 5., p.highlight());
+    block(x + 0.27, y + 0.12, 0.18, 0.05, 1, p.ink);
+    block(x + 0.27, y + 0.24, 0.13, 0.04, 1, p.muted);
+    let vertical = style == WorkspaceStyle::Linen;
+    let (x, y, w, h) = match style {
+        WorkspaceStyle::Daylight => (0., 0.16, 0.77, 0.15),
+        WorkspaceStyle::NightStudio => (0.15, 0.73, 0.47, 0.18),
+        WorkspaceStyle::Linen => (0., 0.16, 0.10, 0.84),
+    };
+    block(x, y, w, h, 4, p.surface);
+    for i in 0..5 {
+        let t = (i as f32 + 0.5) / 5.;
+        let (u, v) = if vertical { (0.5, t) } else { (t, 0.5) };
+        painter.circle_filled(
+            at(x + u * w, y + v * h),
+            if i == 1 { 2.6 } else { 1.6 },
+            if i == 1 { p.highlight() } else { p.muted },
+        );
+    }
+    painter.rect_stroke(rect, 6, Stroke::new(1., p.border), egui::StrokeKind::Inside);
+}
+
+#[test]
+fn settings_opens_the_category_for_the_current_workspace() {
+    for view in [View::Library, View::Albums, View::Album, View::NewAlbum] {
+        assert_eq!(SettingsTab::for_view(view), SettingsTab::Library);
+    }
+    for view in [View::Capture, View::VideoStart] {
+        assert_eq!(SettingsTab::for_view(view), SettingsTab::Capture);
+    }
+    for view in [
+        View::Home,
+        View::Editor,
+        View::Viewer,
+        View::Create,
+        View::Video,
+    ] {
+        assert_eq!(SettingsTab::for_view(view), SettingsTab::Workspace);
+    }
 }

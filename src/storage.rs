@@ -94,6 +94,7 @@ pub struct Settings {
     pub updates: crate::updates::Preferences,
     pub guide_version: u8,
     pub ui_text_size: UiTextSize,
+    pub workspace_style: crate::appearance::WorkspaceStyle,
     pub gui_finish: crate::appearance::GuiFinish,
     pub capture_theme: crate::capture_panel::CaptureTheme,
     pub icon_style: crate::icon_style::IconStyle,
@@ -139,6 +140,7 @@ impl Default for Settings {
             updates: Default::default(),
             guide_version: 0,
             ui_text_size: UiTextSize::default(),
+            workspace_style: Default::default(),
             gui_finish: Default::default(),
             capture_theme: Default::default(),
             icon_style: Default::default(),
@@ -272,6 +274,28 @@ mod tests {
     use super::*;
     use chrono::{Local, TimeZone};
     use std::sync::Arc;
+
+    #[test]
+    fn workspace_defaults_to_daylight_and_preserves_existing_settings() {
+        use crate::appearance::{GuiFinish, WorkspaceStyle};
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"gui_finish":"amber_enamel","editor_toolbar":["Arrow","Text"]}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.workspace_style, WorkspaceStyle::Daylight);
+        assert_eq!(
+            Settings::default().workspace_style,
+            WorkspaceStyle::Daylight
+        );
+        for style in WorkspaceStyle::ALL {
+            settings.workspace_style = style;
+            let restored: Settings =
+                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(restored.workspace_style, style);
+            assert_eq!(restored.gui_finish, GuiFinish::AmberEnamel);
+            assert_eq!(restored.editor_toolbar, ["Arrow", "Text"]);
+        }
+    }
 
     #[test]
     fn scrolling_is_an_action_and_legacy_preferences_open_region() {

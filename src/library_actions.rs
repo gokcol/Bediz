@@ -1,11 +1,165 @@
 use super::*;
 
+fn favorite_label(all_favorites: bool) -> &'static str {
+    if all_favorites {
+        "Remove from Favorites"
+    } else {
+        "Add to Favorites"
+    }
+}
+
+fn quick_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<appearance::Icon>,
+    ink: Color32,
+    active: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let open = icon.is_none()
+        && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let ink = appearance::satin_button(ui, rect, &response, active || open, ink);
+    if let Some(icon) = icon {
+        appearance::icon(ui.painter(), rect.center(), icon, ink, 18.);
+    } else {
+        for dx in [-6., 0., 6.] {
+            ui.painter()
+                .circle_filled(rect.center() + egui::vec2(dx, 0.), 1.7, ink);
+        }
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
 impl LibraryPanel {
     pub fn unhide_recent(&mut self, path: &Path) {
         if self.preferences.hidden_recents.remove(path) {
             self.preferences_dirty = true;
         }
     }
+    pub(crate) fn restore_favorites(&mut self, paths: Vec<PathBuf>) {
+        let previous = self.preferences.favorites.len();
+        self.preferences.favorites.extend(paths);
+        if previous != self.preferences.favorites.len() {
+            self.preferences_dirty = true;
+            self.collections_changed();
+        }
+    }
+
+    fn toggle_favorites(&mut self, recent: bool, all_favorites: bool) {
+        let selected = if recent {
+            &self.recent_selection
+        } else {
+            &self.selection
+        };
+        for path in &selected.paths {
+            if all_favorites {
+                self.preferences.favorites.remove(path);
+            } else {
+                self.preferences.favorites.insert(path.clone());
+            }
+        }
+        self.preferences_dirty = true;
+        self.collections_changed();
+    }
+
+    // Use the same commands as the context menu so the picker, confirmations and
+    // move history stay in the application, independent of the current layout.
+    pub(super) fn selection_actions(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
+        use appearance::{Icon, TileTone};
+        let count = self.selection.paths.len();
+        let p = appearance::palette(ui.ctx());
+        let compact = ui.available_width() < 360.;
+        let mut action = None;
+        ui.spacing_mut().item_spacing.x = 4.;
+        egui::Frame::NONE
+            .corner_radius(12)
+            .fill(p.cream)
+            .inner_margin(egui::Margin::symmetric(9, 4))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("{count} selected"))
+                        .size(12.)
+                        .strong()
+                        .color(p.ink),
+                );
+            });
+        if self
+            .selection
+            .paths
+            .iter()
+            .all(|path| crate::project_store::is_project(path))
+            && quick_button(
+                ui,
+                "Move to Album…",
+                Some(Icon::Album),
+                appearance::satin_ink(ui.ctx(), TileTone::Teal),
+                true,
+            )
+            .clicked()
+        {
+            action = Some(LibraryAction::MoveToAlbum(self.selection.list()));
+        }
+        if !compact {
+            let all = self
+                .selection
+                .paths
+                .iter()
+                .all(|path| self.preferences.favorites.contains(path));
+            if quick_button(
+                ui,
+                favorite_label(all),
+                Some(Icon::Favorite),
+                appearance::satin_ink(ui.ctx(), TileTone::Clay),
+                all,
+            )
+            .clicked()
+            {
+                self.toggle_favorites(false, all);
+            }
+            if quick_button(
+                ui,
+                "Duplicate",
+                Some(Icon::Copy),
+                appearance::satin_ink(ui.ctx(), TileTone::Blue),
+                false,
+            )
+            .clicked()
+            {
+                action = Some(LibraryAction::Duplicate(self.selection.list()));
+            }
+        }
+        let trash = if p.is_dark() {
+            Color32::from_rgb(255, 152, 146)
+        } else {
+            Color32::from_rgb(181, 48, 54)
+        };
+        if quick_button(ui, "Move to Trash…", Some(Icon::Trash), trash, false).clicked() {
+            action = Some(LibraryAction::Trash(self.selection.list()));
+        }
+        let more = quick_button(ui, "Quick actions", None, p.ink, false);
+        egui::Popup::menu(&more)
+            .align(egui::RectAlign::TOP_START)
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                if let Some(path) = self.selection.paths.first().cloned()
+                    && let Some(next) = self.file_menu(ui, &path, false)
+                {
+                    action = Some(next);
+                }
+            });
+        ui.separator();
+        if quick_button(ui, "Clear selection", Some(Icon::Close), p.muted, false).clicked() {
+            self.cancel_marquee();
+            self.selection.clear();
+        }
+        action
+    }
+
     pub(super) fn file_menu(
         &mut self,
         ui: &mut egui::Ui,
@@ -49,7 +203,7 @@ impl LibraryPanel {
             action = Some(LibraryAction::Copy(path.to_owned()));
             ui.close();
         }
-        if recent && item(ui, "Reveal in Library", Icon::Library, single).clicked() {
+        if recent && !album && item(ui, "Reveal in Library", Icon::Library, single).clicked() {
             action = Some(LibraryAction::RevealLibrary(path.to_owned()));
             ui.close();
         }
@@ -70,27 +224,8 @@ impl LibraryPanel {
         }
         ui.separator();
         let all_favorites = paths.iter().all(|p| self.preferences.favorites.contains(p));
-        if item(
-            ui,
-            if all_favorites {
-                "Remove from Favorites"
-            } else {
-                "Add to Favorites"
-            },
-            Icon::Favorite,
-            true,
-        )
-        .clicked()
-        {
-            for p in &paths {
-                if all_favorites {
-                    self.preferences.favorites.remove(p);
-                } else {
-                    self.preferences.favorites.insert(p.clone());
-                }
-            }
-            self.preferences_dirty = true;
-            self.filter_dirty = true;
+        if item(ui, favorite_label(all_favorites), Icon::Favorite, true).clicked() {
+            self.toggle_favorites(recent, all_favorites);
             ui.close();
         }
         if item(ui, "Rename…", Icon::Edit, single).clicked() {
@@ -186,10 +321,12 @@ impl LibraryPanel {
         self.selection.paths.retain(|p| !paths.contains(p));
         self.recent_selection.paths.retain(|p| !paths.contains(p));
         self.preferences_dirty = true;
+        self.collections_changed();
     }
     pub fn renamed_path(&mut self, old: &Path, new: &Path) {
         if self.preferences.favorites.remove(old) {
             self.preferences.favorites.insert(new.to_owned());
+            self.collections_changed();
         }
         if self.preferences.hidden_recents.remove(old) {
             self.preferences.hidden_recents.insert(new.to_owned());
@@ -499,8 +636,20 @@ mod tests {
         }
     }
     fn click_control(ctx: &egui::Context, p: &mut LibraryPanel, paths: &[PathBuf], label: &str) {
+        assert!(
+            click_action(ctx, p, paths, label).is_none(),
+            "Selection control must not open or alter projects"
+        );
+    }
+    fn click_action(
+        ctx: &egui::Context,
+        p: &mut LibraryPanel,
+        paths: &[PathBuf],
+        label: &str,
+    ) -> Option<LibraryAction> {
         let (out, _) = frame(ctx, p, false, paths, vec![], egui::Modifiers::NONE);
         let at = bounds(&out, label).center();
+        let mut result = None;
         for pressed in [true, false] {
             let (_, action) = frame(
                 ctx,
@@ -513,11 +662,91 @@ mod tests {
                 ],
                 egui::Modifiers::NONE,
             );
-            assert!(
-                action.is_none(),
-                "Selection control must not open or alter projects"
-            );
+            if let Some(action) = action {
+                assert!(
+                    result.replace(action).is_none(),
+                    "Duplicate action for {label}"
+                );
+            }
         }
+        result
+    }
+    #[test]
+    fn quick_actions_use_only_the_library_selection_in_every_layout() {
+        for layout in LibraryLayout::ALL {
+            let (ctx, mut p, paths) = selection_fixture(crate::library::GalleryView::Grid, 4);
+            p.set_layout(layout);
+            p.recent_selection.click(&paths[3], &[], false, false);
+            let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
+            let viewport = bounds(&out, "Drag to select projects");
+            assert!(
+                !out.platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("Quick actions"))
+            );
+            click_control(&ctx, &mut p, &paths, "Select Project00.myimage");
+            assert!(matches!(
+                click_action(&ctx, &mut p, &paths, "Move to Album…"),
+                Some(LibraryAction::MoveToAlbum(selected)) if selected == paths[..1]
+            ));
+            click_control(&ctx, &mut p, &paths, "Select Project01.myimage");
+            let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
+            assert_eq!(viewport, bounds(&out, "Drag to select projects"));
+            let mut right = 0.;
+            for name in [
+                "Move to Album…",
+                "Add to Favorites",
+                "Duplicate",
+                "Move to Trash…",
+                "Quick actions",
+                "Clear selection",
+            ] {
+                let rect = bounds(&out, name);
+                assert!(
+                    rect.top() >= viewport.bottom() && rect.bottom() <= 700.,
+                    "{layout:?} {name} {rect:?} {viewport:?}"
+                );
+                assert!(rect.left() >= right && rect.width() >= 30.);
+                right = rect.right();
+            }
+            assert!(matches!(
+                click_action(&ctx, &mut p, &paths, "Move to Album…"),
+                Some(LibraryAction::MoveToAlbum(selected)) if selected == paths[..2]
+            ));
+            assert!(matches!(
+                click_action(&ctx, &mut p, &paths, "Move to Trash…"),
+                Some(LibraryAction::Trash(selected)) if selected == paths[..2]
+            ));
+            assert!(matches!(
+                click_action(&ctx, &mut p, &paths, "Duplicate"),
+                Some(LibraryAction::Duplicate(selected)) if selected == paths[..2]
+            ));
+            click_control(&ctx, &mut p, &paths, "Add to Favorites");
+            assert_eq!(p.preferences.favorites.len(), 2);
+            click_control(&ctx, &mut p, &paths, "Remove from Favorites");
+            assert!(p.preferences.favorites.is_empty());
+            click_control(&ctx, &mut p, &paths, "Clear selection");
+            assert!(p.selection.paths.is_empty());
+            assert_eq!(p.recent_selection.single(), Some(&paths[3]));
+        }
+    }
+
+    #[test]
+    fn quick_actions_menu_exposes_file_commands_without_right_click() {
+        let (ctx, mut p, paths) = selection_fixture(crate::library::GalleryView::Grid, 4);
+        p.set_layout(LibraryLayout::GalleryCards);
+        click_control(&ctx, &mut p, &paths, "Select Project00.myimage");
+        click_control(&ctx, &mut p, &paths, "Quick actions");
+        let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
+        find(&out, "Move to Album…");
+        find(&out, "Move to Trash…");
+        assert!(matches!(
+            click_action(&ctx, &mut p, &paths, "File info…"),
+            Some(LibraryAction::Info(path)) if path == paths[0]
+        ));
     }
     #[test]
     fn gallery_drag_selects_grid_and_list_with_modifiers_and_keeps_recents_separate() {

@@ -2,10 +2,11 @@
 use super::*;
 use crate::{
     album::{self, CapturePreferences},
-    appearance::{Icon, TileTone},
+    appearance::{Icon, TileTone, WorkspaceStyle},
 };
 
-const ROW_HEIGHT: f32 = 70.;
+const TILE_GAP: f32 = 14.;
+const CAPTION_HEIGHT: f32 = 48.;
 const ACTION_SIZE: f32 = 30.;
 const ACTION_GAP: f32 = 4.;
 const ACTION_COUNT: usize = 5;
@@ -15,65 +16,12 @@ pub(crate) enum AlbumAction {
     Open(PathBuf),
     SetReady(PathBuf, String, bool),
     ChooseDestination(PathBuf, String),
-    Rename(PathBuf, String),
+    Details(PathBuf, String, String),
     Export(PathBuf, String),
     Reveal(PathBuf),
 }
 
 impl LibraryPanel {
-    pub(crate) fn album_picker(
-        &mut self,
-        ui: &mut egui::Ui,
-        root: &Path,
-        recents: &[PathBuf],
-        capture: &CapturePreferences,
-        chosen: &mut Option<PathBuf>,
-    ) {
-        self.update_index(ui.ctx(), root);
-        let entries = self.album_entries(recents.iter().chain(capture.known_paths()));
-        if entries.is_empty() {
-            if self.scanning {
-                ui.spinner();
-            } else if let Some(error) = &self.error {
-                ui.label(error);
-            } else {
-                ui.weak("Create an album in Albums first.");
-            }
-        }
-        if chosen
-            .as_ref()
-            .is_some_and(|path| !entries.iter().any(|entry| &entry.path == path))
-        {
-            *chosen = None;
-        }
-        egui::ScrollArea::vertical().max_height(220.).show_rows(
-            ui,
-            30.,
-            entries.len(),
-            |ui, rows| {
-                for entry in &entries[rows] {
-                    self.request_preview(entry);
-                    let title = self.album_summary(&entry.path).map_or_else(
-                        || entry.path.file_stem().unwrap_or_default().to_string_lossy(),
-                        |summary| summary.title.as_str().into(),
-                    );
-                    let selected = chosen.as_ref() == Some(&entry.path);
-                    let row = egui::Button::selectable(selected, title.as_ref())
-                        .min_size(Vec2::new(ui.available_width(), 30.))
-                        .truncate();
-                    if ui
-                        .push_id(&entry.path, |ui| ui.add(row))
-                        .inner
-                        .on_hover_text(format!("{title}\n{}", entry.path.display()))
-                        .clicked()
-                    {
-                        *chosen = Some(entry.path.clone());
-                    }
-                }
-            },
-        );
-    }
-
     pub(crate) fn albums_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -108,25 +56,38 @@ impl LibraryPanel {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(width);
+                    let tally = format!(
+                        "{} {}  ·  {ready} of {} ready for capture",
+                        entries.len(),
+                        if entries.len() == 1 {
+                            "album"
+                        } else {
+                            "albums"
+                        },
+                        album::MAX_READY_ALBUMS
+                    );
                     ui.horizontal(|ui| {
-                        if appearance::action_button(ui, "New album", Icon::Create, true, true)
-                            .clicked()
-                        {
-                            action = Some(AlbumAction::New);
-                        }
-                        if appearance::document_icon_button(ui, "Refresh albums", Icon::Refresh)
-                            .clicked()
-                        {
-                            self.refresh();
-                        }
+                        ui.label(RichText::new("Albums").font(appearance::heading(ui.ctx(), 24.)));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.weak(format!(
-                                "{ready} of {} ready for capture",
-                                album::MAX_READY_ALBUMS
-                            ));
+                            if appearance::action_button(ui, "New album", Icon::Create, true, true)
+                                .clicked()
+                            {
+                                action = Some(AlbumAction::New);
+                            }
+                            if appearance::document_icon_button(ui, "Refresh albums", Icon::Refresh)
+                                .clicked()
+                            {
+                                self.refresh();
+                            }
+                            if width >= 520. {
+                                ui.weak(&tally);
+                            }
                         });
                     });
-                    ui.add_space(7.);
+                    if width < 520. {
+                        ui.weak(&tally);
+                    }
+                    ui.add_space(9.);
                     if let Some(error) = &self.error {
                         ui.label(error);
                     } else if entries.is_empty() {
@@ -149,40 +110,8 @@ impl LibraryPanel {
                                 ui.weak("Create an album to group captures for a project.");
                             }
                         });
-                    } else {
-                        let mut visible_paths = Vec::new();
-                        egui::ScrollArea::vertical()
-                            .id_salt("capture-album-list")
-                            .auto_shrink([false, false])
-                            .show_rows(ui, ROW_HEIGHT, entries.len(), |ui, rows| {
-                                for entry in &entries[rows] {
-                                    visible_paths.push(entry.path.clone());
-                                    self.request_preview(entry);
-                                    if let Some(preview) = self.previews.get_mut(&entry.path) {
-                                        preview.used = self.frame;
-                                    }
-                                    let preview =
-                                        self.previews.get(&entry.path).map(|p| &p.preview);
-                                    let current = capture
-                                        .selected()
-                                        .is_some_and(|(path, _)| path == entry.path);
-                                    let accepts = capture.ready(&entry.path) == Some(true);
-                                    ui.push_id(&entry.path, |ui| {
-                                        if let Some(row_action) = album_row(
-                                            ui,
-                                            entry,
-                                            preview,
-                                            current,
-                                            accepts,
-                                            ready < album::MAX_READY_ALBUMS,
-                                            keyboard,
-                                        ) {
-                                            action = Some(row_action);
-                                        }
-                                    });
-                                }
-                            });
-                        self.check_paths(ui.ctx(), &visible_paths);
+                    } else if let Some(chosen) = self.album_grid(ui, &entries, capture, keyboard) {
+                        action = Some(chosen);
                     }
                 },
             );
@@ -190,7 +119,57 @@ impl LibraryPanel {
         action
     }
 
-    fn album_entries<'a>(&self, known: impl Iterator<Item = &'a PathBuf>) -> Vec<LibraryEntry> {
+    fn album_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        entries: &[LibraryEntry],
+        capture: &CapturePreferences,
+        keyboard: bool,
+    ) -> Option<AlbumAction> {
+        let mut action = None;
+        let mut visible_paths = Vec::new();
+        let columns = ((ui.available_width() + TILE_GAP) / (216. + TILE_GAP))
+            .floor()
+            .clamp(1., 4.) as usize;
+        let width = (ui.available_width() + TILE_GAP) / columns as f32 - TILE_GAP;
+        let height = (width / 1.85).clamp(106., 150.) + CAPTION_HEIGHT + 8.;
+        let room = capture.destinations().count() < album::MAX_READY_ALBUMS;
+        ui.spacing_mut().item_spacing = Vec2::new(TILE_GAP, 10.);
+        egui::ScrollArea::vertical()
+            .id_salt("capture-album-list")
+            .auto_shrink([false, false])
+            .show_rows(ui, height, entries.len().div_ceil(columns), |ui, rows| {
+                // The scrollbar can occupy space after the column count is chosen.
+                let width = (ui.available_width() + TILE_GAP) / columns as f32 - TILE_GAP;
+                for row in rows {
+                    ui.horizontal(|ui| {
+                        for entry in entries.iter().skip(row * columns).take(columns) {
+                            visible_paths.push(entry.path.clone());
+                            self.request_preview(entry);
+                            ui.push_id(&entry.path, |ui| {
+                                if let Some(chosen) = self.album_tile(
+                                    ui,
+                                    entry,
+                                    Vec2::new(width, height),
+                                    capture,
+                                    room,
+                                    keyboard,
+                                ) {
+                                    action = Some(chosen);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        self.check_paths(ui.ctx(), &visible_paths);
+        action
+    }
+
+    pub(super) fn album_entries<'a>(
+        &self,
+        known: impl Iterator<Item = &'a PathBuf>,
+    ) -> Vec<LibraryEntry> {
         let mut entries: Vec<_> = self
             .entries
             .iter()
@@ -226,252 +205,287 @@ impl LibraryPanel {
         }
         entries
     }
-}
 
-fn album_row(
-    ui: &mut egui::Ui,
-    entry: &LibraryEntry,
-    preview: Option<&Preview>,
-    current: bool,
-    accepts: bool,
-    room: bool,
-    keyboard: bool,
-) -> Option<AlbumAction> {
-    let (texture, summary) = match preview {
-        Some(Preview::Ready { texture, album, .. }) => (Some(texture), album.as_ref()),
-        _ => (None, None),
-    };
-    let title = summary.map_or_else(
-        || entry.path.file_stem().unwrap_or_default().to_string_lossy(),
-        |summary| std::borrow::Cow::Borrowed(summary.title.as_str()),
-    );
-    let details = match (summary, preview) {
-        (Some(album), _) => match album.captures {
-            1 => "1 capture".into(),
-            count => format!("{count} captures"),
-        },
-        (_, Some(Preview::Failed(_))) => "Album unavailable".into(),
-        _ => "Loading album…".into(),
-    };
-    let palette = appearance::palette(ui.ctx());
-    let accent = appearance::satin_ink(ui.ctx(), TileTone::Teal);
-    let (row, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), ROW_HEIGHT),
-        egui::Sense::hover(),
-    );
-    let open_id = ui.id().with("album-open");
-    let action_ids =
-        std::array::from_fn::<_, ACTION_COUNT, _>(|index| ui.id().with(("album-action", index)));
-    // Pointer users see actions on one row. Tab focus provides the equivalent
-    // reveal for keyboard users and keeps the buttons present as focus advances.
-    let reveal = if keyboard {
-        ui.memory(|memory| {
-            memory
-                .focused()
-                .is_some_and(|id| id == open_id || action_ids.contains(&id))
-        })
-    } else {
-        ui.rect_contains_pointer(row)
-    };
-    ui.painter().rect(
-        row,
-        10,
-        palette.surface,
-        Stroke::new(1., palette.border),
-        egui::StrokeKind::Inside,
-    );
+    fn album_tile(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &LibraryEntry,
+        size: Vec2,
+        capture: &CapturePreferences,
+        room: bool,
+        keyboard: bool,
+    ) -> Option<AlbumAction> {
+        let current = capture
+            .selected()
+            .is_some_and(|(path, _)| path == entry.path);
+        let accepts = capture.ready(&entry.path) == Some(true);
+        let palette = appearance::palette(ui.ctx());
+        let radius = match appearance::workspace(ui.ctx()) {
+            WorkspaceStyle::Daylight => 12,
+            WorkspaceStyle::NightStudio => 15,
+            WorkspaceStyle::Linen => 8,
+        };
+        let (tile, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let mut cover = tile.shrink(4.);
+        cover.max.y -= CAPTION_HEIGHT;
+        ui.painter().add(
+            egui::epaint::Shadow {
+                offset: [0, 2],
+                blur: 5,
+                spread: 0,
+                color: Color32::from_black_alpha(26),
+            }
+            .as_shape(cover, radius),
+        );
+        picker::cover(ui, self, &entry.path, cover, radius, Icon::Album);
+        let preview = self.previews.get(&entry.path).map(|p| &p.preview);
+        let summary = self.album_summary(&entry.path);
+        let title = summary.map_or_else(
+            || entry.path.file_stem().unwrap_or_default().to_string_lossy(),
+            |summary| std::borrow::Cow::Borrowed(summary.title.as_str()),
+        );
+        let details = match (summary, preview) {
+            (Some(album), _) => match album.captures {
+                1 => "1 capture".into(),
+                count => format!("{count} captures"),
+            },
+            (_, Some(Preview::Failed(_))) => "Unavailable".into(),
+            _ => "Loading…".into(),
+        };
+        let open_id = ui.id().with("album-open");
+        let action_ids = std::array::from_fn::<_, ACTION_COUNT, _>(|index| {
+            ui.id().with(("album-action", index))
+        });
+        // Pointer users see actions on one tile. Tab focus provides the equivalent
+        // reveal for keyboard users and keeps the buttons present as focus advances.
+        let reveal = if keyboard {
+            ui.memory(|memory| {
+                memory
+                    .focused()
+                    .is_some_and(|id| id == open_id || action_ids.contains(&id))
+            })
+        } else {
+            ui.rect_contains_pointer(tile)
+        };
+        let open = ui.interact(tile, open_id, egui::Sense::click());
+        open.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                format!("Open {title}"),
+            )
+        });
+        if reveal {
+            ui.painter().rect_stroke(
+                cover.expand(3.),
+                radius + 3,
+                Stroke::new(2., palette.highlight()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let badge = |text: String, off: bool| {
+            let (bg, fg) = if off {
+                (palette.surface, palette.ink)
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(17, 23, 37, 195),
+                    Color32::WHITE,
+                )
+            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text, FontId::proportional(11.5), fg);
+            let size = galley.size() + Vec2::new(12., 6.);
+            let pos = if off {
+                cover.left_bottom() + Vec2::new(8., -8. - size.y)
+            } else {
+                cover.max - Vec2::splat(8.) - size
+            };
+            let rect = Rect::from_min_size(pos, size);
+            ui.painter().rect(
+                rect,
+                6,
+                bg,
+                if off {
+                    Stroke::new(1., palette.border)
+                } else {
+                    Stroke::NONE
+                },
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().galley(pos + Vec2::new(6., 3.), galley, fg);
+        };
+        if !accepts {
+            badge("Captures off".into(), true);
+        }
+        badge(details, false);
+        let color = if reveal {
+            palette.highlight()
+        } else {
+            palette.ink
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            title.to_string(),
+            appearance::heading(ui.ctx(), 15.),
+            color,
+        );
+        job.wrap.max_width = (cover.width() - 4.).max(1.);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let start = cover.left_bottom() + Vec2::new(2., 7.);
+        ui.painter()
+            .galley(start, ui.painter().layout_job(job), color);
+        let description = summary.map_or("", |album| album.description.as_str());
+        let line = description.lines().next().unwrap_or_default();
+        let subtitle = match (current, line.is_empty()) {
+            (true, true) => "Current destination".to_owned(),
+            (true, false) => format!("Current destination  ·  {line}"),
+            _ => line.to_owned(),
+        };
+        if !subtitle.is_empty() {
+            clipped_label(
+                ui,
+                start + Vec2::new(0., 21.),
+                cover.width() - 4.,
+                &subtitle,
+                12.,
+                if current {
+                    palette.highlight()
+                } else {
+                    palette.muted
+                },
+            );
+        }
 
-    let body = row.shrink(8.);
-    let actions_width = ACTION_COUNT as f32 * ACTION_SIZE + (ACTION_COUNT - 1) as f32 * ACTION_GAP;
-    let actions_x = body.right() - actions_width;
-    let hit_rect = Rect::from_min_max(
-        body.min,
-        Pos2::new((actions_x - 10.).max(body.left()), body.bottom()),
-    );
-    let open = ui.interact(hit_rect, open_id, egui::Sense::click());
-    open.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            format!("Open {title}"),
-        )
-    });
-    if open.has_focus() {
-        ui.painter().rect_stroke(
-            hit_rect,
-            6,
-            Stroke::new(1., accent),
+        let gaps = (ACTION_COUNT - 1) as f32 * ACTION_GAP;
+        let side = ((cover.width() - gaps - 16.) / ACTION_COUNT as f32).clamp(1., ACTION_SIZE);
+        // Keep the center free for opening an album even after its controls appear.
+        let strip = Rect::from_center_size(
+            cover.center_top() + Vec2::new(0., 12. + side * 0.5),
+            Vec2::new(side * ACTION_COUNT as f32 + gaps, side),
+        );
+        let over_actions = reveal && !keyboard && ui.rect_contains_pointer(strip.expand(5.));
+        if !over_actions
+            && open
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if description.is_empty() {
+                    format!("{title}\n{}", entry.path.display())
+                } else {
+                    format!("{title}\n{description}\n{}", entry.path.display())
+                })
+                .clicked()
+        {
+            return Some(AlbumAction::Open(entry.path.clone()));
+        }
+        if !reveal {
+            return None;
+        }
+
+        ui.painter().rect(
+            strip.expand(5.),
+            11,
+            palette.surface,
+            Stroke::new(1., palette.border),
             egui::StrokeKind::Inside,
         );
-    }
-    let cover = Rect::from_min_size(body.min, Vec2::new(78., 54.));
-    ui.painter().rect_filled(cover, 6, palette.base);
-    if let Some(texture) = texture {
-        let size = texture.size_vec2();
-        let scale = (cover.width() / size.x).min(cover.height() / size.y);
-        ui.painter().image(
-            texture.id(),
-            Rect::from_center_size(cover.center(), size * scale),
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-            Color32::WHITE,
-        );
-    } else {
-        appearance::icon(ui.painter(), cover.center(), Icon::Album, accent, 25.);
-    }
-    let title_x = cover.right() + 12.;
-    let title_width = (hit_rect.right() - title_x).max(0.);
-    clipped_label(
-        ui,
-        Pos2::new(title_x, body.top() + 6.),
-        title_width,
-        &title,
-        15.,
-        palette.ink,
-    );
-    let subtitle = if current {
-        format!("{details}  ·  Current destination")
-    } else {
-        details
-    };
-    let subtitle_pos = Pos2::new(title_x, body.top() + 30.);
-    let mut subtitle_width = title_width;
-    if !accepts {
-        let painter = ui.painter();
-        let badge = painter.layout_no_wrap(
-            "Captures off".into(),
-            FontId::proportional(11.),
-            palette.ink,
-        );
-        let badge_size = badge.size() + Vec2::new(12., 4.);
-        if title_width >= badge_size.x + 60. {
-            let details_width = painter
-                .layout_no_wrap(subtitle.clone(), FontId::proportional(12.), palette.muted)
-                .size()
-                .x;
-            subtitle_width = details_width.min(title_width - badge_size.x - 8.);
-            let badge_rect = Rect::from_min_size(
-                subtitle_pos + Vec2::new(subtitle_width + 8., -1.),
-                badge_size,
-            );
-            painter.rect_filled(badge_rect, 5, palette.base);
-            painter.galley(badge_rect.center() - badge.size() * 0.5, badge, palette.ink);
-        }
-    }
-    clipped_label(
-        ui,
-        subtitle_pos,
-        subtitle_width,
-        &subtitle,
-        12.,
-        palette.muted,
-    );
-    if open
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{title}\n{}", entry.path.display()))
-        .clicked()
-    {
-        return Some(AlbumAction::Open(entry.path.clone()));
-    }
-    if !reveal {
-        return None;
-    }
-
-    let accept_label = if accepts {
-        "Pause accepting captures"
-    } else {
-        "Accept captures"
-    };
-    let accept_enabled = accepts || (summary.is_some() && room);
-    let actions = [
-        (
-            accept_label,
-            Icon::Capture,
-            TileTone::Teal,
-            accept_enabled,
-            AlbumAction::SetReady(entry.path.clone(), title.to_string(), !accepts),
-        ),
-        (
-            "Use as capture destination",
-            Icon::Pin,
-            TileTone::Blue,
-            summary.is_some() && (room || accepts) && !current,
-            AlbumAction::ChooseDestination(entry.path.clone(), title.to_string()),
-        ),
-        (
-            "Rename album…",
-            Icon::Pencil,
-            TileTone::Violet,
-            summary.is_some(),
-            AlbumAction::Rename(entry.path.clone(), title.to_string()),
-        ),
-        (
-            "Export PDF…",
-            Icon::SaveAs,
-            TileTone::Clay,
-            summary.is_some_and(|album| album.entries > 0),
-            AlbumAction::Export(entry.path.clone(), title.to_string()),
-        ),
-        (
-            "Reveal file",
-            Icon::Open,
-            TileTone::Slate,
-            true,
-            AlbumAction::Reveal(entry.path.clone()),
-        ),
-    ];
-    let mut action = None;
-    for (index, (label, icon, tone, enabled, command)) in actions.into_iter().enumerate() {
-        let button = Rect::from_min_size(
-            Pos2::new(
-                actions_x + index as f32 * (ACTION_SIZE + ACTION_GAP),
-                row.center().y - ACTION_SIZE / 2.,
-            ),
-            Vec2::splat(ACTION_SIZE),
-        );
-        let mut button_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("album-action-ui", index))
-                .max_rect(button),
-        );
-        if !enabled {
-            button_ui.disable();
-        }
-        let ui = &button_ui;
-        let response = ui.interact(button, action_ids[index], egui::Sense::click());
-        let toggle = index == 0;
-        let active = (toggle && accepts) || (index == 1 && current);
-        response.widget_info(|| {
-            if toggle {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    ui.is_enabled(),
-                    accepts,
-                    label,
-                )
-            } else {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-            }
-        });
-        let tint = appearance::satin_ink(ui.ctx(), tone);
-        let ink = appearance::satin_button(ui, button, &response, active, tint);
-        appearance::icon(ui.painter(), button.center(), icon, ink, 18.);
-        let disabled_hint = if index == 0 && !room {
-            "Pause another album before enabling this one"
-        } else if index == 1 && current {
-            "Current capture destination"
+        let accept_label = if accepts {
+            "Pause accepting captures"
         } else {
-            label
+            "Accept captures"
         };
-        if response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(label)
-            .on_disabled_hover_text(disabled_hint)
-            .clicked()
-        {
-            action = Some(command);
+        let accept_enabled = accepts || (summary.is_some() && room);
+        let actions = [
+            (
+                accept_label,
+                Icon::Capture,
+                TileTone::Teal,
+                accept_enabled,
+                AlbumAction::SetReady(entry.path.clone(), title.to_string(), !accepts),
+            ),
+            (
+                "Use as capture destination",
+                Icon::Pin,
+                TileTone::Blue,
+                summary.is_some() && (room || accepts) && !current,
+                AlbumAction::ChooseDestination(entry.path.clone(), title.to_string()),
+            ),
+            (
+                "Edit album details…",
+                Icon::Pencil,
+                TileTone::Violet,
+                summary.is_some(),
+                AlbumAction::Details(
+                    entry.path.clone(),
+                    title.to_string(),
+                    description.to_owned(),
+                ),
+            ),
+            (
+                "Export PDF…",
+                Icon::SaveAs,
+                TileTone::Clay,
+                summary.is_some_and(|album| album.entries > 0),
+                AlbumAction::Export(entry.path.clone(), title.to_string()),
+            ),
+            (
+                "Reveal file",
+                Icon::Open,
+                TileTone::Slate,
+                true,
+                AlbumAction::Reveal(entry.path.clone()),
+            ),
+        ];
+        let mut action = None;
+        for (index, (label, icon, tone, enabled, command)) in actions.into_iter().enumerate() {
+            let button = Rect::from_min_size(
+                strip.min + Vec2::new(index as f32 * (side + ACTION_GAP), 0.),
+                Vec2::splat(side),
+            );
+            let mut button_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("album-action-ui", index))
+                    .max_rect(button),
+            );
+            if !enabled {
+                button_ui.disable();
+            }
+            let ui = &button_ui;
+            let response = ui.interact(button, action_ids[index], egui::Sense::click());
+            let toggle = index == 0;
+            let active = (toggle && accepts) || (index == 1 && current);
+            response.widget_info(|| {
+                if toggle {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Checkbox,
+                        ui.is_enabled(),
+                        accepts,
+                        label,
+                    )
+                } else {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+                }
+            });
+            let tint = appearance::satin_ink(ui.ctx(), tone);
+            let ink = appearance::satin_button(ui, button, &response, active, tint);
+            appearance::icon(ui.painter(), button.center(), icon, ink, 18.);
+            let disabled_hint = if index == 0 && !room {
+                "Pause another album before enabling this one"
+            } else if index == 1 && current {
+                "Current capture destination"
+            } else {
+                label
+            };
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label)
+                .on_disabled_hover_text(disabled_hint)
+                .clicked()
+            {
+                action = Some(command);
+            }
         }
+        action
     }
-    action
 }
 
 #[cfg(test)]
@@ -507,6 +521,23 @@ mod tests {
         let summary = library::thumbnail(&albums[0]).unwrap().album.unwrap();
         assert_eq!(summary.title, "Older project");
         assert_eq!((summary.captures, summary.entries), (0, 0));
+        panel.preferences.favorites.insert(old.clone());
+        for collection in [browser::Collection::All, browser::Collection::Favorites] {
+            panel.collection = collection;
+            panel.filter_dirty = true;
+            panel.update_filter();
+            assert!(
+                panel
+                    .filtered
+                    .iter()
+                    .all(|&index| panel.entries[index].kind != EntryKind::Album)
+            );
+            assert!(
+                panel
+                    .recent_paths(std::slice::from_ref(&old))
+                    .contains(&old)
+            );
+        }
     }
 
     #[test]
@@ -552,15 +583,152 @@ mod tests {
             })
             .count();
         assert_eq!(off_badges, 2);
-        let row_fills: Vec<_> = output
+        let covers: Vec<_> = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) if rect.rect.height() == ROW_HEIGHT => Some(rect.fill),
+                egui::Shape::Rect(rect)
+                    if rect.fill == appearance::palette(&ctx).cream
+                        && rect.rect.height() >= 104. =>
+                {
+                    Some(rect.rect)
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(row_fills, vec![appearance::surface(&ctx); 3]);
+        assert_eq!(covers.len(), 3);
+        for pair in covers.windows(2) {
+            assert_eq!(pair[0].top(), pair[1].top());
+            assert!(pair[0].right() < pair[1].left());
+            assert_eq!(pair[0].height(), pair[1].height());
+        }
+    }
+
+    #[test]
+    fn grid_reflows_across_styles_and_skips_offscreen_albums() {
+        for (width, columns, style) in [
+            (320., 1, WorkspaceStyle::Daylight),
+            (580., 2, WorkspaceStyle::NightStudio),
+            (760., 3, WorkspaceStyle::Linen),
+            (1160., 4, WorkspaceStyle::Daylight),
+        ] {
+            let ctx = egui::Context::default();
+            appearance::set_workspace(&ctx, style, appearance::GuiFinish::default());
+            let root = Path::new("/album-test");
+            let mut panel = LibraryPanel::default();
+            panel.root = Some(root.to_owned());
+            panel.needs_scan = false;
+            let paths = (0..100)
+                .map(|i| root.join(format!("Sample {i}.bedizalbum")))
+                .collect::<Vec<_>>();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 480.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        panel.albums_ui(ui, root, &paths, &CapturePreferences::default());
+                    });
+                },
+            );
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text.starts_with("Sample ") => {
+                        Some(text.pos)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!labels.is_empty() && labels.len() < 20);
+            assert_eq!(
+                labels.iter().take_while(|p| p.y == labels[0].y).count(),
+                columns
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_focus_reveals_controls_and_enter_opens_the_album() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from("Design.bedizalbum");
+        let mut panel = LibraryPanel::default();
+        let entry = panel.album_entries(std::iter::once(&path)).pop().unwrap();
+        let texture = ctx.load_texture(
+            "cover",
+            egui::ColorImage::filled([8, 4], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let texture_id = texture.id();
+        panel.previews.insert(
+            path.clone(),
+            CachedPreview {
+                preview: Preview::Ready {
+                    texture,
+                    original_size: [800, 400],
+                    album: Some(library::AlbumSummary {
+                        title: "Product design".into(),
+                        description: "Before and after".into(),
+                        captures: 4,
+                        entries: 5,
+                    }),
+                },
+                bytes: 128,
+                used: 0,
+            },
+        );
+        let mut frame = |events, focus_action| {
+            let mut choice = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let open_id = ui.id().with("album-open");
+                        let reveal = ui.id().with(("album-action", 4usize));
+                        ui.memory_mut(|m| {
+                            m.request_focus(if focus_action { reveal } else { open_id })
+                        });
+                        choice = panel.album_tile(
+                            ui,
+                            &entry,
+                            Vec2::new(232., 181.),
+                            &CapturePreferences::default(),
+                            true,
+                            true,
+                        );
+                        if choice.is_none() {
+                            assert!(ui.ctx().read_response(reveal).is_some());
+                        }
+                    });
+                },
+            );
+            for label in ["Product design", "Before and after", "4 captures"] {
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.job.text == label)));
+            }
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.brush.as_ref().is_some_and(|b| b.fill_texture_id == texture_id))));
+            choice
+        };
+        frame(vec![], false);
+        frame(vec![], true);
+        frame(vec![], false);
+        let action = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            false,
+        );
+        assert!(matches!(action, Some(AlbumAction::Open(open)) if open == path));
     }
 
     #[test]
@@ -568,6 +736,11 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let paths = ["Design.bedizalbum", "Review.bedizalbum"].map(PathBuf::from);
+        let mut panel = LibraryPanel::default();
+        let mut capture = CapturePreferences::default();
+        for path in &paths {
+            capture.set_ready(path, "Example", true);
+        }
         let mut controls = [egui::Id::NULL; 2];
         let mut rows = [Rect::NOTHING; 2];
         let mut chosen = None;
@@ -575,7 +748,7 @@ mod tests {
             let output = ctx.run(
                 egui::RawInput {
                     events,
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640., 360.))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320., 420.))),
                     ..Default::default()
                 },
                 |ctx| {
@@ -584,7 +757,7 @@ mod tests {
                             ui.push_id(path, |ui| {
                                 rows[index] = Rect::from_min_size(
                                     ui.next_widget_position(),
-                                    Vec2::new(ui.available_width(), ROW_HEIGHT),
+                                    Vec2::new(ui.available_width(), 184.),
                                 );
                                 controls[index] = ui.id().with(("album-action", 0));
                                 let entry = LibraryEntry {
@@ -596,9 +769,14 @@ mod tests {
                                     created: None,
                                     bytes: 0,
                                 };
-                                if let Some(action) =
-                                    album_row(ui, &entry, None, false, true, true, false)
-                                {
+                                if let Some(action) = panel.album_tile(
+                                    ui,
+                                    &entry,
+                                    rows[index].size(),
+                                    &capture,
+                                    true,
+                                    false,
+                                ) {
                                     chosen = Some(action);
                                 }
                             });

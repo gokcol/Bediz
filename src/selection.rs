@@ -197,6 +197,26 @@ pub fn selection_to_pixels(
     })
 }
 
+/// Reuse the capture buffer when the whole rectangular frame is requested.
+/// Partial crops still own only their selected pixels.
+pub(crate) fn crop_owned_selection(
+    image: RgbaImage,
+    rect: PixelRect,
+    shape: CaptureShape,
+    corner_radius: u32,
+) -> Result<RgbaImage, String> {
+    if shape == CaptureShape::Rectangle
+        && rect.x == 0
+        && rect.y == 0
+        && rect.width > 0
+        && rect.height > 0
+        && (rect.width, rect.height) == image.dimensions()
+    {
+        return Ok(image);
+    }
+    crop_selection(&image, rect, shape, corner_radius)
+}
+
 /// Crop without changing the source image, then multiply its existing alpha by
 /// an antialiased shape mask. `corner_radius` is measured in image pixels and is
 /// bounded to half the shorter side. Invalid rectangles return an error.
@@ -562,6 +582,31 @@ mod tests {
             selection_to_pixels([0.0; 2], [10.0; 2], [100.0; 2], [0, 200]),
             None
         );
+    }
+
+    #[test]
+    fn owned_full_frame_reuses_pixels_and_preserves_crop_and_mask_rules() {
+        let source = RgbaImage::from_fn(32, 20, |x, y| Rgba([x as u8, y as u8, 99, 123]));
+        let full = full_rect(32, 20);
+        let image = source.clone();
+        let buffer = image.as_raw().as_ptr();
+        let output = crop_owned_selection(image, full, CaptureShape::Rectangle, 8).unwrap();
+        assert_eq!(output.as_raw().as_ptr(), buffer);
+        assert_eq!(output, source);
+
+        for (rect, shape) in [
+            (full_rect(10, 5), CaptureShape::Rectangle),
+            (full, CaptureShape::RoundedRectangle),
+            (full, CaptureShape::Ellipse),
+            (PixelRect { x: 1, ..full }, CaptureShape::Rectangle),
+        ] {
+            assert_eq!(
+                crop_owned_selection(source.clone(), rect, shape, 8),
+                crop_selection(&source, rect, shape, 8)
+            );
+        }
+        let empty = RgbaImage::new(0, 0);
+        assert!(crop_owned_selection(empty, full_rect(0, 0), CaptureShape::Rectangle, 0).is_err());
     }
 
     #[test]

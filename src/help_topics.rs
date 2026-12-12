@@ -55,7 +55,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Open Capture",
-                "Choose Capture image on Home. You can also click the Bediz icon in the macOS menu bar or Windows system tray to open Capture Now over your current app.",
+                "Choose Capture screen on Home or click Capture in the top bar. You can also click the Bediz icon in the macOS menu bar or Windows system tray to open Capture Now over your current app.",
             ),
             step(
                 "Choose what to capture",
@@ -217,20 +217,22 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Make it available during capture",
-                "In Albums, hover the row and click Accept captures. You can have up to ten albums ready, and pick which one should receive the current capture.",
+                "In Albums, hover over the cover and click Accept captures. You can have up to ten albums ready, and pick which one should receive the current capture.",
             ),
             step(
                 "Send the next capture there",
-                "In the still-capture toolbar, open the destination menu and select the album by name. You can also use the album row’s Use as capture destination icon.",
+                "In the still-capture toolbar, open the destination menu and select the album by name. You can also click Use as capture destination on the album cover.",
+            ),
+            step(
+                "Move images",
+                "In Library, select images to show the action bar. Click Move to Album or open Quick actions for more options. Choose an album, review the move and confirm. Use Undo move to reverse it. To return images later, select them in the album, choose Move to Library and confirm.",
             ),
             step(
                 "Manage the collection",
-                "Open the album to title or reorder entries, edit a capture, or add another image. Use Export PDF to share the album. Click Pause accepting captures on the album row when you want to stop collecting.",
+                "Open the album to title or reorder entries, edit a capture, or add another image. Use Export PDF to share the album. Click Pause accepting captures on the album cover when you want to stop collecting.",
             ),
         ],
-        tip: Some(
-            "Albums has the full collection. Albums also appear in Library and Recents alongside your projects.",
-        ),
+        tip: Some("Find your albums in Albums and Recents. Library shows individual projects."),
         show_shortcut: false,
     },
     Lesson {
@@ -602,18 +604,20 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Open Settings",
-                "Click the calico icon at the bottom right and choose Settings. Use Interface for the main theme, Capture Now for the capture panel’s look, and Icons to choose a toolbar icon style.",
-            ),
-            step(
-                "Set the pointer and finish",
-                "Choose the system pointer or the Calico pointer style, then click Done. The change is saved for the next launch.",
+                "Open the Calico menu in the bottom-right corner and choose Settings → Workspace. Choose Daylight for labeled tools across the top, Night Studio for a floating toolbar below the image, or Linen for a left toolbar. Your pinned tools follow you.",
             ),
             step(
                 "Scale the interface",
-                "In the same calico App menu, use Interface size. Start with Medium and try the neighboring sizes. This changes the app’s controls and labels. Use the canvas zoom to enlarge the image on screen.",
+                "On the Workspace tab, find Interface size. Try Medium and adjust from there. The controls and labels change size. Use canvas zoom to enlarge the image itself.",
+            ),
+            step(
+                "Explore the other tabs",
+                "Use Tools for icons and the pointer, Capture for the Capture Now theme and startup, and Library for browsing layouts and Trash confirmation. Changes apply immediately. Click Done to return to your work.",
             ),
         ],
-        tip: None,
+        tip: Some(
+            "For a five-second surprise, choose Play with Calico in the Calico menu. Open the filmstrip beside it to pick a favorite animation. Press Esc to stop early.",
+        ),
         show_shortcut: false,
     },
     Lesson {
@@ -677,7 +681,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Keep Bediz available",
-                "Use Keep ready in background on Capture or Background in the calico App menu. To have Bediz ready after signing in, open Settings and enable Start Bediz at login.",
+                "Use Keep ready in background on Capture or Background in the Calico menu. To have Bediz ready after signing in, open Settings → Capture and enable Start Bediz at login.",
             ),
         ],
         tip: Some(

@@ -741,10 +741,12 @@ mod macos {
         let provider = CGImage::data_provider(Some(image))
             .ok_or("ScreenCaptureKit screenshot has no pixel provider.")?;
         let data = CGDataProvider::data(Some(&provider))
-            .ok_or("Could not read ScreenCaptureKit screenshot pixels.")?
-            .to_vec();
+            .ok_or("Could not read ScreenCaptureKit screenshot pixels.")?;
+        // SAFETY: CGDataProviderCopyData returns an immutable, retained snapshot.
+        // We hold it for this synchronous conversion and never mutate or share it.
+        // Only the converted RGBA pixels leave this function.
         copy_bgra(
-            &data,
+            unsafe { data.as_bytes_unchecked() },
             width as u32,
             height as u32,
             stride,

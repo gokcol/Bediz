@@ -820,7 +820,7 @@ impl EditorState {
             selection_workspace.max.x -= inspector_panel::DIVIDER_GRAB_RADIUS;
         }
         egui::Frame::new()
-            .fill(crate::appearance::palette(ui.ctx()).navy)
+            .fill(crate::appearance::palette(ui.ctx()).stage())
             .inner_margin(12)
             .corner_radius(8)
             .show(ui, |ui| {
@@ -2035,16 +2035,25 @@ impl EditorState {
                     text_preview
                 });
                 let paint_document = text_preview.as_ref().unwrap_or(paint_document);
-                let mut presentation = paint_document.clone();
+                let mut presentation = paint_document.geometry;
                 if stable_frame.is_some() {
                     // Sample the fixed retained canvas, but display only the current
                     // visible window at its live-fit size. UVs keep their fixed grid.
-                    presentation.geometry.canvas =
+                    presentation.canvas =
                         Some(paint_document.geometry.canvas_rect(original_size(document)));
-                    presentation.geometry.viewport =
+                    presentation.viewport =
                         Some(display_document.geometry.view_rect(original_size(document)));
-                    presentation.geometry.resize = display_document.geometry.resize;
+                    presentation.resize = display_document.geometry.resize;
                 }
+                ui.painter().add(
+                    egui::Shadow {
+                        offset: [0, 3],
+                        blur: 12,
+                        spread: 0,
+                        color: Color32::from_black_alpha(44),
+                    }
+                    .as_shape(paint_rect, 3),
+                );
                 let painter = ui
                     .painter()
                     .with_clip_rect(paint_rect.intersect(ui.clip_rect()));
@@ -2073,10 +2082,11 @@ impl EditorState {
                     match image {
                         Ok(Some(texture)) => {
                             paint_checkerboard_at(&painter, paint_rect, rect.min);
-                            render::paint_document_image(
+                            render::paint_image_geometry(
                                 &painter,
                                 texture.id(),
-                                &presentation,
+                                original_size(paint_document),
+                                presentation,
                                 paint_rect,
                             );
                         }
@@ -2101,8 +2111,16 @@ impl EditorState {
                         }
                     }
                 } else {
+                    // Undoing the last composited edit can leave a large drag texture alive.
+                    preview.clear();
                     paint_checkerboard_at(&painter, paint_rect, rect.min);
-                    render::paint_document_image(&painter, texture.id(), &presentation, paint_rect);
+                    render::paint_image_geometry(
+                        &painter,
+                        texture.id(),
+                        original_size(paint_document),
+                        presentation,
+                        paint_rect,
+                    );
                     render::paint_document_annotations(&painter, paint_document, rect.min, scale);
                 }
                 if expansion.is_some() {
@@ -3851,24 +3869,59 @@ pub(crate) fn paint_checkerboard(painter: &egui::Painter, rect: Rect) {
     paint_checkerboard_at(painter, rect, rect.min);
 }
 
+const CHECKERBOARD_GRAYS: [u8; 2] = [218, 240];
+
 fn paint_checkerboard_at(painter: &egui::Painter, rect: Rect, origin: Pos2) {
+    paint_transparency_grid(painter, rect, origin, 14., CHECKERBOARD_GRAYS);
+}
+
+fn grid_key(grays: [u8; 2]) -> egui::Id {
+    egui::Id::new(("transparency-grid", grays))
+}
+
+#[cfg(test)]
+pub(crate) fn checkerboard_texture(ctx: &egui::Context) -> Option<egui::TextureId> {
+    ctx.data(|data| {
+        data.get_temp::<std::sync::Arc<egui::TextureHandle>>(grid_key(CHECKERBOARD_GRAYS))
+            .map(|texture| texture.id())
+    })
+}
+
+/// Repeat a tiny nearest-filtered texture instead of tessellating every square.
+/// Keep the phase relative to the original canvas, including when a drag
+/// expands the visible area above or to the left of the original origin.
+pub(crate) fn paint_transparency_grid(
+    painter: &egui::Painter,
+    rect: Rect,
+    origin: Pos2,
+    tile: f32,
+    grays: [u8; 2],
+) {
     let visible = rect.intersect(painter.clip_rect());
-    let tile = 14.0;
-    let min = ((visible.min - origin) / tile).floor();
-    let max = ((visible.max - origin) / tile).ceil();
-    for y in min.y as i32..max.y as i32 {
-        for x in min.x as i32..max.x as i32 {
-            let color = if (x + y) % 2 == 0 { 218 } else { 240 };
-            painter.rect_filled(
-                Rect::from_min_size(
-                    origin + Vec2::new(x as f32, y as f32) * tile,
-                    Vec2::splat(tile),
-                ),
-                0,
-                Color32::from_gray(color),
-            );
-        }
+    if !visible.is_positive() {
+        return;
     }
+    let ctx = painter.ctx();
+    let key = grid_key(grays);
+    let texture = ctx
+        .data(|data| data.get_temp::<std::sync::Arc<egui::TextureHandle>>(key))
+        .unwrap_or_else(|| {
+            let [a, b] = grays.map(Color32::from_gray);
+            let handle = std::sync::Arc::new(ctx.load_texture(
+                "transparency grid",
+                egui::ColorImage::new([2, 2], vec![a, b, b, a]),
+                egui::TextureOptions::NEAREST_REPEAT,
+            ));
+            ctx.data_mut(|data| data.insert_temp(key, handle.clone()));
+            handle
+        });
+    let uv = |point: Pos2| ((point - origin) / (tile * 2.)).to_pos2();
+    painter.image(
+        texture.id(),
+        visible,
+        Rect::from_min_max(uv(visible.min), uv(visible.max)),
+        Color32::WHITE,
+    );
 }
 
 /// Small, high-contrast visual handles keep their larger invisible hit target.
@@ -3931,6 +3984,54 @@ fn paint_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkerboard_reuses_one_texture_and_stays_anchored_across_clipping() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920., 1080.));
+        let origin = Pos2::new(28., 28.);
+        let frame = |clip| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let painter = ctx
+                        .layer_painter(egui::LayerId::background())
+                        .with_clip_rect(clip);
+                    paint_checkerboard_at(&painter, screen, origin);
+                },
+            )
+        };
+        let first = frame(screen);
+        assert_eq!(first.shapes.len(), 1);
+        let egui::Shape::Mesh(mesh) = &first.shapes[0].shape else {
+            panic!("expected grid mesh")
+        };
+        assert_eq!(mesh.vertices.len(), 4);
+        let id = mesh.texture_id;
+        let (_, upload) = first
+            .textures_delta
+            .set
+            .iter()
+            .find(|(key, _)| *key == id)
+            .unwrap();
+        assert_eq!(upload.options, egui::TextureOptions::NEAREST_REPEAT);
+        assert_eq!(upload.image.size(), [2, 2]);
+
+        let visible = Rect::from_min_max(Pos2::new(14., 0.), Pos2::new(84., 56.));
+        let second = frame(visible);
+        assert!(second.textures_delta.set.iter().all(|(key, _)| *key != id));
+        let egui::Shape::Mesh(mesh) = &second.shapes[0].shape else {
+            panic!("expected grid mesh")
+        };
+        assert_eq!(mesh.texture_id, id);
+        assert_eq!(mesh.calc_bounds(), visible);
+        for vertex in &mesh.vertices {
+            assert_eq!(vertex.uv, ((vertex.pos - origin) / 28.).to_pos2());
+        }
+    }
 
     fn annotation(kind: AnnotationKind) -> Annotation {
         Annotation {

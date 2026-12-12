@@ -113,13 +113,22 @@ impl MyImageApp {
         let Some(loader) = &self.image_loader else {
             return;
         };
-        let paths = self.recent_project_paths();
-        let active = self.project_path.as_ref().or(self.last_path.as_ref());
-        let Some(index) = paths.iter().position(|p| Some(p) == active) else {
+        let Some(active) = self.project_path.as_ref().or(self.last_path.as_ref()) else {
             return;
         };
-        let next = paths.get(index + 1);
-        let previous = index.checked_sub(1).and_then(|i| paths.get(i));
+        let mut projects = self
+            .library
+            .recent_order(&self.settings.recent_files)
+            .filter(|path| crate::project_store::is_project(path));
+        let mut previous = None;
+        loop {
+            let Some(path) = projects.next() else { return };
+            if path == active {
+                break;
+            }
+            previous = Some(path);
+        }
+        let next = projects.next();
         let candidate = if self.recent_browse_forward {
             next.or(previous)
         } else {

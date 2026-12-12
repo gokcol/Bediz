@@ -33,6 +33,8 @@ mod windows_project;
 #[cfg(target_os = "windows")]
 #[path = "video/windows_timeline.rs"]
 mod windows_timeline;
+#[path = "workspace_header.rs"]
+mod workspace_header;
 use crate::{
     appearance::{self, Icon},
     capture::{self, DisplayInfo},
@@ -140,6 +142,7 @@ enum PendingAction {
     Quit,
     Files(crate::library_files::Operation),
     MoveToAlbum(PathBuf, Vec<PathBuf>),
+    RestoreAlbumProjects(PathBuf, std::collections::BTreeSet<u64>),
 }
 
 struct Selection {
@@ -197,6 +200,7 @@ pub struct MyImageApp {
     about_open: bool,
     updates: crate::updates::State,
     appearance_open: bool,
+    settings_tab: app_menu::SettingsTab,
     guide_open: bool,
     help: help_ui::HelpCenter,
     capture_hotkey_editor: Option<capture_hotkey_ui::State>,
@@ -336,7 +340,7 @@ impl MyImageApp {
         };
         settings.recent_files.truncate(24);
         appearance::apply(ctx);
-        appearance::set_finish(ctx, settings.gui_finish);
+        appearance::set_workspace(ctx, settings.workspace_style, settings.gui_finish);
         crate::icon_style::set(ctx, settings.icon_style);
         ctx.set_zoom_factor(settings.ui_text_size.factor());
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
@@ -364,6 +368,7 @@ impl MyImageApp {
             about_open: false,
             updates: crate::updates::State::new(&settings.updates, settings.guide_version > 0),
             appearance_open: false,
+            settings_tab: Default::default(),
             capture_hotkey_editor: None,
             guide_open: !background && settings.guide_version < crate::onboarding::VERSION,
             help: help_ui::HelpCenter::default(),
@@ -611,6 +616,7 @@ impl MyImageApp {
         self.last_texture = None;
         self.privacy_preview.clear();
         self.library.release_textures();
+        render::release_previews(ctx);
         if let Some(loader) = &self.image_loader {
             loader.clear();
         }
@@ -968,7 +974,7 @@ impl MyImageApp {
     ) {
         if selection.mode == capture::CaptureMode::Text {
             self.queue_screen_text(ctx, move || {
-                selection::crop_selection(&selection.image, rect, CaptureShape::Rectangle, 0)
+                selection::crop_owned_selection(selection.image, rect, CaptureShape::Rectangle, 0)
             });
             return;
         }
@@ -984,7 +990,7 @@ impl MyImageApp {
         let shape = self.shape;
         let radius = self.settings.corner_radius;
         self.queue_capture_output(ctx, selection.captured_at, move || {
-            selection::crop_selection(&selection.image, rect, shape, radius)
+            selection::crop_owned_selection(selection.image, rect, shape, radius)
         });
     }
 
@@ -1345,6 +1351,9 @@ impl MyImageApp {
             PendingAction::Files(op) => self.start_file_operation(ctx, op),
             PendingAction::MoveToAlbum(path, sources) => {
                 self.move_library_projects(ctx, path, sources)
+            }
+            PendingAction::RestoreAlbumProjects(path, ids) => {
+                self.restore_album_projects(ctx, path, ids)
             }
         }
         self.allow_discard = false;
@@ -2076,26 +2085,7 @@ impl MyImageApp {
                     None,
                 );
                 let painter = ui.painter();
-                let cell = 16.0;
-                let clipped = rect.intersect(ui.clip_rect());
-                let min_x = ((clipped.min.x - rect.min.x) / cell).floor().max(0.0) as u32;
-                let max_x = ((clipped.max.x - rect.min.x) / cell).ceil().max(0.0) as u32;
-                let min_y = ((clipped.min.y - rect.min.y) / cell).floor().max(0.0) as u32;
-                let max_y = ((clipped.max.y - rect.min.y) / cell).ceil().max(0.0) as u32;
-                for y in min_y..max_y {
-                    for x in min_x..max_x {
-                        let square = Rect::from_min_size(
-                            rect.min + Vec2::new(x as f32 * cell, y as f32 * cell),
-                            Vec2::splat(cell),
-                        )
-                        .intersect(rect);
-                        painter.rect_filled(
-                            square,
-                            0,
-                            Color32::from_gray(if (x + y) % 2 == 0 { 54 } else { 69 }),
-                        );
-                    }
-                }
+                crate::editor::paint_transparency_grid(painter, rect, rect.min, 16., [54, 69]);
                 if let Some(texture) = &self.last_texture {
                     if let Some(document) = &self.document {
                         let painter = painter.with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -2197,7 +2187,7 @@ impl MyImageApp {
             View::Library => (
                 "Your image library".to_owned(),
                 if self.has_unsaved_edits() {
-                    "Your current image has unsaved changes in Edit"
+                    "Your current image has unsaved changes in Editor"
                 } else {
                     "Every capture. Ready when you need it."
                 },
@@ -2244,7 +2234,7 @@ impl MyImageApp {
     /// The workspace allocates these controls from the right edge.
     fn document_menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, view: View) {
         let has_doc = self.document.is_some();
-        let file = appearance::toolbar_action_button(ui, "File", Icon::Open, true, false)
+        let file = appearance::document_icon_button(ui, "File", Icon::Open)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         egui::Popup::menu(&file)
             .align(egui::emath::RectAlign::BOTTOM_END)
@@ -2597,6 +2587,7 @@ impl MyImageApp {
         if self.last_texture.is_none() {
             self.last_texture = Some(load_texture(ctx, "editor", &document.image));
         }
+        self.editor.workspace_tools(ui, document, &mut self.history);
         self.editor.ui(
             ui,
             document,
@@ -2638,6 +2629,160 @@ impl eframe::App for MyImageApp {
 }
 
 impl MyImageApp {
+    fn workspace_panels(&mut self, ctx: &egui::Context) {
+        let previous_view = self.view;
+        self.workspace_header(ctx);
+        if previous_view != self.view {
+            self.finish_edit();
+            if self.view == View::Library {
+                self.library.refresh();
+            }
+        }
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(crate::appearance::surface(ctx))
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.busy {
+                        ui.spinner();
+                    }
+                    if self.capture_requested {
+                        ui.weak("Capture queued").on_hover_text("Capture starts when the current file operation finishes.");
+                    }
+                    if self.view == View::Editor
+                        && let Some(name) = self.document_name()
+                    {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(name).size(12.5).strong())
+                                .truncate(),
+                        )
+                        .on_hover_text("The open project");
+                        ui.label(
+                            egui::RichText::new(if self.has_unsaved_edits() {
+                                "· Unsaved changes ·"
+                            } else if self.project_path.is_some() {
+                                "· Saved ·"
+                            } else {
+                                "·"
+                            })
+                            .size(12.5)
+                            .color(appearance::palette(ui.ctx()).muted),
+                        );
+                    }
+                    let show_undo = self.can_undo_album_move();
+                    if !show_undo {
+                        ui.label(
+                            egui::RichText::new(&self.status)
+                                .size(12.5)
+                                .color(appearance::palette(ui.ctx()).muted),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let menu = ui
+                            .scope(|ui| {
+                                ui.spacing_mut().button_padding = egui::vec2(4., 3.);
+                                egui::containers::menu::MenuButton::from_button(
+                                    egui::Button::image(
+                                        egui::Image::new((self.app_icon.id(), egui::vec2(28., 28.)))
+                                            .alt_text("App menu"),
+                                    )
+                                    .min_size(egui::vec2(36., 34.))
+                                    .corner_radius(9),
+                                )
+                                .config(app_menu::config(ctx))
+                                .ui(ui, |ui| self.app_menu_contents(ui, ctx))
+                            })
+                            .inner;
+                        menu.0.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                ui.is_enabled(),
+                                "App menu",
+                            )
+                        });
+                        menu.0.on_hover_text("App menu");
+                        if let Some(warning) = &self.recovery.warning {
+                            ui.colored_label(appearance::palette(ui.ctx()).ginger, "Autosave needs attention").on_hover_text(warning);
+                        } else if self.recovery.writing {
+                            ui.weak("Autosaving…");
+                        } else if let Some(time) = &self.recovery.saved_at {
+                            ui.weak(format!("Autosaved {time}")).on_hover_text("Recovery copy saved. Use Save project for your permanent editable file.");
+                        }
+                        if show_undo {
+                            self.album_move_status(ui);
+                        }
+                    });
+                });
+            });
+        self.recents_panel(ctx);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).fill(appearance::workspace_fill(ctx)))
+            .show(ctx, |ui| {
+                appearance::top_shade(ui);
+                if let Some(error) = &self.error {
+                    dialogs::notice(
+                        ui,
+                        DialogIcon::Info,
+                        &format!("{} needs attention", crate::branding::NAME),
+                        error,
+                        true,
+                    );
+                    if dialogs::secondary(ui, "Dismiss message", DialogIcon::Close).clicked() {
+                        self.error = None;
+                    }
+                }
+                if let Some((message, any_registered)) = self
+                    .desktop
+                    .as_ref()
+                    .and_then(DesktopIntegration::hotkey_warning)
+                    .map(|(message, any_registered)| (message.to_owned(), any_registered))
+                {
+                    dialogs::notice(
+                        ui,
+                        DialogIcon::Capture,
+                        if any_registered {
+                            "Some capture shortcuts are unavailable"
+                        } else {
+                            "Capture shortcuts unavailable"
+                        },
+                        &message,
+                        !any_registered,
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if dialogs::secondary(ui, "Retry shortcuts", DialogIcon::Refresh).clicked()
+                            && let Some(desktop) = &mut self.desktop
+                        {
+                            let _ = desktop.retry_hotkey();
+                        }
+                        if dialogs::secondary(ui, "Change shortcut", DialogIcon::Settings).clicked()
+                        {
+                            self.open_capture_hotkey(ctx);
+                        }
+                        if dialogs::secondary(ui, "Dismiss", DialogIcon::Close).clicked()
+                            && let Some(desktop) = &mut self.desktop
+                        {
+                            desktop.dismiss_hotkey_warning();
+                        }
+                    });
+                }
+                self.workspace_ui(ui, ctx);
+            });
+        if let Some((pins, order)) = self.editor.take_toolbar_change() {
+            self.settings.editor_toolbar = pins;
+            self.settings.editor_tool_order = order;
+            self.settings.toolbar_layout_version = self
+                .settings
+                .toolbar_layout_version
+                .max(crate::editor::TOOLBAR_LAYOUT_VERSION);
+            self.persist_settings();
+        }
+    }
+
     fn update_workspace(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.calico.cancel_on_escape(ctx);
         if self.restore_frames_left > 0 {
@@ -2816,219 +2961,8 @@ impl MyImageApp {
             }
         }
         self.dropped_files(ctx);
-        let previous_view = self.view;
-        // One bar: navigation, then the editor tools or the page title, then document actions.
-        egui::TopBottomPanel::top("workspace_toolbar")
-            .frame(
-                egui::Frame::NONE
-                    .fill(appearance::surface(ctx))
-                    .inner_margin(5),
-            )
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(3., 3.);
-                let unobscured = self.workspace_unobscured()
-                    && !self.editor.has_modal()
-                    && !self.editing_video_frame();
-                appearance::input_scope(
-                    ui,
-                    !self.busy && unobscured,
-                    !self.workspace_has_dialog(),
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            for (view, label, icon) in [
-                                (View::Home, "Home", Icon::Home),
-                                (View::Editor, "Editor", Icon::Edit),
-                                (View::Library, "Library", Icon::Library),
-                                (View::Albums, "Albums", Icon::Album),
-                            ] {
-                                if appearance::nav_button(
-                                    ui,
-                                    label,
-                                    icon,
-                                    self.view == view
-                                        || (self.view == View::Viewer && view == View::Editor)
-                                        || (matches!(self.view, View::Album | View::NewAlbum)
-                                            && view == View::Albums),
-                                )
-                                .clicked()
-                                {
-                                    self.view = view;
-                                }
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.;
-                                    self.document_menus(ui, ctx, previous_view);
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing = egui::vec2(3., 3.);
-                                            ui.add_space(8.);
-                                            ui.separator();
-                                            ui.add_space(8.);
-                                            if previous_view == View::Editor {
-                                                if let Some(document) = &mut self.document {
-                                                    self.editor.toolbar(
-                                                        ui,
-                                                        document,
-                                                        &mut self.history,
-                                                    );
-                                                }
-                                            } else {
-                                                self.page_title(ui, previous_view);
-                                            }
-                                        },
-                                    );
-                                },
-                            );
-                        });
-                    },
-                );
-            });
-        if let Some((pins, order)) = self.editor.take_toolbar_change() {
-            self.settings.editor_toolbar = pins;
-            self.settings.editor_tool_order = order;
-            self.settings.toolbar_layout_version = self
-                .settings
-                .toolbar_layout_version
-                .max(crate::editor::TOOLBAR_LAYOUT_VERSION);
-            self.persist_settings();
-        }
-        if previous_view != self.view {
-            self.finish_edit();
-            if self.view == View::Library {
-                self.library.refresh();
-            }
-        }
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                egui::Frame::NONE
-                    .fill(crate::appearance::surface(ctx))
-                    .inner_margin(egui::Margin::symmetric(10, 4)),
-            )
-            .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if self.busy {
-                    ui.spinner();
-                }
-                if self.capture_requested {
-                    ui.weak("Capture queued").on_hover_text("Capture starts when the current file operation finishes.");
-                }
-                if self.view == View::Editor
-                    && let Some(name) = self.document_name()
-                {
-                    ui.spacing_mut().item_spacing.x = 6.;
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(name).size(12.5).strong())
-                            .truncate(),
-                    )
-                    .on_hover_text("The open project");
-                    ui.label(
-                        egui::RichText::new(if self.has_unsaved_edits() {
-                            "· Unsaved changes ·"
-                        } else if self.project_path.is_some() {
-                            "· Saved ·"
-                        } else {
-                            "·"
-                        })
-                        .size(12.5)
-                        .color(appearance::palette(ui.ctx()).muted),
-                    );
-                }
-                ui.label(
-                    egui::RichText::new(&self.status)
-                        .size(12.5)
-                        .color(appearance::palette(ui.ctx()).muted),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let menu = ui
-                        .scope(|ui| {
-                            ui.spacing_mut().button_padding = egui::vec2(4., 3.);
-                            egui::containers::menu::MenuButton::from_button(
-                                egui::Button::image(
-                                    egui::Image::new((self.app_icon.id(), egui::vec2(28., 28.)))
-                                        .alt_text("App menu"),
-                                )
-                                .min_size(egui::vec2(36., 34.))
-                                .corner_radius(9),
-                            )
-                            .config(app_menu::config(ctx))
-                            .ui(ui, |ui| self.app_menu_contents(ui, ctx))
-                        })
-                        .inner;
-                    menu.0.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            ui.is_enabled(),
-                            "App menu",
-                        )
-                    });
-                    menu.0.on_hover_text("App menu");
-                    if let Some(warning) = &self.recovery.warning {
-                        ui.colored_label(appearance::palette(ui.ctx()).ginger, "Autosave needs attention").on_hover_text(warning);
-                    } else if self.recovery.writing {
-                        ui.weak("Autosaving…");
-                    } else if let Some(time) = &self.recovery.saved_at {
-                        ui.weak(format!("Autosaved {time}")).on_hover_text("Recovery copy saved. Use Save project for your permanent editable file.");
-                    }
-                });
-            });
-        });
-        self.recents_panel(ctx);
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).fill(appearance::workspace_fill(ctx)))
-            .show(ctx, |ui| {
-                appearance::top_shade(ui);
-                if let Some(error) = &self.error {
-                    dialogs::notice(
-                        ui,
-                        DialogIcon::Info,
-                        &format!("{} needs attention", crate::branding::NAME),
-                        error,
-                        true,
-                    );
-                    if dialogs::secondary(ui, "Dismiss message", DialogIcon::Close).clicked() {
-                        self.error = None;
-                    }
-                }
-                if let Some((message, any_registered)) = self
-                    .desktop
-                    .as_ref()
-                    .and_then(DesktopIntegration::hotkey_warning)
-                    .map(|(message, any_registered)| (message.to_owned(), any_registered))
-                {
-                    dialogs::notice(
-                        ui,
-                        DialogIcon::Capture,
-                        if any_registered {
-                            "Some capture shortcuts are unavailable"
-                        } else {
-                            "Capture shortcuts unavailable"
-                        },
-                        &message,
-                        !any_registered,
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        if dialogs::secondary(ui, "Retry shortcuts", DialogIcon::Refresh).clicked()
-                            && let Some(desktop) = &mut self.desktop
-                        {
-                            let _ = desktop.retry_hotkey();
-                        }
-                        if dialogs::secondary(ui, "Change shortcut", DialogIcon::Settings).clicked()
-                        {
-                            self.open_capture_hotkey(ctx);
-                        }
-                        if dialogs::secondary(ui, "Dismiss", DialogIcon::Close).clicked()
-                            && let Some(desktop) = &mut self.desktop
-                        {
-                            desktop.dismiss_hotkey_warning();
-                        }
-                    });
-                }
-                self.workspace_ui(ui, ctx);
-            });
+        self.workspace_panels(ctx);
+        self.album_move_shortcut(ctx);
         if let Some(document) = &self.document {
             let has_privacy = document
                 .annotations
@@ -3070,11 +3004,7 @@ impl MyImageApp {
             self.settings.guide_version = crate::onboarding::VERSION;
             self.persist_settings();
         }
-        if self.pending_action.is_none()
-            && self.file_dialog.is_none()
-            && !self.save_as_panel.open
-            && !self.editor.has_modal()
-        {
+        if self.workspace_unobscured() && !self.editor.has_modal() {
             self.calico.paint(ctx);
         } else {
             self.calico.stop();

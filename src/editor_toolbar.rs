@@ -1,5 +1,5 @@
 use super::*;
-use crate::appearance::{self, Icon as DialogIcon, TileTone};
+use crate::appearance::{self, Icon as DialogIcon, TileTone, WorkspaceStyle};
 use crate::dialogs::{self, Dialog};
 
 const SELECT_HINT: &str =
@@ -46,23 +46,74 @@ fn toolbar_ink(ctx: &egui::Context, tool: Tool) -> Color32 {
     appearance::satin_ink(ctx, tone)
 }
 
-fn paint_toolbar_label(ui: &egui::Ui, rect: Rect, label: &str, selected: bool) {
-    let color = appearance::satin_label_color(ui.ctx(), selected);
-    let mut text = egui::text::LayoutJob::simple_singleline(
-        label.into(),
-        egui::FontId::proportional(10.5),
-        color,
-    );
-    text.wrap.max_width = rect.width() - 4.;
-    text.wrap.max_rows = 1;
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(text));
-    let center = rect.center() + Vec2::new(0., 11.);
-    ui.painter()
-        .galley(center - galley.size() * 0.5, galley, color);
+fn tool_face(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    rect: Rect,
+    label: &str,
+    selected: bool,
+    day_ink: Color32,
+) -> (Pos2, Color32) {
+    let style = appearance::workspace(ui.ctx());
+    let p = appearance::palette(ui.ctx());
+    let solid = selected && style == WorkspaceStyle::NightStudio;
+    let painter = ui.painter();
+    if selected || response.hovered() || response.is_pointer_button_down_on() {
+        let fill = if solid {
+            p.highlight()
+        } else if selected {
+            p.cream
+        } else {
+            p.surface.lerp_to_gamma(p.highlight(), 0.10)
+        };
+        painter.rect_filled(rect, 8, fill);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            8,
+            Stroke::new(1., p.highlight()),
+            StrokeKind::Inside,
+        );
+    }
+    let mut center = rect.center();
+    if response.is_pointer_button_down_on() {
+        center.y += 0.75;
+    }
+    if style == WorkspaceStyle::Daylight {
+        let color = if selected { p.highlight() } else { p.muted };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            label.into(),
+            appearance::heading(ui.ctx(), 11.),
+            color,
+        );
+        job.wrap.max_width = rect.width() - 3.;
+        job.wrap.max_rows = 1;
+        let text = ui.fonts_mut(|f| f.layout_job(job));
+        painter.galley(center + Vec2::new(0., 12.) - text.size() * 0.5, text, color);
+        center.y -= 8.;
+    }
+    let ink = if solid {
+        p.on_highlight()
+    } else if selected {
+        p.highlight()
+    } else if style == WorkspaceStyle::Daylight {
+        day_ink
+    } else {
+        // Use the same neutral stroke across the two icon-only palettes.
+        p.ink.lerp_to_gamma(p.muted, 0.06)
+    };
+    (center, ink)
 }
 
-fn tool_button(ui: &mut egui::Ui, tool: Tool, label: &str, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(44., 38.), Sense::click());
+fn tool_button(
+    ui: &mut egui::Ui,
+    tool: Tool,
+    label: &str,
+    selected: bool,
+    size: Vec2,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
@@ -72,21 +123,15 @@ fn tool_button(ui: &mut egui::Ui, tool: Tool, label: &str, selected: bool) -> eg
         )
     });
     if ui.is_rect_visible(rect) {
-        let ink =
-            appearance::satin_button(ui, rect, &response, selected, toolbar_ink(ui.ctx(), tool));
-        let nudge = if response.is_pointer_button_down_on() {
-            0.75
-        } else {
-            0.
-        };
-        paint_tool_icon_sized(
-            ui.painter(),
-            rect.center() + Vec2::new(0., -7. + nudge),
-            tool,
-            ink,
-            18.,
+        let (center, ink) = tool_face(
+            ui,
+            &response,
+            rect,
+            label,
+            selected,
+            toolbar_ink(ui.ctx(), tool),
         );
-        paint_toolbar_label(ui, rect, label, selected);
+        paint_tool_icon_sized(ui.painter(), center, tool, ink, 19.);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -116,8 +161,13 @@ fn paint_menu_row(ui: &egui::Ui, rect: Rect, response: &egui::Response, selected
 }
 
 fn tool_menu_row(ui: &mut egui::Ui, tool: Tool, label: &str, hint: &str, selected: bool) -> bool {
+    let height = if ui.ctx().content_rect().height() < 720. {
+        22.
+    } else {
+        27.
+    };
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
@@ -396,6 +446,81 @@ impl EditorState {
         }
     }
 
+    /// Give pointer events to either the tools or the canvas, even when
+    /// selecting pixels from outside the image. The floating strip has its own
+    /// space below the image and never obscures an annotation.
+    pub fn workspace_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        let style = appearance::workspace(ui.ctx());
+        let p = appearance::palette(ui.ctx());
+        let enabled = !self.has_modal();
+        let keep = !self.has_dialog();
+        let count = self.toolbar_pins.len() + 2;
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(3.);
+            appearance::input_scope(ui, enabled, keep, |ui| self.toolbar(ui, document, history));
+        };
+        match style {
+            WorkspaceStyle::Daylight => {
+                egui::TopBottomPanel::top("daylight-tools")
+                    .exact_height(54.)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.surface)
+                            .inner_margin(egui::Margin::symmetric(8, 5)),
+                    )
+                    .show_inside(ui, |ui| ui.horizontal(|ui| draw(ui)));
+            }
+            WorkspaceStyle::Linen => {
+                egui::SidePanel::left("linen-tools")
+                    .resizable(false)
+                    .exact_width(52.)
+                    .frame(egui::Frame::NONE.fill(p.surface).inner_margin(7))
+                    .show_inside(ui, |ui| ui.vertical_centered(|ui| draw(ui)));
+            }
+            WorkspaceStyle::NightStudio => {
+                egui::TopBottomPanel::bottom("night-tools")
+                    .show_separator_line(false)
+                    .exact_height(64.)
+                    .frame(egui::Frame::NONE.fill(p.stage()))
+                    .show_inside(ui, |ui| {
+                        let width = (count as f32 * 41. - 3. + 18.).min(ui.available_width() - 12.);
+                        let dock = Rect::from_center_size(
+                            ui.available_rect_before_wrap().center(),
+                            Vec2::new(width, 50.),
+                        );
+                        let painter = ui.painter();
+                        painter.add(
+                            egui::Shadow {
+                                offset: [0, 4],
+                                blur: 14,
+                                spread: 0,
+                                color: Color32::from_black_alpha(90),
+                            }
+                            .as_shape(dock, 16),
+                        );
+                        painter.rect(
+                            dock,
+                            16,
+                            p.surface.lerp_to_gamma(p.muted, 0.05),
+                            Stroke::new(1., p.border.lerp_to_gamma(p.muted, 0.2)),
+                            StrokeKind::Inside,
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(dock.shrink2(Vec2::new(8., 6.)))
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            |ui| draw(ui),
+                        );
+                    });
+            }
+        }
+    }
+
     pub fn toolbar(
         &mut self,
         ui: &mut egui::Ui,
@@ -403,10 +528,24 @@ impl EditorState {
         history: &mut EditHistory,
     ) {
         let tools = self.tools();
-        // Reserve the right-aligned properties toggle and overflow before placing pins.
-        let capacity = ((ui.available_width() - inspector_panel::TOGGLE_WIDTH - 42.).max(0.)
-            / (44. + ui.spacing().item_spacing.x))
-            .floor() as usize;
+        let style = appearance::workspace(ui.ctx());
+        let vertical = style == WorkspaceStyle::Linen;
+        let labeled = style == WorkspaceStyle::Daylight;
+        let size = if labeled {
+            Vec2::new(60., 44.)
+        } else {
+            Vec2::splat(38.)
+        };
+        let (extent, side, gap) = if vertical {
+            (ui.available_height(), size.y, ui.spacing().item_spacing.y)
+        } else {
+            (ui.available_width(), size.x, ui.spacing().item_spacing.x)
+        };
+        // Always keep More and Properties available. Overflow includes every
+        // hidden pin, even after resizing the window or changing interface size.
+        let step = side + gap;
+        let capacity = ((extent + gap) / step).floor() as usize;
+        let capacity = capacity.saturating_sub(2);
         let visible: Vec<_> = self
             .toolbar_pins
             .iter()
@@ -414,14 +553,28 @@ impl EditorState {
             .take(capacity)
             .copied()
             .collect();
+        if labeled {
+            let strip = step * (visible.len() + 1) as f32;
+            ui.add_space(
+                ((extent - strip) * 0.5 - inspector_panel::TOGGLE_WIDTH)
+                    .max(0.)
+                    .min(160.),
+            );
+        }
         for &(tool, label, hint) in &visible {
             if tool_button(
                 ui,
                 tool,
                 label,
                 tool == self.tool || (tool == Tool::Area && self.tool == Tool::Select),
+                size,
             )
-            .on_hover_ui(|ui| show_tool_hint(ui, tool, hint))
+            .on_hover_ui(|ui| {
+                if !labeled {
+                    ui.strong(label);
+                }
+                show_tool_hint(ui, tool, hint);
+            })
             .clicked()
             {
                 self.choose_tool(tool, document, history);
@@ -430,59 +583,64 @@ impl EditorState {
         let hidden_active = !visible
             .iter()
             .any(|(t, _, _)| *t == self.tool || (*t == Tool::Area && self.tool == Tool::Select));
-        let (rect, overflow) = ui.allocate_exact_size(egui::vec2(30., 38.), Sense::click());
+        let (rect, overflow) = ui.allocate_exact_size(size, Sense::click());
         overflow.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More tools")
         });
         let popup_open =
             egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&overflow));
         let selected = hidden_active || popup_open;
-        let ink = appearance::satin_button(
+        let (center, ink) = tool_face(
             ui,
-            rect,
             &overflow,
+            rect,
+            "More",
             selected,
-            appearance::satin_ink(ui.ctx(), TileTone::Slate),
+            appearance::palette(ui.ctx()).muted,
         );
-        let center = rect.center() - Vec2::new(0., 7.);
-        ui.painter().line(
-            vec![
-                center + egui::vec2(-5., -2.5),
-                center + egui::vec2(0., 2.5),
-                center + egui::vec2(5., -2.5),
-            ],
-            Stroke::new(1.7, ink),
-        );
-        paint_toolbar_label(ui, rect, "More", selected);
+        for offset in [-6., 0., 6.] {
+            ui.painter()
+                .circle_filled(center + Vec2::new(offset, 0.), 1.65, ink);
+        }
         let overflow = overflow
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("More tools · Customize toolbar");
-        egui::Popup::menu(&overflow).show(|ui| {
-            ui.set_width(196.);
+        let align = match style {
+            WorkspaceStyle::Daylight => egui::emath::RectAlign::BOTTOM_END,
+            WorkspaceStyle::NightStudio => egui::emath::RectAlign::TOP_END,
+            WorkspaceStyle::Linen => egui::emath::RectAlign::RIGHT_END,
+        };
+        egui::Popup::menu(&overflow).align(align).show(|ui| {
+            ui.set_width(206.);
             ui.spacing_mut().item_spacing.y = 1.;
-            if !self.locked_reference {
-                let target = if self.can_rotate_region() {
-                    rotation_ui::Target::Region
-                } else {
-                    rotation_ui::Target::Canvas
-                };
-                self.rotation_menu_item(ui, document, target);
-            }
-            for &(tool, label, hint) in &tools {
-                if visible.iter().any(|(t, _, _)| *t == tool) {
-                    continue;
-                }
-                if tool_menu_row(
-                    ui,
-                    tool,
-                    label,
-                    hint,
-                    tool == self.tool || (tool == Tool::Area && self.tool == Tool::Select),
-                ) {
-                    self.choose_tool(tool, document, history);
-                    ui.close();
-                }
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("additional-tools")
+                .max_height((ui.ctx().content_rect().height() - 108.).clamp(100., 680.))
+                .show(ui, |ui| {
+                    if !self.locked_reference {
+                        let target = if self.can_rotate_region() {
+                            rotation_ui::Target::Region
+                        } else {
+                            rotation_ui::Target::Canvas
+                        };
+                        self.rotation_menu_item(ui, document, target);
+                    }
+                    for &(tool, label, hint) in &tools {
+                        if visible.iter().any(|(t, _, _)| *t == tool) {
+                            continue;
+                        }
+                        if tool_menu_row(
+                            ui,
+                            tool,
+                            label,
+                            hint,
+                            tool == self.tool || (tool == Tool::Area && self.tool == Tool::Select),
+                        ) {
+                            self.choose_tool(tool, document, history);
+                            ui.close();
+                        }
+                    }
+                });
             ui.separator();
             if ui
                 .button(egui::RichText::new("Customize toolbar…").size(13.))
@@ -492,11 +650,14 @@ impl EditorState {
                 ui.close();
             }
         });
-        let properties = ui
-            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let properties = if labeled {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 inspector_panel::toggle_button(ui, self.inspector.preferences.expanded)
             })
-            .inner;
+            .inner
+        } else {
+            inspector_panel::toggle_button(ui, self.inspector.preferences.expanded)
+        };
         if properties.clicked() {
             self.finish_properties(document, history);
             if self.inspector.preferences.expanded {
@@ -507,7 +668,15 @@ impl EditorState {
             }
             ui.ctx().request_repaint();
         }
-        self.copy_feedback(ui);
+        if self.copy_confirmation.is_some() || self.clipboard_job.is_some() {
+            egui::Area::new(egui::Id::new("copy-feedback"))
+                .fixed_pos(ui.ctx().available_rect().center_top() + Vec2::new(-120., 10.))
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(240.);
+                    self.copy_feedback(ui);
+                });
+        }
     }
     pub(super) fn customize_toolbar(&mut self, ctx: &egui::Context) {
         if !self.toolbar_customizer {

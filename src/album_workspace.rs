@@ -5,7 +5,13 @@ use crate::{
     appearance::TileTone,
     library_panel::AlbumAction,
 };
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
+
+#[path = "album_gallery.rs"]
+mod gallery;
 
 #[path = "album_setup.rs"]
 mod setup;
@@ -26,6 +32,13 @@ struct Opened {
     path: PathBuf,
     album: Album,
     previews: HashMap<u64, Option<egui::TextureHandle>>,
+    gallery: gallery::Gallery,
+    arranging: bool,
+}
+
+struct UndoMove {
+    receipt: album::MoveReceipt,
+    favorites: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -38,6 +51,7 @@ pub(super) struct State {
     remove: Option<u64>,
     preview_loading: bool,
     revision: u64,
+    undo_move: Option<UndoMove>,
 }
 
 pub(super) enum Event {
@@ -48,10 +62,9 @@ pub(super) enum Event {
     Exported(PathBuf, Result<(), String>),
     Previews(u64, Vec<(u64, Option<egui::ColorImage>)>),
     Captured(Target, CaptureResult),
-    Moved(
-        PathBuf,
-        Result<(Album, crate::library_files::Outcome), String>,
-    ),
+    Moved(PathBuf, Result<album::MoveOutcome, String>),
+    MoveUndone(PathBuf, Result<(Album, Vec<PathBuf>), String>),
+    Restored(PathBuf, Result<(Album, Vec<PathBuf>), String>),
 }
 
 pub(super) enum CaptureResult {
@@ -65,6 +78,7 @@ struct EntryDrag(u64);
 
 impl State {
     pub(super) fn remap(&mut self, prepared: &crate::storage_move::PreparedMove) {
+        self.undo_move = None;
         if let Some(open) = &mut self.open {
             prepared.remap(&mut open.path);
         }
@@ -81,7 +95,91 @@ impl State {
         self.open.as_ref().map(|opened| opened.path.as_path())
     }
 
+    pub(super) fn review_move_to_library(
+        &self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        ids: &BTreeSet<u64>,
+    ) -> bool {
+        let Some(open) = self.open.as_ref().filter(|open| open.path == path) else {
+            ui.label("This album is no longer open. Reopen it to choose the images to move.");
+            return false;
+        };
+        let mut selected = open
+            .album
+            .entries
+            .iter()
+            .filter(|entry| entry.size.is_some() && ids.contains(&entry.id));
+        if ids.is_empty() || selected.clone().count() != ids.len() {
+            ui.label("The album changed. Select the images again before moving them.");
+            return false;
+        }
+        let palette = appearance::palette(ui.ctx());
+        egui::Frame::new()
+            .fill(palette.base)
+            .corner_radius(10)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(22.), egui::Sense::hover());
+                    appearance::icon(
+                        ui.painter(),
+                        r.center(),
+                        Icon::Album,
+                        appearance::satin_ink(ui.ctx(), TileTone::Teal),
+                        19.,
+                    );
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&open.album.title).strong()).wrap(),
+                    )
+                    .on_hover_text(path.display().to_string());
+                });
+                // Only draw previews already in the gallery cache, even for large selections.
+                for entry in selected.clone().take(3) {
+                    ui.horizontal(|ui| {
+                        let size = Vec2::new(48., 28.);
+                        if let Some(Some(texture)) = open.previews.get(&entry.id) {
+                            ui.add(
+                                egui::Image::new(texture)
+                                    .fit_to_exact_size(size)
+                                    .corner_radius(4),
+                            );
+                        } else {
+                            let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            appearance::icon(
+                                ui.painter(),
+                                r.center(),
+                                Icon::Capture,
+                                palette.muted,
+                                17.,
+                            );
+                        }
+                        ui.add(egui::Label::new(&entry.title).truncate())
+                            .on_hover_text(&entry.title);
+                    });
+                }
+                if ids.len() > 3 {
+                    ui.weak(format!("and {} more", ids.len() - 3));
+                }
+            });
+        ui.label(if ids.len() == 1 {
+            "This image will leave the album and appear in Library as an editable project."
+        } else {
+            "These images will leave the album and appear in Library as separate editable projects."
+        });
+        if selected.any(|entry| !entry.note.is_empty()) {
+            ui.strong("Album notes on the selected images will be lost.");
+        }
+        true
+    }
+
     pub(super) fn rename(&mut self, old: &Path, new: &Path) {
+        if let Some(undo) = &mut self.undo_move
+            && undo.receipt.album == old
+        {
+            undo.receipt.album = new.to_owned();
+        }
         if let Some(open) = &mut self.open
             && open.path == old
         {
@@ -95,6 +193,13 @@ impl State {
     }
 
     pub(super) fn forget(&mut self, paths: &[PathBuf]) -> bool {
+        if self
+            .undo_move
+            .as_ref()
+            .is_some_and(|undo| paths.contains(&undo.receipt.album))
+        {
+            self.undo_move = None;
+        }
         // A missing entry being edited keeps its association so Save fails
         // visibly and Save Project As can recover it to a separate file.
         let close = self
@@ -110,14 +215,31 @@ impl State {
         close
     }
 
+    fn validate_undo(&mut self, path: &Path, album: &Album) {
+        if self
+            .undo_move
+            .as_ref()
+            .is_some_and(|undo| undo.receipt.album == path && !undo.receipt.applies_to(album))
+        {
+            self.undo_move = None;
+        }
+    }
+
     fn apply(&mut self, path: &Path, album: Album, changed_image: Option<u64>) {
+        self.validate_undo(path, &album);
         if let Some(open) = &mut self.open
             && open.path == path
         {
             open.album = album;
+            open.gallery.retain(&open.album.entries);
             self.revision += 1;
             open.previews.retain(|id, _| {
-                Some(*id) != changed_image && open.album.entries.iter().any(|entry| entry.id == *id)
+                Some(*id) != changed_image
+                    && open
+                        .album
+                        .entries
+                        .iter()
+                        .any(|entry| entry.id == *id && entry.size.is_some())
             });
         }
     }
@@ -198,6 +320,7 @@ impl MyImageApp {
     }
 
     fn import_album_image(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let root = self.settings.output_dir.clone();
         let Some(source) = rfd::FileDialog::new()
             .set_title("Add image or capture to album")
             .set_directory(&self.settings.output_dir)
@@ -219,7 +342,11 @@ impl MyImageApp {
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .unwrap_or_default();
-                album::append(&path, &prepared.document, title)
+                let date = crate::library::capture_date(&root, &source).or_else(|| {
+                    let modified = std::fs::metadata(&source).ok()?.modified().ok()?;
+                    Some(DateTime::<Local>::from(modified).date_naive())
+                });
+                album::append(&path, &prepared.document, title, date)
             })();
             Event::Changed(path, result)
         });
@@ -246,10 +373,126 @@ impl MyImageApp {
         {
             return;
         }
+        let root = self.settings.output_dir.clone();
         self.album_work(ctx, "Moving images to album…", move || {
-            let result = album::move_projects(&path, sources);
+            let result = album::move_projects(&path, sources, &root);
             Event::Moved(path, result)
         });
+    }
+
+    pub(super) fn restore_album_projects(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        ids: BTreeSet<u64>,
+    ) {
+        if self.busy || ids.is_empty() {
+            return;
+        }
+        if self
+            .albums
+            .editing
+            .as_ref()
+            .is_some_and(|target| target.path == path && ids.contains(&target.id))
+            && !self.can_replace_image(
+                ctx,
+                PendingAction::RestoreAlbumProjects(path.clone(), ids.clone()),
+            )
+        {
+            return;
+        }
+        let root = self.settings.output_dir.clone();
+        self.album_work(ctx, "Moving images to Library…", move || {
+            let result = album::restore_projects(&path, &ids, &root);
+            Event::Restored(path, result)
+        });
+    }
+
+    pub(super) fn can_undo_album_move(&self) -> bool {
+        self.albums.undo_move.is_some()
+            && matches!(self.view, View::Library | View::Albums | View::Album)
+    }
+
+    // The status bar lays out its trailing controls from right to left. Place Undo
+    // first so even a long album title only consumes the space left for text.
+    pub(super) fn album_move_status(&mut self, ui: &mut egui::Ui) {
+        if appearance::action_button(
+            ui,
+            "Undo move",
+            Icon::Back,
+            !self.busy && self.workspace_unobscured(),
+            false,
+        )
+        .on_hover_text(if cfg!(target_os = "macos") {
+            "Undo the last move to an album (⌘Z or Ctrl+Z)"
+        } else {
+            "Undo the last move to an album (Ctrl+Z)"
+        })
+        .clicked()
+        {
+            self.undo_album_move(ui.ctx());
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&self.status)
+                        .size(12.5)
+                        .color(appearance::palette(ui.ctx()).muted),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&self.status);
+        });
+    }
+
+    pub(super) fn undo_album_move(&mut self, ctx: &egui::Context) {
+        if self.busy || !self.workspace_unobscured() || !self.can_undo_album_move() {
+            return;
+        }
+        let Some(undo) = &self.albums.undo_move else {
+            return;
+        };
+        let receipt = undo.receipt.clone();
+        if self
+            .albums
+            .editing
+            .as_ref()
+            .is_some_and(|target| target.path == receipt.album && receipt.changes_entry(target.id))
+        {
+            self.finish_edit();
+            if self.has_unsaved_edits() {
+                self.error = Some("This album entry has unsaved edits. Save it and use Move to Library to keep your edits.".into());
+                return;
+            }
+        }
+        self.album_work(ctx, "Undoing album move…", move || {
+            let result = album::undo_move(&receipt);
+            Event::MoveUndone(receipt.album, result)
+        });
+    }
+
+    pub(super) fn album_move_shortcut(&mut self, ctx: &egui::Context) {
+        if self.busy
+            || !self.workspace_unobscured()
+            || !self.can_undo_album_move()
+            || egui::Popup::is_any_open(ctx)
+            || ctx
+                .memory(|memory| memory.focused())
+                .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+        {
+            return;
+        }
+        let undo = ctx.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| {
+                !matches!(event, egui::Event::Key { key: egui::Key::Z, pressed: true, repeat: false, modifiers, .. }
+                    if (modifiers.ctrl || modifiers.command || modifiers.mac_cmd) && !modifiers.shift && !modifiers.alt)
+            });
+            input.events.len() != before
+        });
+        if undo {
+            self.undo_album_move(ctx);
+        }
     }
 
     fn export_album_pdf(&mut self, ctx: &egui::Context, path: PathBuf, title: &str) {
@@ -298,7 +541,7 @@ impl MyImageApp {
                         annotations: Vec::new(),
                         geometry: Default::default(),
                     };
-                    match album::append(&target.path, &document, "") {
+                    match album::append(&target.path, &document, "", Some(at.date_naive())) {
                         Ok(album) => CaptureResult::Collected(album),
                         Err(error) => {
                             let path = crate::project_store::capture(image.clone(), &folder, at);
@@ -327,6 +570,31 @@ impl MyImageApp {
         self.remember_recent(path.to_owned());
     }
 
+    fn album_projects_returned(&mut self, path: &Path, album: Album, projects: Vec<PathBuf>) {
+        if self.albums.editing.as_ref().is_some_and(|target| {
+            target.path == path
+                && !album
+                    .entries
+                    .iter()
+                    .any(|entry| entry.id == target.id && entry.size.is_some())
+        }) {
+            self.clear_current_image();
+            if self.view == View::Editor {
+                self.view = View::Album;
+            }
+        }
+        self.album_changed(path, album, None);
+        for project in projects {
+            self.library.file_saved(&project);
+            self.library.unhide_recent(&project);
+            storage::remember_recent(&mut self.settings, project);
+        }
+        if let Some(preferences) = self.library.take_preferences_change() {
+            self.settings.library = preferences;
+        }
+        self.persist_settings();
+    }
+
     pub(super) fn album_event(&mut self, ctx: &egui::Context, event: Event) {
         if let Event::Previews(revision, previews) = event {
             self.albums.preview_loading = false;
@@ -351,10 +619,13 @@ impl MyImageApp {
         self.busy = false;
         match event {
             Event::Opened(Ok((path, album))) => {
+                self.albums.validate_undo(&path, &album);
                 self.albums.open = Some(Opened {
                     path: path.clone(),
                     album,
                     previews: HashMap::new(),
+                    gallery: gallery::Gallery::default(),
+                    arranging: false,
                 });
                 self.albums.revision += 1;
                 self.albums.details = None;
@@ -439,11 +710,26 @@ impl MyImageApp {
                 self.error = Some(error);
                 self.restore_window(ctx, false);
             }
-            Event::Moved(path, Ok((album, files))) => {
+            Event::Moved(
+                path,
+                Ok(album::MoveOutcome {
+                    album,
+                    files,
+                    receipt,
+                }),
+            ) => {
                 let moved = files.removed.len() + files.missing.len();
                 let title = album.title.clone();
+                let favorites = files
+                    .removed
+                    .iter()
+                    .chain(&files.missing)
+                    .filter(|path| self.settings.library.favorites.contains(*path))
+                    .cloned()
+                    .collect();
                 self.file_operation_finished(ctx, files);
                 self.album_changed(&path, album, None);
+                self.albums.undo_move = Some(UndoMove { receipt, favorites });
                 if let Some(error) = self.error.take() {
                     self.status = format!("Saved in {title} · {moved} standalone files removed");
                     self.error = Some(format!(
@@ -457,6 +743,30 @@ impl MyImageApp {
             Event::Moved(_, Err(error)) => {
                 self.error = Some(error);
                 self.status = "Images could not be moved".into();
+            }
+            Event::Restored(path, Ok((album, projects))) => {
+                let count = projects.len();
+                self.album_projects_returned(&path, album, projects);
+                self.status = if count == 1 {
+                    "Moved 1 image to Library".into()
+                } else {
+                    format!("Moved {count} images to Library")
+                };
+            }
+            Event::MoveUndone(path, Ok((album, projects))) => {
+                if let Some(undo) = self.albums.undo_move.take() {
+                    self.library.restore_favorites(undo.favorites);
+                }
+                self.album_projects_returned(&path, album, projects);
+                self.status = "Move undone · images restored to Library".into();
+            }
+            Event::MoveUndone(_, Err(error)) => {
+                self.error = Some(error);
+                self.status = "Could not undo the album move".into();
+            }
+            Event::Restored(_, Err(error)) => {
+                self.error = Some(error);
+                self.status = "Images could not be moved to Library".into();
             }
             Event::Opened(Err(error))
             | Event::Changed(_, Err(error))
@@ -511,8 +821,12 @@ impl MyImageApp {
             Some(AlbumAction::ChooseDestination(path, title)) => {
                 self.set_album_collection(&path, &title, true, true);
             }
-            Some(AlbumAction::Rename(path, name)) => {
-                self.file_dialog = Some(file_browser::FileDialog::RenameAlbum { path, name });
+            Some(AlbumAction::Details(path, title, description)) => {
+                self.file_dialog = Some(file_browser::FileDialog::AlbumDetails {
+                    path,
+                    title,
+                    description,
+                });
             }
             Some(AlbumAction::Export(path, name)) => self.export_album_pdf(ctx, path, &name),
             Some(AlbumAction::Reveal(path)) => {
@@ -542,12 +856,21 @@ impl MyImageApp {
         let mut open_entry = None;
         let mut export = false;
         let mut import = false;
-        let mut previews = Vec::new();
+        let mut restore = false;
+        let mut visible_ids = Vec::new();
         ui.horizontal_wrapped(|ui| {
             if appearance::action_button(ui, "Back to Albums", Icon::Back, true, false).clicked() {
                 self.view = View::Albums;
             }
             ui.separator();
+            if appearance::action_button(ui, "Album details…", Icon::Pencil, true, false).clicked()
+            {
+                self.file_dialog = Some(file_browser::FileDialog::AlbumDetails {
+                    path: path.clone(),
+                    title: title.clone(),
+                    description: open.album.description.clone(),
+                });
+            }
             if appearance::action_button(
                 ui,
                 collection_action,
@@ -577,21 +900,30 @@ impl MyImageApp {
                 false,
             )
             .clicked();
-            egui::ComboBox::from_id_salt("album-layout")
-                .selected_text(open.album.layout.label())
-                .show_ui(ui, |ui| {
-                    for layout in Layout::ALL {
-                        if ui
-                            .selectable_label(open.album.layout == layout, layout.label())
-                            .clicked()
-                            && open.album.layout != layout
-                        {
-                            requested = Some(Change::Layout(layout));
+            if open.arranging {
+                egui::ComboBox::from_id_salt("album-layout")
+                    .selected_text(open.album.layout.label())
+                    .show_ui(ui, |ui| {
+                        for layout in Layout::ALL {
+                            if ui
+                                .selectable_label(open.album.layout == layout, layout.label())
+                                .clicked()
+                                && open.album.layout != layout
+                            {
+                                requested = Some(Change::Layout(layout));
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .on_hover_text("PDF layout");
+            }
         });
         ui.add_space(6.);
+        if !open.album.description.is_empty() {
+            ui.add(egui::Label::new(&open.album.description).truncate())
+                .on_hover_text(&open.album.description);
+            ui.add_space(4.);
+        }
         let collecting = self
             .settings
             .album_capture
@@ -615,13 +947,33 @@ impl MyImageApp {
         }
         let captures = open.album.captures();
         let placeholders = open.album.entries.len() - captures;
-        if captures + placeholders > 0 {
-            ui.weak(if placeholders == 0 {
-                format!("{captures} captures")
-            } else {
-                format!("{captures} captures · {placeholders} waiting")
-            });
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut open.arranging, false, "Browse by date");
+            ui.selectable_value(&mut open.arranging, true, "Arrange pages");
+            if captures + placeholders > 0 {
+                ui.weak(if placeholders == 0 {
+                    format!(
+                        "{captures} {}",
+                        if captures == 1 { "capture" } else { "captures" }
+                    )
+                } else {
+                    format!("{captures} captures · {placeholders} waiting")
+                });
+            }
+            if !open.arranging && !open.gallery.selected.is_empty() {
+                ui.separator();
+                ui.label(format!("{} selected", open.gallery.selected.len()));
+                restore =
+                    appearance::action_button(ui, "Move to Library", Icon::Library, true, true)
+                        .on_hover_text(
+                            "Return the selected captures to Library as editable projects",
+                        )
+                        .clicked();
+                if appearance::icon_button(ui, "Clear selection", Icon::Close).clicked() {
+                    open.gallery.clear();
+                }
+            }
+        });
         ui.separator();
         if let Some((id, title, note)) = &mut self.albums.details {
             let mut close = false;
@@ -690,7 +1042,7 @@ impl MyImageApp {
                     "Enable collecting, add a placeholder, or bring in an existing image."
                 });
             });
-        } else {
+        } else if open.arranging {
             let layout = open.album.layout;
             let minimum_width = 250.;
             let gap = ui.spacing().item_spacing.x;
@@ -710,16 +1062,14 @@ impl MyImageApp {
                     let width = ((ui.available_width() - gap * (columns - 1) as f32)
                         / columns as f32)
                         .max(100.);
-                    let mut visible_ids = Vec::new();
                     for row in visible_rows {
                         ui.horizontal(|ui| {
                             for index in
                                 row * columns..((row + 1) * columns).min(open.album.entries.len())
                             {
                                 let entry = &open.album.entries[index];
-                                visible_ids.push(entry.id);
-                                if entry.size.is_some() && !open.previews.contains_key(&entry.id) {
-                                    previews.push(entry.id);
+                                if entry.size.is_some() {
+                                    visible_ids.push(entry.id);
                                 }
                                 ui.push_id(entry.id, |ui| {
                                     let card = album_card(
@@ -751,13 +1101,36 @@ impl MyImageApp {
                             }
                         });
                     }
-                    // Preview textures are bounded by the viewport. Rescrolling
-                    // only decodes the small PNGs already stored in the album.
-                    if open.previews.len() > 48 {
-                        open.previews.retain(|id, _| visible_ids.contains(id));
-                    }
                 });
+        } else {
+            let (action, ids) = open.gallery.show(
+                ui,
+                &path,
+                &open.album.entries,
+                &open.previews,
+                self.settings.library.tile_size,
+            );
+            visible_ids = ids;
+            match action {
+                Some(gallery::Action::Open(id)) => open_entry = Some(id),
+                Some(gallery::Action::Details(id)) => {
+                    if let Some(entry) = open.album.entries.iter().find(|entry| entry.id == id) {
+                        self.albums.details = Some((id, entry.title.clone(), entry.note.clone()));
+                    }
+                }
+                Some(gallery::Action::MoveToLibrary) => restore = true,
+                None => {}
+            }
         }
+        // Keep offscreen previews bounded. The album already stores small PNGs for reloads.
+        if open.previews.len() > 48 {
+            open.previews.retain(|id, _| visible_ids.contains(id));
+        }
+        let previews: Vec<_> = visible_ids
+            .into_iter()
+            .filter(|id| !open.previews.contains_key(id))
+            .collect();
+        let move_ids = restore.then(|| open.gallery.selected.clone());
         if !previews.is_empty() && !self.albums.preview_loading {
             self.albums.preview_loading = true;
             let source = path.clone();
@@ -785,6 +1158,8 @@ impl MyImageApp {
         }
         if let Some(id) = open_entry {
             self.open_album_entry(ctx, path, id);
+        } else if let Some(ids) = move_ids {
+            self.file_dialog = Some(file_browser::FileDialog::MoveToLibrary { album: path, ids });
         } else if let Some(change) = requested {
             self.change_album(ctx, path, change);
         } else if import {
@@ -951,6 +1326,125 @@ mod tests {
         assert!(!app.busy);
     }
 
+    fn staged_move(ctx: &egui::Context, root: &Path) -> (MyImageApp, PathBuf, PathBuf) {
+        let mut app = MyImageApp::with_context(ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.output_dir = root.to_owned();
+        app.guide_open = false;
+        app.view = View::Library;
+        let (path, _) = album::create(root, "Destination", Layout::Walkthrough).unwrap();
+        let source = crate::project_store::capture(
+            Arc::new(image::RgbaImage::new(64, 48)),
+            root,
+            Local::now(),
+        )
+        .unwrap();
+        let receipt = album::MoveReceipt::stage_for_test(&path, &source);
+        std::fs::remove_file(&source).unwrap();
+        app.albums.undo_move = Some(UndoMove {
+            receipt,
+            favorites: Vec::new(),
+        });
+        (app, path, source)
+    }
+
+    #[test]
+    fn ctrl_z_and_cmd_z_restore_the_last_album_move_once() {
+        for modifiers in [
+            egui::Modifiers::CTRL,
+            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
+        ] {
+            let storage = tempfile::tempdir().unwrap();
+            let ctx = egui::Context::default();
+            let (mut app, path, source) = staged_move(&ctx, storage.path());
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Z,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| app.album_move_shortcut(ctx),
+            );
+            assert!(app.busy);
+            finish(&mut app, &ctx);
+            assert!(app.error.is_none(), "{:?}", app.error);
+            assert_eq!(
+                document::load_project(&source).unwrap().output_size(),
+                [64, 48]
+            );
+            assert_eq!(album::Reader::open(&path).unwrap().album.captures(), 0);
+            assert!(!app.can_undo_album_move());
+        }
+    }
+
+    #[test]
+    fn undo_survives_unrelated_changes_but_expires_if_the_moved_entry_changes() {
+        let storage = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let (mut app, path, _) = staged_move(&ctx, storage.path());
+        let updated = album::change(&path, Change::Placeholder).unwrap();
+        app.albums.apply(&path, updated, None);
+        assert!(app.can_undo_album_move());
+        let updated = album::change(
+            &path,
+            Change::Details {
+                id: 1,
+                title: "Changed".into(),
+                note: String::new(),
+            },
+        )
+        .unwrap();
+        app.albums.apply(&path, updated, None);
+        assert!(!app.can_undo_album_move());
+
+        let (mut app, path, _) = staged_move(&ctx, storage.path());
+        app.restore_album_projects(&ctx, path, BTreeSet::from([1]));
+        finish(&mut app, &ctx);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(!app.can_undo_album_move());
+    }
+
+    #[test]
+    fn long_album_move_status_leaves_the_undo_button_visible() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.status = format!("Moved 3 images to {}", "W".repeat(album::TITLE_LIMIT));
+        // The initial zoom pass overrides the first supplied screen rectangle.
+        let _ = ctx.run(Default::default(), |_| {});
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 80.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        app.album_move_status(ui);
+                    });
+                });
+            },
+        );
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let message = text(&app.status);
+        let undo = text("Undo move");
+        assert!(message.galley.elided);
+        assert!(message.pos.x + message.galley.size().x < undo.pos.x);
+        assert!(undo.pos.x + undo.galley.size().x <= 360.);
+    }
+
     #[test]
     fn captured_images_route_into_the_album_and_entry_edits_save_back_to_it() {
         let storage = tempfile::tempdir().unwrap();
@@ -1014,16 +1508,23 @@ mod tests {
             2
         );
         app.view = View::Albums;
-        app.change_album(&ctx, path.clone(), Change::Title("Renamed demo".into()));
+        app.change_album(
+            &ctx,
+            path.clone(),
+            Change::AlbumDetails {
+                title: "Renamed demo".into(),
+                description: "Screens from the demo".into(),
+            },
+        );
         finish(&mut app, &ctx);
         assert_eq!(
             app.settings.album_capture.selected(),
             Some((path.as_path(), "Renamed demo"))
         );
-        assert_eq!(
-            album::Reader::open(&path).unwrap().album.title,
-            "Renamed demo"
-        );
+        let reader = album::Reader::open(&path).unwrap();
+        assert_eq!(reader.album.title, "Renamed demo");
+        assert_eq!(reader.album.description, "Screens from the demo");
+        drop(reader);
         assert!(app.view == View::Albums);
         app.set_album_collection(&path, "Renamed demo", false, false);
         assert!(app.settings.album_capture.selected().is_none());
@@ -1068,6 +1569,7 @@ mod tests {
             title: "Destination".into(),
             note: String::new(),
             size: None,
+            captured_on: None,
         };
         let pointer = egui::pos2(100., 110.);
         let button = |pressed| egui::Event::PointerButton {

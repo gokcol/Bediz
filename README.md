@@ -157,9 +157,14 @@ Drawing tools remember their last-used styles and colors independently, includin
 
 Arrow and shape selections have a light, icon-only shortcut strip: color, vertical stroke-weight slider, line pattern, and either arrow endpoints or shape fill/outline. Popups use available space around the selection; advanced properties remain in the right inspector.
 
-Choose Cobalt Satin, Amber Enamel or Jade Graphite in **App menu → Settings**, then independently select Studio Color, Cobalt Duotone or Precision Outline icons. Preferences apply immediately and persist; tool positions stay familiar. Capture Now uses its own Pearl Compact finish: lighter graphite surfaces, violet accents, a quiet mode selector, aligned switches and a prominent red circular Capture button.
+Open **Calico → Settings** in the bottom-right corner. Bediz opens **Library** when you’re browsing the Library or albums, **Capture** from the Capture or video start screen, and **Workspace** elsewhere. Switch tabs at any time. Changes apply immediately and persist.
 
-**Settings → Pointer** offers Standard (default) and Calico. Calico includes a cat-accented arrow, open/closed grab paws, and matching crosshair, text, link, move, resize, status and zoom pointers. Precision hotspots stay exact; Fill keeps its bucket and selected color with a small cat accent. The same preference applies in the editor and capture controls. This UI artwork is excluded from image exports.
+- **Workspace** lets you choose Daylight, Night Studio or Linen, adjust interface size and pick Daylight colors.
+- **Tools** offers Studio Color, Cobalt Duotone or Precision Outline icons and two pointer styles.
+- **Capture** controls the Capture Now theme and whether Bediz starts at login.
+- **Library** offers five browsing layouts and a confirmation before moving files to Trash.
+
+**Settings → Tools → Pointer** offers Standard (default) and Calico. Calico includes a cat-accented arrow, open/closed grab paws, and matching crosshair, text, link, move, resize, status and zoom pointers. Precision hotspots stay exact. Fill keeps its bucket and selected color with a small cat accent. The same preference applies in the editor and capture controls. This UI artwork is excluded from image exports.
 
 Use the **Properties** icon on the editor ribbon to show or hide the right panel. The panel’s **X** closes it, and reopening brings back the selected section. Use the icons in the panel header to switch sections.
 
@@ -196,9 +201,9 @@ cargo run -- --background
 
 `--background` starts with the window hidden after the menu-bar/system-tray icon is available. It does not install a login item or startup service.
 
-**App menu → Settings → Start Bediz at login** is opt-in and off by default. It uses the macOS login-item service, the Microsoft Store startup task, or the current-user Windows startup entry. The displayed status comes from the operating system; opening Settings or installing an update never enables it.
+**Calico → Settings → Capture → Start Bediz at login** is opt-in and off by default. It uses the macOS login-item service, the Microsoft Store startup task, or the current-user Windows startup entry. The operating system supplies the displayed status. Opening Settings or installing an update never enables it.
 
-Startup status refreshes automatically when Settings opens, when you return from system settings and after changing the checkbox.
+Startup status refreshes automatically when you open the Capture tab, return from system settings or change the checkbox.
 
 **Background** keeps Bediz running for capture. On macOS, click its Dock icon or open the app again from Finder to restore the editor. **Open Editor** in the menu-bar/system-tray menu also restores it, including after using Capture Now.
 
@@ -216,7 +221,7 @@ Install the macOS release at `/Applications/Bediz.app`. Open that copy for every
 
 Home is the initial workspace and sits immediately before Editor. It provides the calico Open image, Capture, Paste image and Create chips plus Recents. Returning Home keeps the current document and its edits; Continue editing returns to that image. Opening another image still uses the normal unsaved-changes protection.
 
-The bottom-right calico App menu offers five interface sizes. Choose Small (90%), Normal (100%), Medium (107.5%), Large (115%), or Very Large (130%). Medium is the default for new settings. The choice applies immediately and persists across launches. Interface labels and controls scale together, independently of image pixels, exported dimensions, annotation text, and canvas pinch zoom.
+Open the bottom-right Calico menu and choose **Settings → Workspace → Interface size**. Choose Small (90%), Normal (100%), Medium (107.5%), Large (115%), or Very Large (130%). Medium is the default for new settings. The choice applies immediately and persists across launches. Interface labels and controls scale together, independently of image pixels, exported dimensions, annotation text, and canvas pinch zoom.
 
 The calico screen-capture cat is bundled as the macOS Applications/Finder icon and the running app's Dock/window icon. The original transparent artwork and generated icon assets are in `assets/branding`; `cargo run -p xtask -- icons` regenerates the assets on macOS.
 
@@ -256,7 +261,7 @@ Choose **After capture → Editor / Clipboard** in Capture settings, or use the 
 4. **Optional scrolling:** select a Region or Window, then choose **Scroll Capture** beside **Capture** and select **Vertical** or **Horizontal**. Your selection mode stays unchanged. Scroll down yourself in small steps, keeping at least half the previous content visible; Bediz collects the overlapping sections automatically. For multi-page PDFs, enable the viewer's **continuous scrolling** mode rather than jumping between pages. The controller shows a preview, **Done**, **Pause / Resume**, **Restart**, and **Cancel**. Selected areas retain their width; fixed top/bottom bars are included once instead of blocking the join. Whole-window captures trim fixed chrome. If alignment fails, scroll back a little and Resume; accepted sections remain intact. If no extra section was captured, Done explains this and offers **Resume** or **Keep visible area** instead of silently saving the first screen. Keep the window size and zoom unchanged. For wide content, choose **Horizontal** and pan left or right along the same rows. If you drift vertically, return to the last matched rows to continue. The preview keeps the accepted image. For a fixed sidebar or pinned columns, select just the moving content with **Region**.
 5. Captures save as PNG in the dated library and go to the chosen destination: Editor or Clipboard. Include pointer uses the native cursor with its hotspot; turn it off for clean screenshots. Scrolling capture omits the pointer to keep it out of stitched content. Scrolling captures are bounded to 32,768 pixels per side and 100 megapixels.
 
-Bediz registers one capture shortcut. On macOS, it resolves the typing key from the keyboard layout active at startup. Finder can use Command + Shift + . to show or hide hidden files. Capture starts on key release to avoid repeat captures.
+Bediz registers one capture shortcut. On macOS, it resolves the typing key from the keyboard layout active at startup. Finder can use Command + Shift + . to show or hide hidden files. Capture starts as soon as you press the shortcut. Holding it down starts only one capture. Release the key to use it again.
 
 The chosen display is used for shortcut captures, independently of the mouse position. If it is unavailable when displays are refreshed, Bediz selects the primary display or the first available display. Use **Refresh displays** after changing your monitor setup.
 
@@ -565,11 +570,15 @@ cargo run -- --demo
 
 See [release validation](docs/RELEASE-VALIDATION.md) for the manual desktop checks and verification record.
 
-On an unlocked Mac, the graphical capture-memory test takes five real screen captures in an isolated temporary library and checks that Metal display buffers return to the editor baseline after each one. Build a debug app with a Developer ID signing identity using `cargo run -p xtask -- bundle --debug`, grant that app Screen Recording access, and run `cargo test --locked --test macos_capture_buffers -- --ignored --nocapture`. Set `BEDIZ_CAPTURE_TEST_APP` if the signed bundle is outside `target/bundle/debug/Bediz.app`.
+On an unlocked Mac, the graphical memory test sends five capture commands to a signed debug build. It reports the time from each command to the native overlay becoming visible. This excludes physical keyboard input. It takes real screenshots, simulates a Region drag inside each overlay and stores the results in a temporary library. It measures resident Metal buffers while the editor is hidden and checks twice that they return to baseline after each capture. At most three editor buffers may remain. Build a debug app with a Developer ID signing identity using `cargo run -p xtask -- bundle --debug`, grant that app Screen Recording access, and run `cargo test --locked --test macos_capture_buffers -- --ignored --nocapture`. Set `BEDIZ_CAPTURE_TEST_APP` if the signed bundle is outside `target/bundle/debug/Bediz.app`.
+
+For a timing check, build the signed debug bundle with `CARGO_PROFILE_DEV_OPT_LEVEL=2`. Run the same graphical test with `BEDIZ_CAPTURE_MAX_MS=800` to flag any individual capture that takes longer than 800 ms to show the overlay. Leave this variable unset when testing buffer use with unoptimized builds.
 
 ### Play with Calico
 
-Open the bottom-right calico App menu and choose **Play with Calico** for a five-second surprise: running, hopping, zoomies, peeking or chasing yarn. Each play chooses a different act. Press Escape to stop early. The mascot is an input-transparent window overlay; it never becomes part of your image, clipboard or exports. Starting capture, hiding the app or opening a modal stops the animation. Menu items have matching contextual icons.
+Open the bottom-right Calico menu and choose **Play with Calico** for a five-second surprise. Each round shuffles through ten scenes. To play a favorite directly, open the filmstrip beside the button and pick Butterfly chase, Instant photo, Box surprise, Skateboard, Balloon ride, Yarn dash, Bunny hops, In orbit, Peekaboo or Zoomies.
+
+Press **Esc** to stop early. You can keep editing while Calico plays. The animation stays out of images, clipboard copies and exports. Starting a capture, hiding Bediz or opening a dialog stops the animation.
 
 ## Releases, installation and updates
 

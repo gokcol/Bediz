@@ -16,6 +16,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 pub(crate) const EXTENSION: &str = "bedizalbum";
 pub(crate) const TITLE_LIMIT: usize = 120;
 pub(crate) const NOTE_LIMIT: usize = 360;
+pub(crate) const DESCRIPTION_LIMIT: usize = 500;
 const MAX_ENTRIES: usize = 1000;
 const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
 const MAX_PREVIEW: u64 = 1024 * 1024;
@@ -232,12 +233,20 @@ impl PageLayout {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {
     pub(crate) id: u64,
     pub(crate) title: String,
     pub(crate) note: String,
     pub(crate) size: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) captured_on: Option<String>,
+}
+
+impl Entry {
+    pub(crate) fn capture_date(&self) -> Option<chrono::NaiveDate> {
+        chrono::NaiveDate::parse_from_str(self.captured_on.as_deref()?, "%Y-%m-%d").ok()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -245,6 +254,8 @@ pub(crate) struct Album {
     version: u32,
     next_id: u64,
     pub(crate) title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) description: String,
     pub(crate) layout: Layout,
     pub(crate) entries: Vec<Entry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -253,7 +264,10 @@ pub(crate) struct Album {
 
 pub(crate) enum Change {
     Placeholder,
-    Title(String),
+    AlbumDetails {
+        title: String,
+        description: String,
+    },
     Details {
         id: u64,
         title: String,
@@ -320,6 +334,7 @@ impl Album {
             title: title(proposed_title, &format!("{noun} {id}")),
             note: String::new(),
             size: None,
+            captured_on: None,
         });
         Ok(index)
     }
@@ -382,12 +397,15 @@ impl Reader {
         if album.entries.len() > MAX_ENTRIES
             || album.next_id == 0
             || !valid_text(&album.title, TITLE_LIMIT)
+            || !valid_text(&album.description, DESCRIPTION_LIMIT)
             || album.entries.iter().any(|entry| {
                 entry.id == 0
                     || entry.id >= album.next_id
                     || !ids.insert(entry.id)
                     || !valid_text(&entry.title, TITLE_LIMIT)
                     || !valid_text(&entry.note, NOTE_LIMIT)
+                    || (entry.captured_on.is_some()
+                        && (entry.size.is_none() || entry.capture_date().is_none()))
             })
         {
             return Err("The album contains invalid entry details.".into());
@@ -528,31 +546,16 @@ pub(crate) fn create(
         version: 1,
         next_id: 1,
         title: title(name, "Untitled album"),
+        description: String::new(),
         layout,
         entries: Vec::new(),
         moved_projects: BTreeMap::new(),
     };
-    let mut stem = String::new();
-    for character in album
-        .title
-        .chars()
-        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
-    {
-        if stem.len() + character.len_utf8() > 160 {
-            break;
-        }
-        stem.push(character);
-    }
-    let stem = stem.trim().trim_matches('.');
-    let stem = if stem.is_empty() {
-        "Untitled album"
-    } else {
-        stem
-    };
+    let stem = file_stem(&album.title, "Untitled album");
     let mut file = temporary(folder, &mut album, None, None, |_, _, _| Ok(()))?;
     for index in 0..10000 {
         let label = if index == 0 {
-            stem.to_owned()
+            stem.clone()
         } else {
             format!("{stem} ({index})")
         };
@@ -565,6 +568,25 @@ pub(crate) fn create(
         }
     }
     Err("Could not choose a unique album filename.".into())
+}
+
+fn file_stem(title: &str, fallback: &str) -> String {
+    let mut stem = String::new();
+    for character in title
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
+    {
+        if stem.len() + character.len_utf8() > 160 {
+            break;
+        }
+        stem.push(character);
+    }
+    let stem = stem.trim().trim_matches('.').trim();
+    if stem.is_empty() {
+        fallback.into()
+    } else {
+        stem.into()
+    }
 }
 
 fn publish(
@@ -592,10 +614,12 @@ pub(crate) fn append(
     path: &Path,
     document: &Document,
     proposed_title: &str,
+    captured_on: Option<chrono::NaiveDate>,
 ) -> Result<Album, String> {
     let mut reader = Reader::open(path)?;
     let entry = reader.album.capture_slot(proposed_title)?;
     entry.size = Some(document.output_size());
+    entry.captured_on = captured_on.map(|date| date.to_string());
     let id = entry.id;
     publish(path, reader, Some((id, document)))
 }
@@ -616,7 +640,13 @@ pub(crate) fn change(path: &Path, change: Change) -> Result<Album, String> {
         Change::Placeholder => {
             album.add_empty("")?;
         }
-        Change::Title(name) => album.title = title(&name, &album.title),
+        Change::AlbumDetails {
+            title: name,
+            description,
+        } => {
+            album.title = title(&name, &album.title);
+            album.description = description.trim().chars().take(DESCRIPTION_LIMIT).collect();
+        }
         Change::Details {
             id,
             title: name,
@@ -647,7 +677,9 @@ pub(crate) fn change(path: &Path, change: Change) -> Result<Album, String> {
 
 #[path = "album_move.rs"]
 mod library_move;
-pub(crate) use library_move::move_projects;
+pub(crate) use library_move::{
+    MoveOutcome, MoveReceipt, move_projects, restore_projects, undo_move,
+};
 
 #[path = "album_pdf.rs"]
 mod pdf;
@@ -726,10 +758,10 @@ mod tests {
         .unwrap();
         let red = capture([240, 31, 30, 255]);
         let blue = capture([30, 61, 244, 255]);
-        let first = append(&path, &red, "").unwrap();
+        let first = append(&path, &red, "", None).unwrap();
         assert_eq!(first.entries[0].title, "İlk adım");
         assert_eq!(first.entries[0].note, "Ekranı açın");
-        let second = append(&path, &blue, "").unwrap().entries[1].id;
+        let second = append(&path, &blue, "", None).unwrap().entries[1].id;
         change(
             &path,
             Change::Move {
@@ -767,11 +799,11 @@ mod tests {
     fn failed_entry_write_preserves_the_published_album() {
         let temp = tempfile::tempdir().unwrap();
         let (path, _) = create(temp.path(), "Failure", Layout::Walkthrough).unwrap();
-        append(&path, &capture([255; 4]), "").unwrap();
+        append(&path, &capture([255; 4]), "", None).unwrap();
         let before = fs::read(&path).unwrap();
         let mut invalid = capture([0; 4]);
         invalid.image = Arc::new(RgbaImage::new(0, 0));
-        assert!(append(&path, &invalid, "").is_err());
+        assert!(append(&path, &invalid, "", None).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 
@@ -780,7 +812,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (path, _) = create(temp.path(), "Field notes", Layout::ContactSheet).unwrap();
         for _ in 0..5 {
-            append(&path, &capture([86, 150, 174, 255]), "").unwrap();
+            append(&path, &capture([86, 150, 174, 255]), "", None).unwrap();
         }
         let pdf = temp.path().join("Field notes.pdf");
         export_pdf(&path, &pdf).unwrap();
@@ -799,7 +831,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (path, _) = create(temp.path(), "Release notes", Layout::Walkthrough).unwrap();
         let image = capture([86, 150, 174, 255]);
-        let id = append(&path, &image, "Original capture").unwrap().entries[0].id;
+        let id = append(&path, &image, "Original capture", None)
+            .unwrap()
+            .entries[0]
+            .id;
         for _ in 1..7 {
             change(&path, Change::Placeholder).unwrap();
         }

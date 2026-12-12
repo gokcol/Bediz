@@ -105,6 +105,16 @@ pub enum TileSize {
     Large,
 }
 
+impl TileSize {
+    pub(crate) fn card_size(self) -> (f32, f32) {
+        match self {
+            Self::Small => (148., 150.),
+            Self::Medium => (200., 194.),
+            Self::Large => (270., 248.),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BrowserPreferences {
@@ -162,7 +172,7 @@ pub fn sort_entries(
     };
     if sort == SortBy::Name {
         // Cache normalized names once instead of allocating in every comparison.
-        indices.sort_by_cached_key(|&i| (entries[i].name.to_lowercase(), entries[i].path.clone()));
+        indices.sort_by_cached_key(|&i| (entries[i].name.to_lowercase(), &entries[i].path));
         if descending {
             indices.reverse();
         }
@@ -187,6 +197,7 @@ pub struct Thumbnail {
 
 pub struct AlbumSummary {
     pub title: String,
+    pub description: String,
     pub captures: usize,
     pub entries: usize,
 }
@@ -376,7 +387,7 @@ pub(crate) fn entry_kind(path: &Path) -> Option<EntryKind> {
     }
 }
 
-fn capture_date(root: &Path, path: &Path) -> Option<NaiveDate> {
+pub(crate) fn capture_date(root: &Path, path: &Path) -> Option<NaiveDate> {
     let mut components = path.strip_prefix(root).ok()?.components();
     fn number(component: Component<'_>, length: usize) -> Option<u32> {
         let value = component.as_os_str().to_str()?;
@@ -432,6 +443,7 @@ pub(crate) fn thumbnail_at(
             let mut reader = crate::album::Reader::open(&entry.path)?;
             let album = Some(AlbumSummary {
                 title: reader.album.title.clone(),
+                description: reader.album.description.clone(),
                 captures: reader.album.captures(),
                 entries: reader.album.entries.len(),
             });

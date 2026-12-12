@@ -79,14 +79,16 @@ impl Stitcher {
         }
         let stable = self
             .pending
-            .as_ref()
-            .is_some_and(|old| similar_frame(old, &frame));
-        self.pending = Some(frame.clone());
+            .take()
+            .is_some_and(|old| similar_frame(&old, &frame));
         let result = if self.panorama.is_some() {
             self.join_panorama(&frame, pan, None)
         } else {
             self.join_window(&frame)
         };
+        // The overlap checks only borrow this sample. Keep its existing buffer
+        // for the next stability check, even when alignment failed.
+        self.pending = Some(frame);
         if result.is_err() && !stable {
             Ok(false)
         } else {
@@ -707,7 +709,9 @@ mod tests {
         let before = stitch.image.clone();
         let unrelated = RgbaImage::from_pixel(280, 480, image::Rgba([255, 255, 255, 255]));
         assert!(!stitch.observe_window(unrelated.clone()).unwrap());
+        let buffer = unrelated.as_raw().as_ptr();
         assert!(stitch.observe_window(unrelated).is_err());
+        assert_eq!(stitch.pending.as_ref().unwrap().as_raw().as_ptr(), buffer);
         assert_eq!(stitch.image, before);
         assert!(stitch.observe_window(frame(450)).unwrap());
         assert!(stitch.observe_window(RgbaImage::new(200, 300)).is_err());

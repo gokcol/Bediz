@@ -12,6 +12,7 @@ fn real_captures_release_display_buffers() {
     let mut child = std::process::Command::new(app.join("Contents/MacOS/Bediz"))
         .arg("--demo")
         .env("BEDIZ_CAPTURE_TEST_DIR", scratch.path())
+        .env("MYIMAGE_RECOVERY_DIR", scratch.path().join("recovery"))
         .spawn()
         .expect("Launch the signed debug Bediz bundle");
     let deadline = Instant::now() + Duration::from_secs(75);

@@ -444,15 +444,10 @@ impl MyImageApp {
             ui.weak("Preparing annotations…");
         }
         ui.separator();
-        appearance::input_scope(ui, can_send, !reference.editor.has_dialog(), |ui| {
-            ui.horizontal(|ui| {
-                reference
-                    .editor
-                    .toolbar(ui, &mut reference.document, &mut reference.history)
-            });
-        });
-        ui.separator();
         ui.add_enabled_ui(!busy && !reference.confirm_cancel, |ui| {
+            reference
+                .editor
+                .workspace_tools(ui, &mut reference.document, &mut reference.history);
             reference.editor.ui(
                 ui,
                 &mut reference.document,

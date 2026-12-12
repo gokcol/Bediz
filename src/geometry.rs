@@ -448,6 +448,11 @@ impl ImageGeometry {
     pub fn apply(self, original: &RgbaImage) -> Result<RgbaImage, String> {
         let dimensions = [original.width(), original.height()];
         self.validate(dimensions)?;
+        if self == Self::default() {
+            // Most captures have no transform. Preserve all channels, including
+            // color under transparent pixels, without remapping each coordinate.
+            return Ok(original.clone());
+        }
         if self.canvas.is_some() {
             let (pixels, geometry) = crate::canvas::prepare_image(original, self)?;
             return geometry.apply(&pixels);
