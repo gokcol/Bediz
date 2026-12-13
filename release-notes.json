@@ -16,6 +16,6 @@
   ],
   "windows": [
     "Press Ctrl+Shift+A to select every annotation. Ctrl+A selects the image when the canvas has focus.",
-    "Windows video capture and playback are experimental and may not work properly on all devices."
+    "Record a display or up to four windows in one MP4. Play it back in Bediz and pause on any frame to add timed annotations."
   ]
 }

@@ -4,7 +4,7 @@ Capture screenshots, record video, and annotate images or paused video frames on
 
 [Download Bediz for Mac and Windows](https://github.com/gokcol/Bediz/releases/latest). Downloads include a Developer ID signed and notarized DMG or ZIP for Mac Apple Silicon and a Setup installer or portable ZIP for Windows x64.
 
-[Get Bediz from Microsoft Store](https://apps.microsoft.com/detail/9PL3HWB23J38). Windows video capture and playback are experimental and may not work properly on all devices.
+[Get Bediz from Microsoft Store](https://apps.microsoft.com/detail/9PL3HWB23J38). Record a display or up to four windows in one MP4, then play it back and annotate individual frames in Bediz.
 
 ## New in Bediz 4.5
 
