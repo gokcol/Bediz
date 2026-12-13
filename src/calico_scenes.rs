@@ -82,15 +82,16 @@ pub(super) fn butterfly(p: &Painter, bounds: Rect, t: f32) {
         );
     let bug = flight.lerp(cat + vec2(29., -47.), land);
     let look = (bug - cat - vec2(29., -15.)).normalized() * 1.9;
-    if (0.21..=0.82).contains(&t) {
+    let over_target = (0.21..=0.82).contains(&t);
+    if over_target {
         shadow(p, Pos2::new(cat.x, base.y + 42.), 42. - 17. * leap);
     }
     let pose = if leap > 0. {
         Pose::Pounce(leap)
-    } else if t < 0.21 || t > 0.82 {
-        Pose::Run
-    } else {
+    } else if over_target {
         Pose::Perch
+    } else {
+        Pose::Run
     };
     paint_cat(p, cat, 1., t * 5., pose, look);
     let flap = 0.36 + 0.64 * (TAU * t * 14.).sin().abs();

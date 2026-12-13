@@ -555,11 +555,7 @@ impl EditorState {
             .collect();
         if labeled {
             let strip = step * (visible.len() + 1) as f32;
-            ui.add_space(
-                ((extent - strip) * 0.5 - inspector_panel::TOGGLE_WIDTH)
-                    .max(0.)
-                    .min(160.),
-            );
+            ui.add_space(((extent - strip) * 0.5 - inspector_panel::TOGGLE_WIDTH).clamp(0., 160.));
         }
         for &(tool, label, hint) in &visible {
             if tool_button(
