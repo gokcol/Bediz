@@ -482,17 +482,20 @@ impl MyImageApp {
         {
             return;
         }
-        let undo = ctx.input_mut(|input| {
+        if Self::take_browser_undo(ctx) {
+            self.undo_album_move(ctx);
+        }
+    }
+
+    pub(super) fn take_browser_undo(ctx: &egui::Context) -> bool {
+        ctx.input_mut(|input| {
             let before = input.events.len();
             input.events.retain(|event| {
                 !matches!(event, egui::Event::Key { key: egui::Key::Z, pressed: true, repeat: false, modifiers, .. }
                     if (modifiers.ctrl || modifiers.command || modifiers.mac_cmd) && !modifiers.shift && !modifiers.alt)
             });
             input.events.len() != before
-        });
-        if undo {
-            self.undo_album_move(ctx);
-        }
+        })
     }
 
     fn export_album_pdf(&mut self, ctx: &egui::Context, path: PathBuf, title: &str) {
@@ -728,6 +731,7 @@ impl MyImageApp {
                     .cloned()
                     .collect();
                 self.file_operation_finished(ctx, files);
+                self.undo_trash = None;
                 self.album_changed(&path, album, None);
                 self.albums.undo_move = Some(UndoMove { receipt, favorites });
                 if let Some(error) = self.error.take() {

@@ -34,8 +34,12 @@ mod browser;
 mod desk;
 #[path = "library_gallery.rs"]
 mod gallery;
+#[path = "quick_peek.rs"]
+mod quick_peek;
 #[path = "library_selection.rs"]
 mod selection;
+#[path = "recent_strip.rs"]
+mod strip;
 use browser::{Collection, Location};
 use selection::FileSelection;
 
@@ -226,6 +230,10 @@ pub struct LibraryPanel {
     marquee: Option<selection::Marquee>,
     recent_selection: FileSelection,
     recent_scroll_to: Option<PathBuf>,
+    recent_filter: strip::Filter,
+    peek: quick_peek::QuickPeek,
+    peek_hover: Option<Rect>,
+    peek_target: Option<PathBuf>,
     pending: HashSet<PathBuf>,
     outdated_previews: HashSet<PathBuf>,
     preserve_scan_scroll: bool,
@@ -269,6 +277,10 @@ impl Default for LibraryPanel {
             marquee: None,
             recent_selection: FileSelection::default(),
             recent_scroll_to: None,
+            recent_filter: Default::default(),
+            peek: Default::default(),
+            peek_hover: None,
+            peek_target: None,
             pending: HashSet::new(),
             outdated_previews: HashSet::new(),
             preserve_scan_scroll: false,
@@ -440,6 +452,11 @@ impl LibraryPanel {
                 {
                     self.refresh();
                 }
+                if *open {
+                    appearance::input_scope(ui, enabled, keep_appearance, |ui| {
+                        self.strip_filters(ui);
+                    });
+                }
             });
         });
         chosen
@@ -453,18 +470,25 @@ impl LibraryPanel {
         active: Option<&Path>,
         dirty: bool,
     ) -> Option<LibraryAction> {
-        self.update_index(ui.ctx(), root);
-        let order = self.recent_paths(paths);
-        self.check_paths(ui.ctx(), &order);
+        // Keep the strip stable while a file operation owns it. A background
+        // missing-file reply must not remove the active item before Trash
+        // uses its position to choose the next thumbnail.
+        if ui.is_enabled() {
+            self.update_index(ui.ctx(), root);
+        }
+        let order = self.visible_recents(paths);
+        if ui.is_enabled() {
+            self.check_paths(ui.ctx(), &order);
+        }
         self.recent_selection.retain(&order);
         let mut chosen = None;
         egui::ScrollArea::horizontal()
-            .id_salt("recent-captures-strip")
+            .id_salt(("recent-captures-strip", self.recent_filter))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.;
                     if order.is_empty() {
-                        ui.weak("Recent projects appear here as you open or save them.");
+                        self.empty_strip(ui);
                     }
                     for path in &order {
                         let (rect, response) =
@@ -488,6 +512,7 @@ impl LibraryPanel {
                             continue;
                         }
                         let is_active = active == Some(path.as_path());
+                        let peeking = self.peek_at(&response, path);
                         let normal_click = self.item_interaction(ui, &response, path, true, &order);
                         let selected = self.recent_selection.paths.contains(path);
                         if normal_click && !is_active {
@@ -496,32 +521,7 @@ impl LibraryPanel {
                         let recording = library::is_recording(path);
                         if !ui.input(|i| i.modifiers.ctrl) {
                             response.context_menu(|ui| {
-                                if recording {
-                                    for (label, icon, action) in [
-                                        (
-                                            "Play recording",
-                                            appearance::Icon::Play,
-                                            LibraryAction::Open(path.clone()),
-                                        ),
-                                        (
-                                            "Reveal in Finder",
-                                            appearance::Icon::Open,
-                                            LibraryAction::Reveal(path.clone()),
-                                        ),
-                                        (
-                                            "Move to Trash…",
-                                            appearance::Icon::Trash,
-                                            LibraryAction::Trash(vec![path.clone()]),
-                                        ),
-                                    ] {
-                                        if appearance::action_button(ui, label, icon, true, false)
-                                            .clicked()
-                                        {
-                                            chosen = Some(action);
-                                            ui.close();
-                                        }
-                                    }
-                                } else if let Some(a) = self.file_menu(ui, path, true) {
+                                if let Some(a) = self.file_menu(ui, path, true) {
                                     chosen = Some(a);
                                 }
                             });
@@ -610,7 +610,7 @@ impl LibraryPanel {
                             ui.painter().text(
                                 badge.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "MP4",
+                                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mov")) { "MOV" } else { "MP4" },
                                 FontId::proportional(9.),
                                 Color32::WHITE,
                             );
@@ -652,10 +652,12 @@ impl LibraryPanel {
                                 appearance::palette(ui.ctx()).accent,
                             );
                         }
-                        response.on_hover_text(format!(
-                            "{}\nCtrl/⌘-click to select · Right-click for actions",
-                            path.display()
-                        ));
+                        if !peeking {
+                            response.on_hover_text(format!(
+                                "{}\nHold Space for Quick Peek\nCtrl/⌘-click to select · Right-click for actions",
+                                path.display()
+                            ));
+                        }
                     }
                 });
             });
@@ -746,6 +748,7 @@ impl LibraryPanel {
     }
 
     pub fn refresh(&mut self) {
+        self.clear_peek();
         self.desk.clear();
         self.cancel_marquee();
         self.generation.fetch_add(1, Ordering::Relaxed);

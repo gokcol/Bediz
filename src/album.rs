@@ -110,6 +110,20 @@ impl CapturePreferences {
         }
     }
 
+    pub(crate) fn restore_destination(&mut self, saved: &Self, path: &Path) {
+        if self.albums.contains_key(path) {
+            return;
+        }
+        if let Some(album) = saved.albums.get(path) {
+            if !self.set_ready(path, &album.title, album.ready) {
+                self.set_ready(path, &album.title, false);
+            }
+            if self.selected.is_none() && saved.selected.as_deref() == Some(path) {
+                self.choose(Some(path));
+            }
+        }
+    }
+
     pub(crate) fn remap(&mut self, mut rename: impl FnMut(&mut PathBuf)) {
         if let Some(selected) = &mut self.selected {
             rename(selected);

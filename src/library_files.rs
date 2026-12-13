@@ -3,6 +3,9 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+#[path = "library_trash.rs"]
+mod trash_undo;
+pub(crate) use trash_undo::TrashUndo;
 #[derive(Clone)]
 pub enum Operation {
     Trash(Vec<PathBuf>),
@@ -24,6 +27,7 @@ pub struct Outcome {
     pub renamed: Vec<(PathBuf, PathBuf)>,
     pub created: Vec<PathBuf>,
     pub errors: Vec<String>,
+    pub(crate) undo_trash: Option<TrashUndo>,
 }
 pub fn is_missing(path: &Path) -> bool {
     // Permission errors and unreadable/corrupt files must remain visible.
@@ -114,6 +118,29 @@ fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 pub fn run(operation: Operation) -> Outcome {
+    run_with(operation, false, trash)
+}
+
+/// Only interactive deletions should offer Undo. Migration and album moves
+/// have separate recovery semantics and must not create another undo action.
+pub fn run_with_undo(operation: Operation) -> Outcome {
+    run_with(operation, true, trash)
+}
+
+#[cfg(test)]
+pub(crate) fn trash_for_test(paths: Vec<PathBuf>, directory: &Path) -> Outcome {
+    run_with(Operation::Trash(paths), true, |path| {
+        let target = directory.join(path.file_name().unwrap());
+        assert!(!target.exists());
+        fs::rename(path, target).map_err(|e| e.to_string())
+    })
+}
+
+fn run_with(
+    operation: Operation,
+    keep_undo: bool,
+    move_to_trash: impl Fn(&Path) -> Result<(), String>,
+) -> Outcome {
     let mut outcome = Outcome::default();
     for path in operation
         .paths()
@@ -125,7 +152,15 @@ pub fn run(operation: Operation) -> Outcome {
             continue;
         }
         let result = regular_file(&path).and_then(|_| match &operation {
-            Operation::Trash(_) => trash(&path).map(|_| outcome.removed.push(path.clone())),
+            Operation::Trash(_) => {
+                let held = keep_undo.then(|| trash_undo::HeldFile::open(&path));
+                move_to_trash(&path)?;
+                if let Some(Ok(file)) = held {
+                    outcome.undo_trash.get_or_insert_default().push(file);
+                }
+                outcome.removed.push(path.clone());
+                Ok(())
+            }
             Operation::Duplicate(_) => duplicate(&path).map(|p| outcome.created.push(p)),
             Operation::Rename(_, name) => {
                 rename(&path, name).map(|p| outcome.renamed.push((path.clone(), p)))
@@ -137,6 +172,15 @@ pub fn run(operation: Operation) -> Outcome {
             } else {
                 outcome.errors.push(format!("{}: {e}", path.display()));
             }
+        }
+    }
+    if keep_undo {
+        let unavailable =
+            outcome.removed.len() - outcome.undo_trash.as_ref().map_or(0, TrashUndo::len);
+        if unavailable > 0 {
+            outcome.errors.push(format!(
+                "Use the system Trash or Recycle Bin to restore {unavailable} file(s) unavailable for Undo."
+            ));
         }
     }
     outcome

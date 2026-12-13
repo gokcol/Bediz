@@ -36,7 +36,7 @@ pub(super) enum FileDialog {
     Info(PathBuf),
 }
 impl MyImageApp {
-    fn leave_unavailable_video(&mut self, paths: &[PathBuf]) {
+    fn leave_unavailable_video(&mut self, paths: &[PathBuf], fallback: View) -> bool {
         if self.video_workspace_active()
             && !self.editing_video_frame()
             && self
@@ -45,8 +45,10 @@ impl MyImageApp {
                 .is_some_and(|path| paths.contains(path))
         {
             // The hidden session can still save any pending video edits.
-            self.view = View::VideoStart;
+            self.view = fallback;
+            return true;
         }
+        false
     }
 
     pub(super) fn sync_library_references(&mut self) {
@@ -54,7 +56,7 @@ impl MyImageApp {
         if !missing.is_empty() {
             self.settings.recent_files.retain(|p| !missing.contains(p));
             self.settings.album_capture.forget(&missing);
-            self.leave_unavailable_video(&missing);
+            self.leave_unavailable_video(&missing, View::VideoStart);
             if self.albums.forget(&missing) && self.view == View::Album {
                 self.view = View::Albums;
             }
@@ -143,6 +145,7 @@ impl MyImageApp {
             prepared.remap(path);
         }
         self.albums.remap(&prepared);
+        self.undo_trash = None;
         self.settings = next;
         self.library = LibraryPanel::with_preferences(self.settings.library.clone());
         if let Some(loader) = &self.image_loader {
@@ -265,12 +268,15 @@ impl MyImageApp {
         let tx = self.work_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(WorkEvent::Files(library_files::run(op)));
+            let _ = tx.send(WorkEvent::Files(library_files::run_with_undo(op)));
             ctx.request_repaint();
         });
     }
-    pub(super) fn file_operation_finished(&mut self, ctx: &egui::Context, result: Outcome) {
+    pub(super) fn file_operation_finished(&mut self, ctx: &egui::Context, mut result: Outcome) {
         self.busy = false;
+        if let Some(receipt) = result.undo_trash.take() {
+            self.offer_trash_undo(ctx, receipt, &result.removed);
+        }
         let removed_active = result
             .removed
             .iter()
@@ -281,20 +287,23 @@ impl MyImageApp {
             .chain(&result.missing)
             .cloned()
             .collect();
-        self.leave_unavailable_video(&removed);
+        // Use the visible item as the pivot before pruning the strip. A video
+        // can have a different image still open behind it in the editor.
+        let active = if self.leave_unavailable_video(&result.removed, View::Editor) {
+            self.video_path.as_ref()
+        } else if removed_active && self.view == View::Editor {
+            self.project_path.as_ref().or(self.last_path.as_ref())
+        } else {
+            None
+        };
+        self.remaining_recents_after_trash = active
+            .filter(|_| !self.quit_after_work)
+            .map(|path| self.recents_after_trash(path, &removed));
+        self.leave_unavailable_video(&result.missing, View::VideoStart);
         self.settings.album_capture.forget(&removed);
         if self.albums.forget(&removed) && self.view == View::Album {
             self.view = View::Albums;
         }
-        self.remaining_recents_after_trash =
-            if removed_active && self.view == View::Editor && !self.quit_after_work {
-                self.project_path
-                    .as_ref()
-                    .or(self.last_path.as_ref())
-                    .map(|active| self.recents_after_trash(active, &removed))
-            } else {
-                None
-            };
         if removed_active {
             self.clear_current_image();
         }

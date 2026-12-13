@@ -101,6 +101,7 @@ enum WorkEvent {
     ClipboardImage(Result<image::RgbaImage, String>),
     FileCopied(PathBuf, Result<[u32; 2], String>),
     Files(crate::library_files::Outcome),
+    TrashRestored(Box<trash_history::Restored>),
     StoragePrepared(Result<crate::storage_move::PreparedMove, String>),
     StorageProgress(usize, usize),
     StorageFinished(usize, Vec<String>),
@@ -128,6 +129,8 @@ mod recent_history;
 mod recovery_ui;
 #[path = "save_dialog.rs"]
 mod save_dialog;
+#[path = "trash_history.rs"]
+mod trash_history;
 use file_browser::FileDialog;
 
 #[derive(Clone)]
@@ -270,6 +273,7 @@ pub struct MyImageApp {
     library: LibraryPanel,
     image_loader: Option<crate::image_loading::Loader>,
     remaining_recents_after_trash: Option<std::collections::VecDeque<PathBuf>>,
+    undo_trash: Option<trash_history::Undo>,
     create_panel: crate::templates::CreatePanel,
     albums: album_workspace::State,
     draft_title: String,
@@ -438,6 +442,7 @@ impl MyImageApp {
             library,
             image_loader: None,
             remaining_recents_after_trash: None,
+            undo_trash: None,
             create_panel: Default::default(),
             albums: Default::default(),
             draft_title: "Untitled image".into(),
@@ -1503,6 +1508,12 @@ impl MyImageApp {
                         self.request_quit(ctx);
                     }
                 }
+                WorkEvent::TrashRestored(result) => {
+                    self.trash_restored(*result);
+                    if std::mem::take(&mut self.quit_after_work) {
+                        self.request_quit(ctx);
+                    }
+                }
                 WorkEvent::ClipboardImage(result) => {
                     self.busy = false;
                     match result {
@@ -1713,9 +1724,7 @@ impl MyImageApp {
                     self.busy = false;
                     self.opening_image = false;
                     self.open_transition.clear();
-                    self.settings.recent_files.retain(|p| p != &path);
-                    self.library.files_removed(std::slice::from_ref(&path));
-                    self.sync_library_references();
+                    self.forget_missing_recent(&path);
                     if self.remaining_recents_after_trash.is_none() {
                         self.error = None;
                     }
@@ -2614,14 +2623,22 @@ impl eframe::App for MyImageApp {
         if self.demo && capture_buffer_test::output_dir().is_some() {
             capture_buffer_test::advance(self, ctx);
         }
+        let peeking = self.library.finish_peek(ctx);
         if self.video_path.is_some() {
-            let obstructed = !self.workspace_unobscured()
+            let obstructed = peeking
+                || !self.workspace_unobscured()
                 || egui::Popup::is_any_open(ctx)
                 || ctx.memory(|memory| memory.top_modal_layer().is_some())
                 || ctx.input(|input| !input.raw.hovered_files.is_empty());
             let bounds = self.video_bounds.filter(|_| !obstructed);
             #[cfg(target_os = "macos")]
-            video_session::layout(frame, ctx, bounds, self.video_bounds.is_none());
+            video_session::layout(
+                frame,
+                ctx,
+                bounds,
+                self.video_bounds.is_none(),
+                self.library.over_thumbnail(),
+            );
             #[cfg(target_os = "windows")]
             self.layout_windows_video(ctx, frame, bounds);
         }
@@ -2630,6 +2647,9 @@ impl eframe::App for MyImageApp {
 
 impl MyImageApp {
     fn workspace_panels(&mut self, ctx: &egui::Context) {
+        self.trash_shortcut(ctx);
+        self.library
+            .begin_peek(ctx, !self.busy && !self.workspace_has_dialog());
         let previous_view = self.view;
         self.workspace_header(ctx);
         if previous_view != self.view {
@@ -2652,7 +2672,7 @@ impl MyImageApp {
                     if self.capture_requested {
                         ui.weak("Capture queued").on_hover_text("Capture starts when the current file operation finishes.");
                     }
-                    if self.view == View::Editor
+                    if self.undo_trash.is_none() && self.view == View::Editor
                         && let Some(name) = self.document_name()
                     {
                         ui.spacing_mut().item_spacing.x = 6.;
@@ -2674,7 +2694,7 @@ impl MyImageApp {
                         );
                     }
                     let show_undo = self.can_undo_album_move();
-                    if !show_undo {
+                    if self.undo_trash.is_none() && !show_undo {
                         ui.label(
                             egui::RichText::new(&self.status)
                                 .size(12.5)
@@ -2712,7 +2732,9 @@ impl MyImageApp {
                         } else if let Some(time) = &self.recovery.saved_at {
                             ui.weak(format!("Autosaved {time}")).on_hover_text("Recovery copy saved. Use Save project for your permanent editable file.");
                         }
-                        if show_undo {
+                        if self.undo_trash.is_some() {
+                            self.trash_status(ui);
+                        } else if show_undo {
                             self.album_move_status(ui);
                         }
                     });
@@ -2784,6 +2806,7 @@ impl MyImageApp {
     }
 
     fn update_workspace(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.expire_trash_undo(ctx);
         self.calico.cancel_on_escape(ctx);
         if self.restore_frames_left > 0 {
             self.apply_window_restoration(ctx);

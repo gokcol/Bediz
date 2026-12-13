@@ -1,8 +1,13 @@
 {
-  "version": "4.3.3",
-  "build": 229,
-  "store_version": "4.3.3.0",
+  "version": "4.3.4",
+  "build": 230,
+  "store_version": "4.3.4.0",
   "changes": [
+    "Hover over a thumbnail in Recents, Library or Albums and hold Space for Quick Peek. Move between thumbnails to compare captures, then release Space to return.",
+    "Filter Recents by images, videos, albums or favorites. Choose All to return to the full strip.",
+    "After moving files to Trash, choose Undo delete within 20 seconds to restore the last batch to its original folders. The system Trash or Recycle Bin keeps its copy.",
+    "Deleting the open capture takes you to the next image or video in the strip, or the previous one if you reached the end.",
+    "Drag annotations or groups to see matching edges, centers and equal spacing. Hold Option on Mac or Alt on Windows to move freely.",
     "Capture starts when you press the shortcut. Holding the keys down still starts only one capture. On Mac, the guides appear sooner as the editor hides.",
     "On Mac, Bediz queues fewer frames for display, reducing graphics memory use during capture and when the editor returns.",
     "Open Settings from the Calico menu. Workspace, Tools, Capture and Library now have their own tabs. Find Interface size under Workspace.",

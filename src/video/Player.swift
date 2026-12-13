@@ -154,6 +154,7 @@ private final class MoviePlayer: NSObject {
     private lazy var workspace = content()
     private var window: NSWindow? { workspace.window }
     private var focusPreview = false
+    private var overThumbnail = false
     private let timeline = TimelineSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let elapsed = NSTextField(labelWithString: "00:00:00.000")
     private let duration = NSTextField(labelWithString: "00:00:00.000")
@@ -201,7 +202,9 @@ private final class MoviePlayer: NSObject {
         }
     }
 
-    func layout(in host: NSView?, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, pause: Bool) {
+    func layout(in host: NSView?, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat,
+                pause: Bool, overThumbnail: Bool, spaceHeld: Bool) {
+        self.overThumbnail = overThumbnail
         guard let host, width > 0, height > 0 else {
             if !workspace.isHidden, let window, let responder = window.firstResponder as? NSView,
                responder.isDescendant(of: workspace) {
@@ -221,7 +224,9 @@ private final class MoviePlayer: NSObject {
         }
         if workspace.frame != frame { workspace.frame = frame }
         workspace.isHidden = frame.isEmpty
-        if focusPreview && !workspace.isHidden {
+        // The pointer can leave a thumbnail before the user releases Space.
+        // Keep the host as first responder until it receives the key-up.
+        if focusPreview && !workspace.isHidden && !spaceHeld {
             focusPreview = false
             window?.makeFirstResponder(view)
         }
@@ -534,7 +539,16 @@ private final class MoviePlayer: NSObject {
     private func handleKey(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         switch event.keyCode {
-        case 49: togglePlayback()
+        case 49:
+            // The native player normally owns Space. Let the Bediz host
+            // receive the whole press and release for a hovered thumbnail.
+            if overThumbnail, !event.modifierFlags.contains(.shift),
+               let host = workspace.superview, window?.makeFirstResponder(host) == true {
+                focusPreview = true
+                host.keyDown(with: event)
+            } else if !event.isARepeat {
+                togglePlayback()
+            }
         case 123: previousFrame()
         case 124: nextFrame()
         default: return false
@@ -622,10 +636,12 @@ public func bediz_play_video(
 @_cdecl("bediz_video_layout")
 @MainActor
 public func bediz_video_layout(
-    _ host: UnsafeMutableRawPointer?, _ x: Double, _ y: Double, _ width: Double, _ height: Double, _ pause: Bool
+    _ host: UnsafeMutableRawPointer?, _ x: Double, _ y: Double, _ width: Double, _ height: Double, _ pause: Bool,
+    _ overThumbnail: Bool, _ spaceHeld: Bool
 ) {
     let view = host.map { Unmanaged<NSView>.fromOpaque($0).takeUnretainedValue() }
-    MoviePlayer.active?.layout(in: view, x: x, y: y, width: width, height: height, pause: pause)
+    MoviePlayer.active?.layout(in: view, x: x, y: y, width: width, height: height,
+                              pause: pause, overThumbnail: overThumbnail, spaceHeld: spaceHeld)
 }
 
 @_cdecl("bediz_video_save_project")

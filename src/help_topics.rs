@@ -310,6 +310,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Group related objects",
                 "Shift-click the objects or their layer rows, then click Group in Layers. Expand the group to edit a member on its own, or select the group and choose Ungroup to separate it.",
             ),
+            step(
+                "Line up objects",
+                "With Snap to guides on, drag an object or group near another edge or center. Magenta lines show the match. Two equal spans show when the gaps on either side match. Hold Option on Mac or Alt on Windows to move freely.",
+            ),
         ],
         tip: Some(
             "Arrange can align or distribute multiple objects. Click the Layers info icon for the grouping and layer controls at a glance.",
@@ -640,6 +644,29 @@ pub(super) const LESSONS: &[Lesson] = &[
         ],
         tip: Some(
             "Hide the Recents strip using its toggle when you want more canvas space. Turn it back on to switch between recent projects.",
+        ),
+        show_shortcut: false,
+    },
+    Lesson {
+        chapter: Customization,
+        title: "Browse Recents and undo a deletion",
+        overview: "Find a capture, check it at a larger size, and recover files you just moved to Trash.",
+        steps: &[
+            step(
+                "Filter the strip",
+                "Use the icons beside Refresh to show images, videos, albums, or favorites. Choose All to see everything again. Changing filters clears the strip selection and keeps the original order.",
+            ),
+            step(
+                "Take a Quick Peek",
+                "Hover over a thumbnail in Recents, Library, or Albums and hold Space. Move to another thumbnail to compare. Release Space to return. Videos show a still frame.",
+            ),
+            step(
+                "Recover a deleted file",
+                "After moving files to Trash, click Undo delete in the status bar within 20 seconds. In Library you can also press Command+Z on Mac or Ctrl+Z on Windows. If the original filename is in use, move the other file aside and retry.",
+            ),
+        ],
+        tip: Some(
+            "Undo restores the most recent batch to its original folders. The system Trash or Recycle Bin keeps its copy.",
         ),
         show_shortcut: false,
     },

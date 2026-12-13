@@ -238,6 +238,9 @@ impl LibraryPanel {
             .as_shape(cover, radius),
         );
         picker::cover(ui, self, &entry.path, cover, radius, Icon::Album);
+        let open_id = ui.id().with("album-open");
+        let open = ui.interact(tile, open_id, egui::Sense::click());
+        let peeking = self.peek_at(&open, &entry.path);
         let preview = self.previews.get(&entry.path).map(|p| &p.preview);
         let summary = self.album_summary(&entry.path);
         let title = summary.map_or_else(
@@ -252,7 +255,6 @@ impl LibraryPanel {
             (_, Some(Preview::Failed(_))) => "Unavailable".into(),
             _ => "Loading…".into(),
         };
-        let open_id = ui.id().with("album-open");
         let action_ids = std::array::from_fn::<_, ACTION_COUNT, _>(|index| {
             ui.id().with(("album-action", index))
         });
@@ -267,7 +269,6 @@ impl LibraryPanel {
         } else {
             ui.rect_contains_pointer(tile)
         };
-        let open = ui.interact(tile, open_id, egui::Sense::click());
         open.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
@@ -366,6 +367,7 @@ impl LibraryPanel {
         );
         let over_actions = reveal && !keyboard && ui.rect_contains_pointer(strip.expand(5.));
         if !over_actions
+            && !peeking
             && open
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if description.is_empty() {

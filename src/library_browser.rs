@@ -863,6 +863,7 @@ impl LibraryPanel {
             return None;
         }
         self.request_preview(entry);
+        let peeking = self.peek_at(&response, &entry.path);
         let order: Vec<_> = if response.clicked() && ui.input(|i| i.modifiers.shift) {
             self.filtered
                 .iter()
@@ -1089,8 +1090,10 @@ impl LibraryPanel {
                 }
             });
         }
-        let response = response
-            .on_hover_ui_at_pointer(|ui| {
+        let response = if peeking {
+            response
+        } else {
+            response.on_hover_ui_at_pointer(|ui| {
                 let preview = self
                     .previews
                     .get(&entry.path)
@@ -1098,7 +1101,8 @@ impl LibraryPanel {
                     .map(|cached| &cached.preview);
                 file_hover(ui, entry, self.preferences.sort, preview);
             })
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
         if !star_clicked
             && !checkbox_clicked
             && self.marquee.is_none()
@@ -1208,6 +1212,7 @@ fn file_hover(ui: &mut egui::Ui, entry: &LibraryEntry, sort: SortBy, preview: Op
     if let Some(Preview::Failed(error)) = preview {
         ui.add(egui::Label::new(RichText::new(error).small().color(palette.muted)).truncate());
     }
+    ui.small("Hold Space for Quick Peek");
 }
 
 pub(super) fn navigation_row(

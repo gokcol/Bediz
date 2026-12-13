@@ -49,6 +49,15 @@ impl LibraryPanel {
             self.collections_changed();
         }
     }
+    pub(crate) fn restore_trash_preferences(&mut self, path: &Path, favorite: bool, hidden: bool) {
+        if favorite && self.preferences.favorites.insert(path.to_owned()) {
+            self.collections_changed();
+            self.preferences_dirty = true;
+        }
+        if hidden && self.preferences.hidden_recents.insert(path.to_owned()) {
+            self.preferences_dirty = true;
+        }
+    }
 
     fn toggle_favorites(&mut self, recent: bool, all_favorites: bool) {
         let selected = if recent {
@@ -196,14 +205,24 @@ impl LibraryPanel {
             action = Some(LibraryAction::Open(path.to_owned()));
             ui.close();
         }
-        if item(ui, "Copy", Icon::Copy, single && !recording && !album)
-            .on_hover_text("Copy this saved image, including project annotations, to the clipboard")
-            .clicked()
+        // Recordings in the strip may be open in the native player. Offer
+        // browser actions without image commands or renaming the active file.
+        let recent_video = recent && recording;
+        if !recent_video
+            && item(ui, "Copy", Icon::Copy, single && !recording && !album)
+                .on_hover_text(
+                    "Copy this saved image, including project annotations, to the clipboard",
+                )
+                .clicked()
         {
             action = Some(LibraryAction::Copy(path.to_owned()));
             ui.close();
         }
-        if recent && !album && item(ui, "Reveal in Library", Icon::Library, single).clicked() {
+        if recent
+            && !album
+            && !recording
+            && item(ui, "Reveal in Library", Icon::Library, single).clicked()
+        {
             action = Some(LibraryAction::RevealLibrary(path.to_owned()));
             ui.close();
         }
@@ -228,11 +247,11 @@ impl LibraryPanel {
             self.toggle_favorites(recent, all_favorites);
             ui.close();
         }
-        if item(ui, "Rename…", Icon::Edit, single).clicked() {
+        if !recent_video && item(ui, "Rename…", Icon::Edit, single).clicked() {
             action = Some(LibraryAction::Rename(path.to_owned()));
             ui.close();
         }
-        if item(ui, "Duplicate", Icon::Copy, true).clicked() {
+        if !recent_video && item(ui, "Duplicate", Icon::Copy, true).clicked() {
             action = Some(LibraryAction::Duplicate(paths.clone()));
             ui.close();
         }
@@ -246,7 +265,7 @@ impl LibraryPanel {
             action = Some(LibraryAction::MoveToAlbum(paths.clone()));
             ui.close();
         }
-        if item(ui, "File info…", Icon::Info, single).clicked() {
+        if !recent_video && item(ui, "File info…", Icon::Info, single).clicked() {
             action = Some(LibraryAction::Info(path.to_owned()));
             ui.close();
         }

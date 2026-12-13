@@ -36,6 +36,9 @@ impl MyImageApp {
                                 && let Some(document) = &mut self.document
                             {
                                 appearance::input_scope(ui, enabled, keep_appearance, |ui| {
+                                    // Keep a filter button and Refresh reachable even
+                                    // when the editor shows a long clipboard message.
+                                    ui.set_max_width((ui.available_width() - 90.).max(0.));
                                     self.editor.image_controls(
                                         ui,
                                         document,
@@ -82,7 +85,7 @@ impl MyImageApp {
 
     fn recent_project_paths(&self) -> Vec<PathBuf> {
         self.library
-            .recent_paths(&self.settings.recent_files)
+            .visible_recents(&self.settings.recent_files)
             .into_iter()
             .filter(|path| !crate::library::is_recording(path) && !crate::album::is_album(path))
             .collect()
@@ -118,7 +121,7 @@ impl MyImageApp {
         };
         let mut projects = self
             .library
-            .recent_order(&self.settings.recent_files)
+            .visible_recent_order(&self.settings.recent_files)
             .filter(|path| crate::project_store::is_project(path));
         let mut previous = None;
         loop {
@@ -210,7 +213,7 @@ impl MyImageApp {
         active: &std::path::Path,
         removed: &[PathBuf],
     ) -> std::collections::VecDeque<PathBuf> {
-        let visible = self.recent_project_paths();
+        let visible = self.library.visible_recents(&self.settings.recent_files);
         let pivot = visible.iter().position(|path| path == active);
         let (before, after) = match pivot {
             Some(index) => (&visible[..index], &visible[index + 1..]),
@@ -221,27 +224,45 @@ impl MyImageApp {
         after
             .iter()
             .chain(before.iter().rev())
-            .filter(|path| !removed.contains(path))
+            .filter(|path| !crate::album::is_album(path) && !removed.contains(path))
             .cloned()
             .collect()
     }
 
     pub(super) fn open_next_recent_after_trash(&mut self, ctx: &egui::Context) {
-        if self.quit_after_work {
-            self.remaining_recents_after_trash = None;
-            return;
-        }
-        let Some(remaining) = &mut self.remaining_recents_after_trash else {
+        let Some(mut remaining) = self.remaining_recents_after_trash.take() else {
             return;
         };
-        if let Some(path) = remaining.pop_front() {
-            self.begin_open(ctx, path, true);
-            if !self.busy {
-                self.remaining_recents_after_trash = None;
-            }
-        } else {
-            self.remaining_recents_after_trash = None;
+        if self.quit_after_work {
+            return;
         }
+        while let Some(path) = remaining.pop_front() {
+            // The native player opens synchronously and does not send MissingOpen.
+            if video_session::is_video_path(&path) && crate::library_files::is_missing(&path) {
+                self.forget_missing_recent(&path);
+                continue;
+            }
+            // Returning to the image behind a video must preserve its undo history.
+            if self.project_path.as_ref() == Some(&path) && self.document.is_some() {
+                return;
+            }
+            let trash_error = self.error.take();
+            self.open_path(ctx, path, true);
+            if self.error.is_none() {
+                self.error = trash_error;
+            }
+            // Only an in-flight image load can ask us to try another neighbor.
+            if self.opening_image {
+                self.remaining_recents_after_trash = Some(remaining);
+            }
+            return;
+        }
+    }
+
+    pub(super) fn forget_missing_recent(&mut self, path: &PathBuf) {
+        self.settings.recent_files.retain(|p| p != path);
+        self.library.files_removed(std::slice::from_ref(path));
+        self.sync_library_references();
     }
 
     pub(super) fn remember_opened_recent(&mut self, path: PathBuf) {
@@ -726,6 +747,144 @@ mod tests {
             app.autosave_project(&ctx);
             assert!(!app.busy);
             assert!(removed.iter().all(|path| !path.exists()));
+        }
+    }
+
+    #[test]
+    fn deleting_a_video_opens_the_next_image_past_albums_and_missing_recordings() {
+        let (dir, mut app, ctx, paths) = strip_app();
+        let recording = dir.path().join("open.mp4");
+        let album = dir.path().join("trip.bedizalbum");
+        let missing = dir.path().join("missing.mov");
+        app.settings.recent_files = vec![
+            paths[0].clone(),
+            recording.clone(),
+            album.clone(),
+            missing,
+            paths[1].clone(),
+        ];
+        app.view = View::Video;
+        app.video_path = Some(recording.clone());
+        app.file_operation_finished(
+            &ctx,
+            crate::library_files::Outcome {
+                removed: vec![recording],
+                ..Default::default()
+            },
+        );
+        assert!(app.view == View::Editor);
+        finish_recent_open(&mut app, &ctx);
+        assert_eq!(app.project_path.as_ref(), Some(&paths[1]));
+        assert_eq!(
+            app.settings.recent_files,
+            [paths[0].clone(), album, paths[1].clone()]
+        );
+        assert!(app.remaining_recents_after_trash.is_none());
+        assert!(app.error.is_none());
+    }
+
+    #[test]
+    fn deleting_the_last_video_returns_to_the_previous_image_with_its_edits_intact() {
+        let (dir, mut app, ctx, paths) = strip_app();
+        let recording = dir.path().join("last.mov");
+        app.settings.recent_files = vec![paths[0].clone(), recording.clone()];
+        let doc = app.document.as_mut().unwrap();
+        let before = doc.edit_state();
+        doc.geometry.flip_horizontal = true;
+        app.history.commit(before, doc);
+        app.view = View::Video;
+        app.video_path = Some(recording.clone());
+        app.file_operation_finished(
+            &ctx,
+            crate::library_files::Outcome {
+                removed: vec![recording],
+                ..Default::default()
+            },
+        );
+        assert!(app.view == View::Editor);
+        assert!(!app.busy);
+        assert!(app.document.as_ref().unwrap().geometry.flip_horizontal);
+        assert!(app.has_unsaved_edits());
+        assert!(app.history.undo(app.document.as_mut().unwrap()));
+        assert!(!app.document.as_ref().unwrap().geometry.flip_horizontal);
+        assert!(app.remaining_recents_after_trash.is_none());
+    }
+
+    #[test]
+    fn deleting_a_video_saves_edits_before_replacing_the_previous_image() {
+        let (dir, mut app, ctx, paths) = strip_app();
+        let recording = dir.path().join("recording.mp4");
+        app.settings.recent_files = vec![paths[0].clone(), recording.clone(), paths[1].clone()];
+        let doc = app.document.as_mut().unwrap();
+        let before = doc.edit_state();
+        doc.geometry.flip_vertical = true;
+        app.history.commit(before, doc);
+        app.view = View::Video;
+        app.video_path = Some(recording.clone());
+        app.file_operation_finished(
+            &ctx,
+            crate::library_files::Outcome {
+                removed: vec![recording],
+                ..Default::default()
+            },
+        );
+        finish_recent_open(&mut app, &ctx);
+        assert_eq!(app.project_path.as_ref(), Some(&paths[1]));
+        assert!(
+            document::load_project(&paths[0])
+                .unwrap()
+                .geometry
+                .flip_vertical
+        );
+        assert!(app.remaining_recents_after_trash.is_none());
+    }
+
+    #[test]
+    fn deleting_another_item_or_failing_to_trash_the_open_video_keeps_playback() {
+        let (dir, mut app, ctx, paths) = strip_app();
+        let video = dir.path().join("playing.mp4");
+        app.settings.recent_files.insert(0, video.clone());
+        app.view = View::Video;
+        app.video_path = Some(video.clone());
+        app.file_operation_finished(
+            &ctx,
+            crate::library_files::Outcome {
+                removed: vec![paths[1].clone()],
+                errors: vec!["Could not move playing.mp4".into()],
+                ..Default::default()
+            },
+        );
+        assert!(app.view == View::Video);
+        assert_eq!(app.video_path.as_ref(), Some(&video));
+        assert!(!app.busy);
+        assert_eq!(app.error.as_deref(), Some("Could not move playing.mp4"));
+    }
+
+    #[test]
+    fn after_trash_the_closest_recording_can_follow_an_image_or_another_video() {
+        let (_dir, mut app, _ctx, _) = strip_app();
+        let paths: Vec<PathBuf> = [
+            "left.mov",
+            "one.myimage",
+            "two.mp4",
+            "three.MOV",
+            "end.myimage",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        app.settings.recent_files = paths.clone();
+        for (active, removed, expected) in [
+            (1, vec![1], 2),
+            (2, vec![2], 3),
+            (3, vec![3, 4], 2),
+            (2, vec![1, 2, 3, 4], 0),
+        ] {
+            let removed: Vec<_> = removed.into_iter().map(|i| paths[i].clone()).collect();
+            assert_eq!(
+                app.recents_after_trash(&paths[active], &removed).front(),
+                Some(&paths[expected])
+            );
         }
     }
 

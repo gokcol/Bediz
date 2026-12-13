@@ -10,9 +10,28 @@ pub(super) enum LayoutAction {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SnapGuide {
-    pub axis: usize,
-    pub position: f32,
+    axis: usize,
+    position: f32,
+    moving: Rect,
+    target: Target,
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Canvas,
+    Object(Rect),
+    EqualGaps { before: f32, after: f32 },
+}
+
+// Only keep bounds, and only during a drag. Stamps, text, and stroke data
+// already belong to the gesture's undo snapshot.
+pub(super) struct SnapTargets {
+    source: Rect,
+    canvas: Rect,
+    others: Vec<Rect>,
+}
+
+const SNAP_HINT: &str = "Snap to guides\nAlign edges, centers and equal gaps. Hold Alt/Option during a drag to move freely.";
 
 /// A complete group is one layout unit. Individually selected members stay independent.
 fn layout_units(document: &Document, indices: &[usize]) -> Vec<Vec<usize>> {
@@ -92,7 +111,7 @@ fn paint_arrangement(ui: &egui::Ui, rect: Rect, action: LayoutAction) {
 impl EditorState {
     pub(super) fn compact_snap_toggle(&mut self, ui: &mut egui::Ui) {
         let enabled = self.snapping;
-        let response = object_properties::quick_button(ui, "Snap to guides", |ui, rect| {
+        let response = object_properties::quick_button(ui, SNAP_HINT, |ui, rect| {
             let p = ui.painter();
             let center = rect.center();
             let colors = crate::appearance::palette(ui.ctx());
@@ -193,7 +212,7 @@ impl EditorState {
         history: &mut EditHistory,
     ) {
         crate::appearance::checkbox(ui, &mut self.snapping, "Snap to guides")
-            .on_hover_text("Snap while moving to image and annotation edges or centers. Hold Alt/Option to bypass.");
+            .on_hover_text(SNAP_HINT);
         let units = layout_units(document, &self.selected_indices(document));
         if units.len() < 2 || !self.can_edit_selection(document) {
             return;
@@ -303,14 +322,14 @@ impl EditorState {
             return;
         };
         let indices = match &gesture.kind {
-            GestureKind::Move(i) => vec![*i],
-            GestureKind::MoveMany(indices) => indices.clone(),
+            GestureKind::Move(i) => std::slice::from_ref(i),
+            GestureKind::MoveMany(indices) => indices.as_slice(),
             _ => {
                 self.update_gesture(at, document);
                 return;
             }
         };
-        if !annotation_layers::editable(document, &indices) {
+        if !annotation_layers::editable(document, indices) {
             return;
         }
         // Merely clicking must never reposition an annotation near a guide.
@@ -319,96 +338,194 @@ impl EditorState {
             self.update_gesture(at, document);
             return;
         }
-        let original = Document {
-            image: document.image.clone(),
-            annotations: gesture.before.annotations.clone(),
-            geometry: gesture.before.geometry,
+        let originals = &gesture.before.annotations;
+        let delta = if self.snapping && !bypass {
+            let targets = self
+                .snap_targets
+                .get_or_insert_with(|| SnapTargets::new(document, originals, indices));
+            targets.snap(document, delta, self.zoom, &mut self.snap_guides)
+        } else {
+            delta
         };
-        let (delta, guides) = snapped_delta(
-            &original,
-            &indices,
-            delta,
-            self.zoom,
-            self.snapping && !bypass,
-        );
-        move_selection(document, &gesture.before.annotations, &indices, delta);
-        self.snap_guides = guides;
+        move_selection(document, originals, indices, delta);
     }
 
     pub(super) fn paint_snap_guides(&self, painter: &egui::Painter, rect: Rect, scale: f32) {
         if self.gesture.is_none() {
             return;
         }
+        let screen = |p: Pos2| rect.min + p.to_vec2() * scale;
         for guide in &self.snap_guides {
-            let mut a = rect.min;
-            let mut b = rect.max;
-            a[guide.axis] = rect.min[guide.axis] + guide.position * scale;
-            b[guide.axis] = a[guide.axis];
-            painter.line_segment([a, b], Stroke::new(1.2, Color32::from_rgb(226, 62, 160)));
-        }
-    }
-}
-
-fn snapped_delta(
-    document: &Document,
-    indices: &[usize],
-    raw: Vec2,
-    zoom: f32,
-    enabled: bool,
-) -> (Vec2, Vec<SnapGuide>) {
-    if !enabled {
-        return (raw, Vec::new());
-    }
-    let source_bounds = selection_bounds(document, indices);
-    let moved = mapped_bounds(source_bounds.translate(raw), document);
-    let [w, h] = document.output_size();
-    let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
-    let selected: BTreeSet<_> = indices.iter().copied().collect();
-    let others: Vec<_> = (0..document.annotations.len())
-        .filter(|i| !selected.contains(i) && document.annotations[*i].visible())
-        .collect();
-    let mut targets = vec![canvas];
-    for unit in layout_units(document, &others) {
-        let bounds = mapped_bounds(selection_bounds(document, &unit), document);
-        if bounds.intersects(canvas) {
-            targets.push(bounds);
-        }
-    }
-    let threshold = 6.0 / zoom.max(0.001);
-    let mut correction = Vec2::ZERO;
-    let mut guides = Vec::new();
-    for axis in 0..2 {
-        let mut nearest: Option<(f32, f32)> = None;
-        for target in &targets {
-            for position in anchors(*target, axis) {
-                if position < 0.0 || position > canvas.max[axis] {
-                    continue;
+            let axis = guide.axis;
+            let cross = 1 - axis;
+            let moving = guide.moving;
+            let mut anchor = moving.center();
+            anchor[axis] = guide.position;
+            let at = |d| {
+                let mut p = anchor;
+                p[cross] = d;
+                screen(p)
+            };
+            match guide.target {
+                Target::Canvas => {
+                    let mut line = [rect.min, rect.max];
+                    for p in &mut line {
+                        p[axis] = screen(anchor)[axis];
+                    }
+                    guide_line(painter, line);
                 }
-                for edge in anchors(moved, axis) {
-                    let delta = position - edge;
-                    if delta.abs() <= threshold
-                        && nearest.is_none_or(|(best, _)| delta.abs() < best.abs())
-                    {
-                        nearest = Some((delta, position));
+                Target::Object(target) => {
+                    let span = moving.union(target);
+                    let pad = 5. / scale;
+                    guide_line(
+                        painter,
+                        [at(span.min[cross] - pad), at(span.max[cross] + pad)],
+                    );
+                    for p in [screen(anchor), at(target.center()[cross])] {
+                        painter.circle(p, 2.8, GUIDE_COLOR, Stroke::new(1., Color32::WHITE));
+                    }
+                }
+                Target::EqualGaps { before, after } => {
+                    let mut tick = Vec2::ZERO;
+                    tick[cross] = 3.5;
+                    for (start, end) in [(before, moving.min[axis]), (moving.max[axis], after)] {
+                        let mut a = anchor;
+                        let mut b = anchor;
+                        a[axis] = start;
+                        b[axis] = end;
+                        let segment = [screen(a), screen(b)];
+                        guide_line(painter, segment);
+                        for p in segment {
+                            guide_line(painter, [p - tick, p + tick]);
+                        }
                     }
                 }
             }
         }
-        if let Some((delta, position)) = nearest {
-            correction[axis] = delta;
-            guides.push(SnapGuide { axis, position });
+    }
+}
+
+const GUIDE_COLOR: Color32 = Color32::from_rgb(226, 62, 160);
+
+fn guide_line(painter: &egui::Painter, line: [Pos2; 2]) {
+    painter.line_segment(line, Stroke::new(2.6, Color32::from_white_alpha(185)));
+    painter.line_segment(line, Stroke::new(1.2, GUIDE_COLOR));
+}
+
+impl SnapTargets {
+    fn new(document: &Document, originals: &[Annotation], indices: &[usize]) -> Self {
+        let bounds = |unit: &[usize]| {
+            unit.iter()
+                .map(|&i| render::annotation_bounds(&originals[i]))
+                .fold(Rect::NOTHING, Rect::union)
+        };
+        let [w, h] = document.output_size();
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
+        let selected: BTreeSet<_> = indices.iter().copied().collect();
+        let visible: Vec<_> = (0..originals.len())
+            .filter(|&i| {
+                !selected.contains(&i)
+                    && originals[i].visible()
+                    && originals[i].kind != AnnotationKind::DeleteArea
+            })
+            .collect();
+        let others = layout_units(document, &visible)
+            .iter()
+            .map(|unit| mapped_bounds(bounds(unit), document))
+            .filter(|bounds| bounds.intersects(canvas))
+            .collect();
+        Self {
+            source: bounds(indices),
+            canvas,
+            others,
         }
     }
-    let desired = raw + source_delta(correction, document);
-    let delta = desired;
-    let actual = mapped_bounds(source_bounds.translate(delta), document);
-    // Only show guides that the mapped movement actually reaches.
-    guides.retain(|g| {
-        anchors(actual, g.axis)
+
+    fn snap(&self, document: &Document, raw: Vec2, zoom: f32, guides: &mut Vec<SnapGuide>) -> Vec2 {
+        let moving = mapped_bounds(self.source.translate(raw), document);
+        let tolerance = 6. / zoom.max(0.001);
+        let mut correction = Vec2::ZERO;
+        for axis in 0..2 {
+            if let Some((delta, position, target)) = self.nearest(moving, axis, tolerance) {
+                correction[axis] = delta;
+                guides.push(SnapGuide {
+                    axis,
+                    position,
+                    moving,
+                    target,
+                });
+            }
+        }
+        let delta = raw + source_delta(correction, document);
+        let actual = mapped_bounds(self.source.translate(delta), document);
+        // Nonlinear transforms can change the result of a source-space move.
+        guides.retain_mut(|guide| {
+            guide.moving = actual;
+            anchors(actual, guide.axis)
+                .iter()
+                .any(|v| (*v - guide.position).abs() < 0.01)
+        });
+        delta
+    }
+
+    fn nearest(&self, moving: Rect, axis: usize, tolerance: f32) -> Option<(f32, f32, Target)> {
+        let cross = 1 - axis;
+        let center = moving.center();
+        let mut best = None;
+        let mut closest = (f32::INFINITY, f32::INFINITY);
+        let mut before = f32::NEG_INFINITY;
+        let mut after = f32::INFINITY;
+        let edges = anchors(moving, axis);
+        let targets = self
+            .others
             .iter()
-            .any(|v| (*v - g.position).abs() < 0.01)
-    });
-    (delta, guides)
+            .map(|&r| (r, Target::Object(r)))
+            .chain([(self.canvas, Target::Canvas)]);
+        for (bounds, target) in targets {
+            // On a shared axis, indicate the closest object to the selection.
+            let distance = if matches!(target, Target::Canvas) {
+                f32::INFINITY
+            } else {
+                (bounds.center()[cross] - center[cross]).abs()
+            };
+            if matches!(target, Target::Object(_))
+                && bounds.min[cross] <= center[cross]
+                && center[cross] <= bounds.max[cross]
+            {
+                if bounds.max[axis] <= moving.min[axis] {
+                    before = before.max(bounds.max[axis]);
+                } else if bounds.min[axis] >= moving.max[axis] {
+                    after = after.min(bounds.min[axis]);
+                }
+            }
+            for position in anchors(bounds, axis) {
+                if !(0.0..=self.canvas.max[axis]).contains(&position) {
+                    continue;
+                }
+                for edge in edges {
+                    let delta = position - edge;
+                    if delta.abs() <= tolerance && (delta.abs(), distance) < closest {
+                        best = Some((delta, position, target));
+                        closest = (delta.abs(), distance);
+                    }
+                }
+            }
+        }
+        // Matching the two free spaces only needs the immediate neighbors on
+        // either side. Avoid searching every pair on a busy canvas.
+        if !before.is_finite() || !after.is_finite() {
+            return best;
+        }
+        let position = (before + after) / 2.;
+        let delta = position - center[axis];
+        if after - before >= moving.size()[axis] + 2. * tolerance
+            && delta.abs() <= tolerance
+            && delta.abs() <= closest.0
+        {
+            return Some((delta, position, Target::EqualGaps { before, after }));
+        }
+        best
+    }
 }
 
 #[cfg(test)]
@@ -439,6 +556,18 @@ mod tests {
 
     fn close(a: f32, b: f32) {
         assert!((a - b).abs() < 0.002, "{a} != {b}");
+    }
+
+    fn snapped_delta(
+        document: &Document,
+        indices: &[usize],
+        raw: Vec2,
+        zoom: f32,
+    ) -> (Vec2, Vec<SnapGuide>) {
+        let targets = SnapTargets::new(document, &document.annotations, indices);
+        let mut guides = vec![];
+        let delta = targets.snap(document, raw, zoom, &mut guides);
+        (delta, guides)
     }
 
     #[test]
@@ -534,15 +663,57 @@ mod tests {
     fn snapped_movement_uses_nearest_edge_and_zoom_scaled_tolerance() {
         let d = fixture();
         let raw = Vec2::new(94.0, 40.0);
-        let (delta, guides) = snapped_delta(&d, &[0], raw, 1.0, true);
+        let (delta, guides) = snapped_delta(&d, &[0], raw, 1.0);
         let moved = mapped_bounds(selection_bounds(&d, &[0]).translate(delta), &d);
         close(moved.max.x, bounds(&d, 1).min.x);
         assert!(guides.iter().any(|g| g.axis == 0));
-        let (disabled, guides) = snapped_delta(&d, &[0], raw, 1.0, false);
-        assert_eq!(disabled, raw);
-        assert!(guides.is_empty());
-        let (zoomed, _) = snapped_delta(&d, &[0], raw, 4.0, true);
+        let (zoomed, _) = snapped_delta(&d, &[0], raw, 4.0);
         assert_eq!(zoomed.x, raw.x);
+    }
+
+    #[test]
+    fn equal_gap_guides_use_the_nearest_visible_neighbors_in_the_row_or_column() {
+        for turns in 0..4 {
+            let mut d = fixture();
+            d.geometry.quarter_turns = turns;
+            d.annotations = vec![
+                object(AnnotationKind::Rectangle, [35., 60.], [105., 110.]),
+                object(AnnotationKind::Ellipse, [177., 60.], [217., 110.]),
+                object(AnnotationKind::Rectangle, [355., 60.], [435., 110.]),
+                object(AnnotationKind::Rectangle, [290., 200.], [320., 240.]),
+                object(AnnotationKind::Rectangle, [275., 60.], [315., 110.]),
+            ];
+            d.annotations[4].layer.hidden = true;
+            let raw = Vec2::new(35., 2.);
+            let (delta, guides) = snapped_delta(&d, &[1], raw, 1.);
+            close(delta.x, 33.);
+            close(delta.y, 0.);
+            let axis = turns as usize % 2;
+            let guide = guides.iter().find(|g| g.axis == axis).unwrap();
+            let Target::EqualGaps { before, after } = guide.target else {
+                panic!("Expected a matching pair of spacing marks");
+            };
+            close(
+                guide.moving.min[axis] - before,
+                after - guide.moving.max[axis],
+            );
+            let (zoomed, _) = snapped_delta(&d, &[1], raw, 4.);
+            close(zoomed.x, raw.x);
+            d.annotations[4].layer.hidden = false;
+            let (different_neighbor, _) = snapped_delta(&d, &[1], raw, 1.);
+            close(different_neighbor.x, raw.x);
+        }
+    }
+
+    #[test]
+    fn coincident_targets_prefer_the_closest_matching_object() {
+        let mut d = fixture();
+        d.annotations[2] = object(AnnotationKind::Rectangle, [260., 400.], [380., 490.]);
+        d.annotations.swap(1, 2);
+        let (_, guides) = snapped_delta(&d, &[0], Vec2::new(94., 40.), 1.);
+        let guide = guides.iter().find(|g| g.axis == 0).unwrap();
+        assert!(matches!(guide.target, Target::Object(rect) if rect == bounds(&d, 2)));
+        close(guide.moving.max.x, guide.position);
     }
 
     #[test]
@@ -551,12 +722,12 @@ mod tests {
         d.annotations.truncate(1);
         let b = bounds(&d, 0);
         let raw = Vec2::new(400.0 - b.center().x + 3.0, 300.0 - b.center().y - 4.0);
-        let (delta, guides) = snapped_delta(&d, &[0], raw, 1.0, true);
+        let (delta, guides) = snapped_delta(&d, &[0], raw, 1.0);
         let moved = b.translate(delta);
         close(moved.center().x, 400.0);
         close(moved.center().y, 300.0);
         assert_eq!(guides.len(), 2);
-        let (delta, guides) = snapped_delta(&d, &[0], Vec2::new(3.0, 4.0), 1.0, true);
+        let (delta, guides) = snapped_delta(&d, &[0], Vec2::new(3.0, 4.0), 1.0);
         assert_eq!(delta, Vec2::new(3.0, 4.0));
         assert!(guides.is_empty());
         d.annotations.push(object(
@@ -564,7 +735,7 @@ mod tests {
             [65.0, 800.0],
             [165.0, 870.0],
         ));
-        let (_, guides) = snapped_delta(&d, &[0], Vec2::new(3.0, 4.0), 1.0, true);
+        let (_, guides) = snapped_delta(&d, &[0], Vec2::new(3.0, 4.0), 1.0);
         assert!(guides.is_empty());
     }
 
@@ -579,7 +750,7 @@ mod tests {
             Vec2::new(225.0 - b.center().x + 2.0, 500.0 - b.center().y + 3.0),
             &d,
         );
-        let (delta, guides) = snapped_delta(&d, &[0, 1], raw, 1.0, true);
+        let (delta, guides) = snapped_delta(&d, &[0, 1], raw, 1.0);
         let moved = mapped_bounds(selection_bounds(&d, &[0, 1]).translate(delta), &d);
         close(moved.center().x, 225.0);
         close(moved.center().y, 500.0);
@@ -602,14 +773,26 @@ mod tests {
         e.begin_selection_gesture(origin, 1.0, &mut d, false, false);
         e.update_snapped_gesture(origin, &mut d, false);
         assert_eq!(d.edit_state(), before);
-        e.update_snapped_gesture(Point { x: 197.0, y: 160.0 }, &mut d, false);
+        let at = Point { x: 194., y: 160. };
+        assert!(e.snapping);
+        e.update_snapped_gesture(at, &mut d, false);
         assert!(!e.snap_guides.is_empty());
-        e.update_snapped_gesture(Point { x: 197.0, y: 160.0 }, &mut d, true);
+        close(bounds(&d, 0).max.x, bounds(&d, 1).min.x);
+        e.update_snapped_gesture(at, &mut d, true);
+        close(d.annotations[0].start.x, 154.);
         assert!(e.snap_guides.is_empty());
+        e.update_snapped_gesture(at, &mut d, false);
+        close(bounds(&d, 0).max.x, bounds(&d, 1).min.x);
         e.finish_annotation_gesture(&mut d, &mut h);
+        assert!(e.snap_targets.is_none());
         assert!(h.undo(&mut d));
         assert!(!h.can_undo());
         assert_eq!(d.edit_state(), before);
+        e.snapping = false;
+        e.begin_selection_gesture(origin, 1., &mut d, false, false);
+        e.update_snapped_gesture(at, &mut d, false);
+        close(d.annotations[0].start.x, 154.);
+        assert!(e.snap_guides.is_empty() && e.snap_targets.is_none());
     }
 
     #[test]
@@ -660,7 +843,7 @@ mod tests {
     fn outside_canvas_snaps_only_report_reached_guides() {
         let mut d = fixture();
         d.annotations[0].start.x = -10.0;
-        let (delta, guides) = snapped_delta(&d, &[0], Vec2::new(-100.0, -100.0), 0.5, true);
+        let (delta, guides) = snapped_delta(&d, &[0], Vec2::new(-100.0, -100.0), 0.5);
         let moved = mapped_bounds(selection_bounds(&d, &[0]).translate(delta), &d);
         assert!(delta.x < -80.0, "canvas edges must not constrain movement");
         for guide in guides {
@@ -1014,7 +1197,20 @@ mod tests {
         ]);
         let end = start + Vec2::new(94.0, 40.0);
         let output = frame(vec![egui::Event::PointerMoved(end)]);
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == Color32::from_rgb(226,62,160))));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::LineSegment { stroke, points } if stroke.color == GUIDE_COLOR
+                && points[0].distance(points[1]) < 200.
+        )));
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(&shape.shape,
+                    egui::Shape::Circle(circle) if circle.fill == GUIDE_COLOR
+                ))
+                .count(),
+            2
+        );
         let output = frame(vec![egui::Event::PointerButton {
             pos: end,
             button: PointerButton::Primary,

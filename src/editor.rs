@@ -325,6 +325,7 @@ pub struct EditorState {
     canvas_focus_ids: Option<[egui::Id; 2]>,
     canvas_context_point: Option<(Point, f32)>,
     snapping: bool,
+    snap_targets: Option<annotation_layout::SnapTargets>,
     snap_guides: Vec<annotation_layout::SnapGuide>,
     color: [u8; 4],
     stroke_width: f32,
@@ -406,6 +407,7 @@ impl Default for EditorState {
             canvas_focus_ids: None,
             canvas_context_point: None,
             snapping: true,
+            snap_targets: None,
             snap_guides: Vec::new(),
             color: [230, 66, 55, 255],
             stroke_width: 4.0,
@@ -586,6 +588,7 @@ impl EditorState {
     }
 
     fn finish_annotation_gesture(&mut self, document: &mut Document, history: &mut EditHistory) {
+        self.snap_targets = None;
         self.snap_guides.clear();
         let Some(gesture) = self.gesture.take() else {
             return;
@@ -2699,6 +2702,8 @@ impl EditorState {
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if let Some(gesture) = self.gesture.take() {
+                self.snap_targets = None;
+                self.snap_guides.clear();
                 document.annotations = gesture.before.annotations;
                 document.geometry = gesture.before.geometry;
             }

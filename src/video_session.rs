@@ -404,7 +404,16 @@ unsafe extern "C" {
         render_artwork: extern "C" fn(*const c_char, *const c_char) -> bool,
         edit: bool,
     ) -> bool;
-    fn bediz_video_layout(host: *mut c_void, x: f64, y: f64, w: f64, h: f64, pause: bool);
+    fn bediz_video_layout(
+        host: *mut c_void,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        pause: bool,
+        over_thumbnail: bool,
+        space_held: bool,
+    );
     fn bediz_video_save_project();
     fn bediz_video_prepare_to_quit() -> bool;
     fn bediz_record_thumbnail(
@@ -1022,7 +1031,13 @@ pub(super) fn play(path: &Path, edit: bool) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn layout(frame: &eframe::Frame, ctx: &egui::Context, rect: Option<Rect>, pause: bool) {
+pub(super) fn layout(
+    frame: &eframe::Frame,
+    ctx: &egui::Context,
+    rect: Option<Rect>,
+    pause: bool,
+    over_thumbnail: bool,
+) {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let bounds = rect.and_then(|rect| {
@@ -1033,6 +1048,7 @@ pub(super) fn layout(frame: &eframe::Frame, ctx: &egui::Context, rect: Option<Re
         let scale = ctx.pixels_per_point() / ctx.native_pixels_per_point().unwrap_or(1.);
         Some((handle.ns_view.as_ptr(), rect * scale))
     });
+    let space_held = ctx.input(|i| i.focused && i.key_down(egui::Key::Space));
     // SAFETY: The raw handle belongs to eframe's live AppKit view. The call
     // runs on the main thread and AppKit owns the attached player subview.
     unsafe {
@@ -1044,8 +1060,19 @@ pub(super) fn layout(frame: &eframe::Frame, ctx: &egui::Context, rect: Option<Re
                 f64::from(rect.width()),
                 f64::from(rect.height()),
                 pause,
+                over_thumbnail,
+                space_held,
             ),
-            None => bediz_video_layout(std::ptr::null_mut(), 0., 0., 0., 0., pause),
+            None => bediz_video_layout(
+                std::ptr::null_mut(),
+                0.,
+                0.,
+                0.,
+                0.,
+                pause,
+                false,
+                space_held,
+            ),
         }
     }
 }
