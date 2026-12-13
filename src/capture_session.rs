@@ -1030,7 +1030,7 @@ impl MyImageApp {
                                                 ui, choice.label(), choice == mode, look.palette,
                                                 |painter, at, ink| crate::capture_panel::mode_icon(painter, choice,
                                                     Rect::from_center_size(at, Vec2::splat(15.)), ink),
-                                            ).on_hover_text(choice.hint()).clicked() {
+                                            ).hover_hint(choice.hint()).clicked() {
                                                 mode = choice;
                                                 ui.close();
                                             }
@@ -1039,7 +1039,7 @@ impl MyImageApp {
                                     mode_menu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Capture mode: {}", mode.label())));
                                     crate::capture_panel::mode_icon(ui.painter(), mode,
                                         Rect::from_center_size(mode_menu.rect.left_center() + Vec2::new(16., 0.), Vec2::splat(18.)), look.palette.ink);
-                                    mode_menu.on_hover_text(format!("{} · Change capture mode (Space: Region / Window)", mode.label()));
+                                    mode_menu.hover_hint(format!("{} · Change capture mode (Space: Region / Window)", mode.label()));
                                 }
                                 if mode == CaptureMode::Video {
                                     use video_session::VideoPanel;
@@ -1084,7 +1084,7 @@ impl MyImageApp {
                                             for size in crate::capture_size::OutputSize::ALL {
                                                 destination_changed |= ui.selectable_value(&mut self.settings.capture_output_size, size, size.label()).changed();
                                             }
-                                        }).response.on_hover_text("Output size after capture or copy. Selection stays at full resolution.");
+                                        }).response.hover_hint("Output size after capture or copy. Selection stays at full resolution.");
                                 }
                                 if mode == CaptureMode::Region
                                     && capture_icon(ui, "Four corners", Icon::FourCorners, selection.four_corners.is_some()).clicked()
@@ -1141,13 +1141,13 @@ impl MyImageApp {
                                                             ScrollMode::Vertical => appearance::icon(painter, at, Icon::ScrollVertical, ink, 15.),
                                                             ScrollMode::Panorama => appearance::icon(painter, at, Icon::Panorama, ink, 15.),
                                                         }
-                                                    }).on_hover_text(tip).clicked() {
+                                                    }).hover_hint(tip).clicked() {
                                                         scroll = Some(direction);
                                                         ui.close();
                                                     }
                                                 }
                                             });
-                                        button.on_hover_text("Scroll Capture · Choose vertical or horizontal");
+                                        button.hover_hint("Scroll Capture · Choose vertical or horizontal");
                                     });
                                 }
                                 let full_video = mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::FullScreen;
@@ -2416,7 +2416,7 @@ impl MyImageApp {
                                 )
                                 .min_size(Vec2::new(80., 30.)),
                             )
-                            .on_hover_text(self.settings.album_capture.selected().map_or_else(
+                            .hover_hint(self.settings.album_capture.selected().map_or_else(
                                 || self.settings.capture_destination.finish_label().to_owned(),
                                 |(_, title)| format!("Add to {title}"),
                             ))
@@ -2469,7 +2469,7 @@ impl MyImageApp {
                                         session.auto_pan.is_some(),
                                         egui::Button::new("Manual"),
                                     )
-                                    .on_hover_text("Scroll yourself")
+                                    .hover_hint("Scroll yourself")
                                     .clicked()
                                 {
                                     session.choose_pan_direction(None);
@@ -2552,7 +2552,7 @@ impl MyImageApp {
                         )
                         .truncate(),
                     )
-                    .on_hover_text(&session.message);
+                    .hover_hint(&session.message);
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(
@@ -2663,7 +2663,7 @@ pub(super) fn capture_icon(
         ui.style().interact(&response).fg_stroke.color,
         18.,
     );
-    response.on_hover_text(label)
+    response.hover_hint(label)
 }
 
 fn scroll_id(index: usize) -> egui::ViewportId {

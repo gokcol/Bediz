@@ -70,7 +70,7 @@ impl Filter {
         appearance::icon(ui.painter(), rect.center(), icon, fg, 16.);
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("Recents · {label}"))
+            .hover_hint(format!("Recents · {label}"))
     }
 }
 

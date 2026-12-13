@@ -28,7 +28,7 @@ impl EditorState {
                                 .speed(1)
                                 .suffix(" px"),
                         );
-                        let response = response.labelled_by(label.id).on_hover_text(
+                        let response = response.labelled_by(label.id).hover_hint(
                             "Selection size in copied-image pixels. Type a value or drag to adjust.",
                         );
                         if response.changed() {
@@ -43,7 +43,7 @@ impl EditorState {
                 if inspector_widgets::tile(
                     ui, "Lock aspect ratio", inspector_widgets::Glyph::Lock(locked),
                     Vec2::splat(28.), locked, false,
-                ).on_hover_text("Lock proportions while sizing the selection or dragging its handles").clicked() {
+                ).hover_hint("Lock proportions while sizing the selection or dragging its handles").clicked() {
                     self.set_selection_ratio_locked(!locked, document);
                 }
             });

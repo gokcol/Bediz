@@ -1,5 +1,6 @@
 //! Editable callout silhouettes shared by canvas rendering, export and style previews.
 use crate::document::{Annotation, Point};
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -320,7 +321,7 @@ pub fn picker(ui: &mut egui::Ui, current: &mut CalloutStyle) -> bool {
                         crate::appearance::palette(ui.ctx()).ink
                     },
                 );
-                if response.on_hover_text(style.label()).clicked() {
+                if response.hover_hint(style.label()).clicked() {
                     *current = style;
                     changed = true;
                     if egui::Popup::is_any_open(ui.ctx()) {
@@ -358,6 +359,7 @@ pub(crate) fn sample_annotation() -> Annotation {
         stamp: None,
         fill_region: None,
         fill_edge: 0,
+        text_runs: Vec::new(),
         text_style: Default::default(),
         callout_style: Default::default(),
         pixel_mask: None,

@@ -67,7 +67,7 @@ pub(super) fn layer_order_grid(
                     })
                     .inner;
                 if response
-                    .on_disabled_hover_text(if front {
+                    .disabled_hint(if front {
                         "Already at the front"
                     } else {
                         "Already at the back"
@@ -359,7 +359,7 @@ impl EditorState {
                     help_section(ui, "Hide or protect a layer", "Use the eye to hide artwork on the canvas and in exports. Use the lock to protect it from edits.");
                     help_section(ui, "Select or rename layers", "Shift-click to select multiple rows. Double-click a name to rename it.");
                     help_section(ui, "Group layers", "Shift-click two or more layers, then choose Group to move, hide, or lock them together. Expand the group to edit individual layers, or choose Ungroup to separate them.");
-                    if ui.button("All annotations").clicked() {
+                    if annotations_hint(ui.button("All annotations")).clicked() {
                         self.select_all_annotations(document,history);
                         ui.close();
                     }
@@ -379,7 +379,7 @@ impl EditorState {
                             false,
                             false,
                         )
-                        .on_hover_text(label)
+                        .hover_hint(label)
                         .clicked()
                         {
                             self.reorder_layer(document, history, front, extreme);
@@ -439,7 +439,7 @@ impl EditorState {
                         false,
                         true,
                     )
-                    .on_hover_text("Rename the selected layer or group")
+                    .hover_hint("Rename the selected layer or group")
                     .clicked()
                     {
                         let target = target.unwrap();
@@ -464,7 +464,7 @@ impl EditorState {
                             false,
                             true,
                         )
-                        .on_hover_text("Group: Command/Ctrl+G · Ungroup: Command/Ctrl+Shift+G")
+                        .hover_hint("Group: Command/Ctrl+G · Ungroup: Command/Ctrl+Shift+G")
                         .clicked()
                         {
                             if grouped {
@@ -476,7 +476,7 @@ impl EditorState {
                     },
                 );
                 if tile(ui, "Duplicate", Glyph::Copy, size, false, true)
-                    .on_hover_text("Create an independent copy · Command/Ctrl+D")
+                    .hover_hint("Create an independent copy · Command/Ctrl+D")
                     .clicked()
                 {
                     self.duplicate_selection(document, history);
@@ -490,7 +490,7 @@ impl EditorState {
                         false,
                         true,
                     )
-                    .on_hover_text("Delete selected layers · Delete")
+                    .hover_hint("Delete selected layers · Delete")
                     .clicked()
                     {
                         self.delete(document, history);
@@ -565,7 +565,7 @@ impl EditorState {
                             .frame(false)
                             .truncate(),
                         );
-                        response.clone().on_hover_text(format!(
+                        response.clone().hover_hint(format!(
                             "{label}{}",
                             if matches!(target, LayerTarget::Group(_)) {
                                 format!(" · {} layers", indices.len())
@@ -604,8 +604,8 @@ impl EditorState {
                                 &format!("Show {label}"),
                                 LayerToggle::Visibility(visible),
                             )
-                            .on_hover_text(if visible { "Hide layer" } else { "Show layer" })
-                            .on_disabled_hover_text("Hidden by its group")
+                            .hover_hint(if visible { "Hide layer" } else { "Show layer" })
+                            .disabled_hint("Hidden by its group")
                             .clicked()
                             {
                                 settings.hidden = !settings.hidden;
@@ -614,8 +614,8 @@ impl EditorState {
                         });
                         ui.add_enabled_ui(!parent_locked, |ui| {
                             if layer_toggle(ui, &format!("Lock {label}"), LayerToggle::Lock(locked))
-                                .on_hover_text(if locked { "Unlock layer" } else { "Lock layer" })
-                                .on_disabled_hover_text("Locked by its group")
+                                .hover_hint(if locked { "Unlock layer" } else { "Lock layer" })
+                                .disabled_hint("Locked by its group")
                                 .clicked()
                             {
                                 settings.locked = !settings.locked;

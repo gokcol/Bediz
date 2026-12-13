@@ -1,5 +1,6 @@
 //! Login registration belongs to the OS, not a cached JSON preference. Nothing
 //! registers automatically on launch, upgrade, or when opening Settings.
+use crate::tooltip::TooltipExt as _;
 #[cfg(target_os = "macos")]
 #[path = "startup/macos.rs"]
 mod platform;
@@ -67,7 +68,7 @@ impl Preference {
                 crate::appearance::checkbox(ui, &mut enabled, format!("Start {} at login", crate::branding::NAME))
             })
             .inner
-            .on_hover_text(
+            .hover_hint(
                 "Open the app automatically when you sign in after restarting your computer. Off by default.",
             )
             .changed()

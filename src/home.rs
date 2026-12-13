@@ -222,7 +222,7 @@ fn home_heading(ui: &mut egui::Ui, shortcut: String) -> bool {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(egui::Button::new(shortcut).frame(false))
-                .on_hover_text("Change capture hotkey")
+                .hover_hint("Change capture hotkey")
                 .clicked()
         })
         .inner

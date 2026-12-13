@@ -1,3 +1,4 @@
+use crate::tooltip::TooltipExt as _;
 use crate::{
     appearance::{self, Icon},
     capture_panel::CaptureLook,
@@ -502,7 +503,7 @@ fn frame_rate_ui(ui: &mut egui::Ui, fps: &mut f64, look: &CaptureLook) -> bool {
                 });
             })
             .response
-            .on_hover_text("Choose a preset or enter a custom rate from 1 to 240 fps. Falls back to 30 fps when unavailable.");
+            .hover_hint("Choose a preset or enter a custom rate from 1 to 240 fps. Falls back to 30 fps when unavailable.");
     });
     *fps != previous
 }
@@ -529,7 +530,7 @@ pub(crate) fn preferences_ui(
                 for choice in Quality::ALL {
                     let (width, height, _) = choice.settings();
                     ui.selectable_value(&mut prefs.quality, choice, choice.label())
-                        .on_hover_text(format!(
+                        .hover_hint(format!(
                             "Up to {width} × {height}. Keeps the target’s aspect ratio."
                         ));
                 }
@@ -595,7 +596,7 @@ pub(crate) fn preferences_ui(
     if prefs.audio_source == AudioSource::Microphone {
         changed |= ui
             .checkbox(&mut prefs.reduce_noise, "Reduce background noise")
-            .on_hover_text("Use macOS voice processing for the microphone.")
+            .hover_hint("Use macOS voice processing for the microphone.")
             .changed();
     }
     ui.separator();
@@ -667,7 +668,7 @@ pub(crate) fn preferences_ui(
         Some(bytes) => ui.weak(format!("{} available · 256 MB reserve", space_label(bytes))),
         None => ui.weak("Free space could not be checked on this drive."),
     }
-    .on_hover_text(root.join("Recordings").display().to_string());
+    .hover_hint(root.join("Recordings").display().to_string());
     changed
 }
 

@@ -4,6 +4,7 @@ use super::{
     inspector_widgets::{self, Glyph},
 };
 use crate::document::{Document, EditHistory};
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -131,10 +132,10 @@ impl EditorState {
     }
 }
 
-pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool) -> egui::Response {
+pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool, size: Vec2) -> egui::Response {
     use crate::appearance;
 
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(TOGGLE_WIDTH, 38.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,
@@ -175,7 +176,7 @@ pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool) -> egui::Response
     );
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(if expanded {
+        .hover_hint(if expanded {
             "Hide properties panel"
         } else {
             "Show properties panel"
@@ -236,7 +237,7 @@ pub(super) fn header(
             );
             if tab
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(panel.label())
+                .hover_hint(panel.label())
                 .clicked()
                 && !selected
             {
@@ -275,7 +276,7 @@ pub(super) fn header(
                 CursorIcon::Grab
             };
             grip.on_hover_and_drag_cursor(cursor)
-                .on_hover_text("Drag to move properties panel");
+                .hover_hint("Drag to move properties panel");
         }
         let ink = appearance::palette(ui.ctx()).ink;
         let (pin_icon, pin_label, pin_hint) = if preferences.pinned {
@@ -306,7 +307,7 @@ pub(super) fn header(
         appearance::icon(ui.painter(), pin.rect.center(), pin_icon, ink, 16.);
         if pin
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(pin_hint)
+            .hover_hint(pin_hint)
             .clicked()
         {
             action = Some(HeaderAction::TogglePin);
@@ -329,7 +330,7 @@ pub(super) fn header(
         );
         if close
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Close properties")
+            .hover_hint("Close properties")
             .clicked()
         {
             action = Some(HeaderAction::Close);
@@ -339,8 +340,7 @@ pub(super) fn header(
     action
 }
 
-pub(super) fn overlay_placement(ui: &egui::Ui) -> (Rect, bool) {
-    let workspace = ui.available_rect_before_wrap();
+pub(super) fn overlay_placement(ui: &egui::Ui, workspace: Rect) -> (Rect, bool) {
     let ctx = ui.ctx();
     let id = Id::new(OVERLAY_ID);
     let position_id = id.with("position");
@@ -434,7 +434,7 @@ pub(super) fn overlay<R>(ui: &egui::Ui, rect: Rect, contents: impl FnOnce(&mut e
 #[derive(Clone, Copy, Default)]
 struct WidthPreference(Option<f32>);
 
-fn completed_drag(ui: &egui::Ui, rect: Rect) -> Option<(Pos2, Pos2)> {
+pub(super) fn completed_drag(ui: &egui::Ui, rect: Rect) -> Option<(Pos2, Pos2)> {
     // A native press, motion and release can all arrive between two repaints.
     ui.input(|i| {
         let mut origin = None;
@@ -537,7 +537,7 @@ pub(super) fn dock<R>(
     let response = ui
         .interact(grab, divider_id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::ResizeHorizontal)
-        .on_hover_text("Drag to resize · Double-click to fit\nArrow keys resize · Home resets");
+        .hover_hint("Drag to resize · Double-click to fit\nArrow keys resize · Home resets");
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -591,6 +591,7 @@ pub(super) fn dock<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::EditorDock;
     use crate::{
         document::{AnnotationKind, Document, EditHistory},
         editor::{EditorState, Tool},
@@ -716,6 +717,7 @@ mod tests {
         time: f64,
         size: Vec2,
         image_controls: bool,
+        dock: crate::storage::EditorDock,
     }
 
     #[test]
@@ -725,6 +727,109 @@ mod tests {
         workspace.choose_panel(Panel::Styles);
         workspace.click("Find private details…");
         assert!(workspace.editor.privacy_scan.is_some());
+    }
+
+    #[test]
+    fn reclicking_text_commits_once_and_stops_insertion_in_each_workspace() {
+        for style in crate::appearance::WorkspaceStyle::ALL {
+            let mut w = Workspace::new();
+            crate::appearance::set_workspace(&w.ctx, style, Default::default());
+            w.click("Text");
+            w.click_canvas(Pos2::new(300., 350.));
+            w.settle();
+            assert!(w.editor.text_dialog.is_some(), "{style:?}");
+            w.frame(vec![egui::Event::Text("One caption".into())]);
+            w.click("Text");
+            assert_eq!(w.editor.tool, Tool::Area, "{style:?}");
+            assert!(w.editor.text_dialog.is_none());
+            w.click_canvas(Pos2::new(500., 450.));
+            assert_eq!(w.document.annotations.len(), 1);
+            assert_eq!(w.document.annotations[0].text, "One caption");
+            assert!(w.history.undo(&mut w.document));
+            assert!(w.document.annotations.is_empty());
+            assert!(!w.history.can_undo());
+            w.click("Text");
+            assert_eq!(w.editor.tool, Tool::Text);
+            w.click("Text");
+            w.click_canvas(Pos2::new(320., 350.));
+            assert!(w.document.annotations.is_empty());
+        }
+    }
+
+    #[test]
+    fn reclicking_text_in_more_tools_finishes_the_inline_edit() {
+        let mut w = Workspace::new();
+        w.editor.toolbar_pins.retain(|label| label != "Text");
+        w.click("More tools");
+        w.click("Text");
+        w.click_canvas(Pos2::new(300., 350.));
+        w.settle();
+        w.frame(vec![egui::Event::Text("From More".into())]);
+        w.click("More tools");
+        w.click("Text");
+        assert_eq!(w.editor.tool, Tool::Area);
+        assert!(w.editor.text_dialog.is_none());
+        assert_eq!(w.document.annotations[0].text, "From More");
+    }
+
+    #[test]
+    fn reclicking_callout_finishes_typing_and_the_next_drag_selects_pixels() {
+        let mut w = Workspace::new();
+        let drag = |w: &mut Workspace, from: Pos2, to: Pos2| {
+            w.frame(vec![egui::Event::PointerMoved(from), pointer(from, true)]);
+            w.frame(vec![egui::Event::PointerMoved(to)]);
+            w.frame(vec![pointer(to, false)]);
+            w.settle();
+        };
+        w.click("Callout");
+        drag(&mut w, Pos2::new(260., 260.), Pos2::new(450., 350.));
+        assert!(w.editor.text_dialog.is_some());
+        w.frame(vec![egui::Event::Text("A note".into())]);
+        let caption = w.document.annotations[0].text.clone();
+        assert!(caption.ends_with("A note"));
+        w.click("Callout");
+        assert_eq!(w.editor.tool, Tool::Area);
+        assert!(w.editor.text_dialog.is_none());
+        assert_eq!(w.document.annotations[0].text, caption);
+        drag(&mut w, Pos2::new(250., 475.), Pos2::new(430., 530.));
+        assert_eq!(w.document.annotations.len(), 1);
+        assert!(w.editor.area.is_some());
+    }
+
+    #[test]
+    fn reclicking_a_stamp_or_the_toolbar_stops_placement_without_changing_artwork() {
+        let mut w = Workspace::new();
+        w.editor.inspector = State::pinned(Panel::Styles);
+        w.click("Stamps");
+        w.click("Check");
+        w.time += 0.5; // Do not trigger the double-click insert shortcut.
+        w.click("Check");
+        assert!(w.editor.stamps.placement_stopped());
+        w.click_canvas(Pos2::new(400., 350.));
+        assert!(w.document.annotations.is_empty());
+        assert!(!w.history.can_undo());
+        assert!(matches!(w.editor.tool, Tool::Area | Tool::Select));
+
+        w.click("Stamps");
+        w.click("Check");
+        w.click("Cross");
+        w.click_canvas(Pos2::new(400., 350.));
+        assert_eq!(w.document.annotations.len(), 1);
+        assert_eq!(
+            w.document.annotations[0].stamp.as_ref().unwrap().name(),
+            "Cross"
+        );
+        let placed = w.document.edit_state();
+        w.click("Cross");
+        w.click_canvas(Pos2::new(200., 300.));
+        assert_eq!(w.document.edit_state(), placed);
+        assert!(w.history.undo(&mut w.document));
+        assert!(w.document.annotations.is_empty());
+
+        w.click("Stamps");
+        assert_eq!(w.editor.tool, Tool::Stamp);
+        w.click("Stamps");
+        assert_eq!(w.editor.tool, Tool::Area);
     }
 
     impl Workspace {
@@ -753,6 +858,7 @@ mod tests {
                 time: 0.,
                 size: Vec2::new(1100., 740.),
                 image_controls: false,
+                dock: crate::storage::EditorDock::Classic,
             };
             this.editor.activate_tool(Tool::Arrow);
             this.settle();
@@ -769,12 +875,6 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    egui::TopBottomPanel::top("test-ribbon").show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            self.editor
-                                .toolbar(ui, &mut self.document, &mut self.history)
-                        });
-                    });
                     if self.image_controls {
                         egui::TopBottomPanel::bottom("test-image-controls").show(ctx, |ui| {
                             ui.horizontal(|ui| {
@@ -788,6 +888,13 @@ mod tests {
                         });
                     }
                     egui::CentralPanel::default().show(ctx, |ui| {
+                        self.editor.workspace_tools(
+                            ui,
+                            &mut self.document,
+                            &mut self.history,
+                            self.dock,
+                            self.editor.dock_position(),
+                        );
                         self.editor.ui(
                             ui,
                             &mut self.document,
@@ -806,7 +913,13 @@ mod tests {
             self.frame(vec![])
         }
 
-        fn click(&mut self, label: &str) {
+        fn click_canvas(&mut self, at: Pos2) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerMoved(at), pointer(at, pressed)]);
+            }
+        }
+
+        fn center(&mut self, label: &str) -> Pos2 {
             let output = self.settle();
             let nodes = &output
                 .platform_output
@@ -814,7 +927,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .nodes;
-            let at = nodes
+            nodes
                 .iter()
                 .find_map(|(_, node)| {
                     (node.label() == Some(label))
@@ -824,7 +937,11 @@ mod tests {
                             egui::pos2(((r.x0 + r.x1) * 0.5) as f32, ((r.y0 + r.y1) * 0.5) as f32)
                         })
                 })
-                .unwrap_or_else(|| panic!("Missing control {label}"));
+                .unwrap_or_else(|| panic!("Missing control {label}"))
+        }
+
+        fn click(&mut self, label: &str) {
+            let at = self.center(label);
             for pressed in [true, false] {
                 self.frame(vec![egui::Event::PointerMoved(at), pointer(at, pressed)]);
             }
@@ -884,6 +1001,213 @@ mod tests {
                 })
                 .flatten()
                 .collect()
+        }
+    }
+
+    #[test]
+    fn magnetic_dock_snaps_all_four_ways_and_keeps_controls_clear_of_canvas() {
+        let mut w = Workspace::new();
+        w.dock = EditorDock::Magnetic;
+        let pins = w.editor.toolbar_pins.clone();
+        let before = w.document.edit_state();
+        for (name, side) in [("Left", 0), ("Bottom", 1), ("Right", 2), ("Top", 3)] {
+            if side != 0 {
+                w.click("Dock position");
+                w.click(&format!("Dock {name}"));
+            }
+            let grip = w.center("Move toolbar");
+            let end = w.center("Dock position");
+            let viewport =
+                crate::canvas_zoom::viewport(&w.ctx, "annotation-canvas-scroll").unwrap();
+            for label in [
+                "Move toolbar",
+                "Select",
+                "Arrow",
+                "Blur",
+                "More tools",
+                "Properties",
+                "Dock position",
+            ] {
+                let p = w.center(label);
+                assert!(
+                    Rect::from_min_size(Pos2::ZERO, w.size).contains(p),
+                    "{name} {label} at {p:?}"
+                );
+                assert!(
+                    match side {
+                        0 => p.x < viewport.left(),
+                        1 => p.y > viewport.bottom(),
+                        2 => p.x > viewport.right(),
+                        _ => p.y < viewport.top(),
+                    },
+                    "{name} {label} at {p:?} vs {viewport:?}"
+                );
+            }
+            assert_eq!(grip.x == end.x, side % 2 == 0);
+            assert_eq!(grip.y == end.y, side % 2 != 0);
+        }
+        w.click("Move toolbar");
+        w.frame(vec![egui::Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(w.center("Move toolbar").x > w.size.x - 80.);
+        w.click("Properties");
+        let inspector = w.ctx.memory(|m| m.area_rect(Id::new(OVERLAY_ID))).unwrap();
+        assert!(inspector.right() < w.center("Dock position").x);
+        w.click("Pin panel");
+        assert!(
+            w.center("Dock position").x
+                < w.center("Resize properties panel; double-click to fit").x
+        );
+        assert_eq!(w.editor.toolbar_pins, pins);
+        assert_eq!(w.document.edit_state(), before);
+        assert!(!w.history.can_undo());
+    }
+
+    #[test]
+    fn dock_drag_never_paints_and_positions_survive_layout_switches_and_resize() {
+        let mut w = Workspace::new();
+        w.dock = EditorDock::Magnetic;
+        let start = w.center("Move toolbar");
+        let end = Pos2::new(490., w.size.y - 15.);
+        w.frame(vec![
+            egui::Event::PointerMoved(start),
+            pointer(start, true),
+            egui::Event::PointerMoved(end),
+            pointer(end, false),
+        ]);
+        assert!(w.center("Move toolbar").y > w.size.y - 70.);
+        let saved = w.editor.dock_position();
+        w.dock = EditorDock::Floating;
+        let start = w.center("Move toolbar");
+        let end = Pos2::new(370., 255.);
+        w.frame(vec![egui::Event::PointerMoved(start), pointer(start, true)]);
+        w.frame(vec![egui::Event::PointerMoved(end)]);
+        w.frame(vec![pointer(end, false)]);
+        assert!(w.center("Move toolbar").distance(end) < 2.);
+        assert_ne!(saved, w.editor.dock_position());
+        w.dock = EditorDock::Magnetic;
+        assert!(w.center("Move toolbar").y > w.size.y - 70.);
+        w.dock = EditorDock::Floating;
+        assert!(w.center("Move toolbar").distance(end) < 2.);
+        w.size = Vec2::new(410., 290.);
+        for label in ["Select", "More tools", "Properties", "Move toolbar"] {
+            let p = w.center(label);
+            assert!(
+                Rect::from_min_size(Pos2::ZERO, w.size)
+                    .shrink(12.)
+                    .contains(p)
+            );
+        }
+        assert!(w.document.annotations.is_empty());
+        assert!(!w.history.can_undo());
+    }
+
+    #[test]
+    fn docks_fit_short_workspaces_with_properties_and_preserve_saved_positions() {
+        let mut w = Workspace::new();
+        w.size = Vec2::new(755., 246.);
+        w.editor.inspector = State::pinned(Panel::Styles);
+        for theme in crate::appearance::WorkspaceStyle::ALL {
+            crate::appearance::set_workspace(&w.ctx, theme, Default::default());
+            for mode in [
+                EditorDock::Magnetic,
+                EditorDock::Floating,
+                EditorDock::Focus,
+            ] {
+                w.dock = mode;
+                let controls = w.settle().platform_output.accesskit_update.unwrap().nodes;
+                let divider = w.center("Resize properties panel; double-click to fit").x;
+                let stage = Rect::from_min_max(Pos2::ZERO, Pos2::new(divider, w.size.y));
+                let bar = w
+                    .ctx
+                    .memory(|m| m.area_rect(Id::new(("editor-dock", false))))
+                    .unwrap();
+                assert!(
+                    stage.contains_rect(bar),
+                    "{theme:?} {mode:?} {bar:?} {stage:?}"
+                );
+                for name in ["Arrow", "More tools", "Properties"] {
+                    // The Styles panel also has an Arrow control.
+                    let in_bar = controls
+                        .iter()
+                        .filter(|(_, n)| n.label() == Some(name))
+                        .filter_map(|(_, n)| n.bounds())
+                        .any(|rect| {
+                            bar.expand(1.).contains_rect(Rect::from_min_max(
+                                Pos2::new(rect.x0 as f32, rect.y0 as f32),
+                                Pos2::new(rect.x1 as f32, rect.y1 as f32),
+                            ))
+                        });
+                    assert!(in_bar, "{theme:?} {mode:?} {name} missing from {bar:?}");
+                }
+            }
+        }
+        w.dock = EditorDock::Magnetic;
+        w.click("Dock position");
+        w.click("Dock Right");
+        let position = w.editor.dock_position();
+        let saved = serde_json::to_string(&position).unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::editor::DockPlacement>(&saved).unwrap(),
+            position
+        );
+        assert_ne!(position, Default::default());
+    }
+
+    #[test]
+    fn focus_dock_folds_for_drawing_and_returns_on_hover_or_tap() {
+        let mut w = Workspace::new();
+        w.dock = EditorDock::Focus;
+        w.settle();
+        let start = Pos2::new(312., 250.);
+        w.frame(vec![egui::Event::PointerMoved(start)]);
+        w.time += 1.;
+        let tab = w.center("Show editor tools");
+        w.frame(vec![egui::Event::PointerMoved(tab)]);
+        w.click("Hide editor tools");
+        w.click("Show editor tools");
+        w.click("More tools");
+        w.click("Pen");
+        assert_eq!(w.editor.tool, Tool::Pen);
+        w.center("Pen");
+        let end = Pos2::new(412., 330.);
+        w.frame(vec![egui::Event::PointerMoved(start), pointer(start, true)]);
+        w.frame(vec![egui::Event::PointerMoved(end)]);
+        w.frame(vec![pointer(end, false)]);
+        w.center("Show editor tools");
+        assert_eq!(w.document.annotations.len(), 1);
+        w.click("Show editor tools");
+        w.click("Pen");
+        assert_eq!(w.editor.tool, Tool::Area);
+        assert_eq!(w.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn dock_reclick_finishes_inline_typing_once_across_modes() {
+        for dock in EditorDock::ALL {
+            let mut w = Workspace::new();
+            w.dock = dock;
+            w.click("Text");
+            w.click_canvas(Pos2::new(300., 350.));
+            w.settle();
+            w.frame(vec![egui::Event::Text("One caption".into())]);
+            if dock == EditorDock::Focus {
+                w.click("Show editor tools");
+            } else if dock != EditorDock::Classic {
+                w.click("Move toolbar");
+            }
+            assert!(w.editor.text_dialog.is_some(), "{dock:?}");
+            w.click("Text");
+            assert!(w.editor.text_dialog.is_none(), "{dock:?}");
+            assert_eq!(w.editor.tool, Tool::Area, "{dock:?}");
+            assert_eq!(w.document.annotations[0].text, "One caption");
+            assert!(w.history.undo(&mut w.document));
+            assert!(w.document.annotations.is_empty());
         }
     }
 

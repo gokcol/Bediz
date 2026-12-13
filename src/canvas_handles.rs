@@ -402,7 +402,7 @@ impl EditorState {
                 ui.id().with("canvas-resize-hint"),
                 Sense::hover(),
             )
-            .on_hover_text(
+            .hover_hint(
                 "Drag to resize canvas. Hold Shift on a corner to keep its aspect ratio; hold Command/Ctrl to resize from the center. Artwork keeps its size; hidden content is preserved.",
             );
         }

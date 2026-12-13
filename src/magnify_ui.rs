@@ -1,4 +1,5 @@
 //! Compact visual controls for editable magnification lenses.
+use crate::tooltip::TooltipExt as _;
 use crate::{document::Annotation, studio::Options};
 use eframe::egui::{self, Color32, Sense, Stroke, StrokeKind, Vec2};
 const COLORS: [[u8; 4]; 5] = [
@@ -119,7 +120,7 @@ pub fn gallery(
                         &label,
                     )
                 });
-                if response.on_hover_text(label).clicked() {
+                if response.hover_hint(label).clicked() {
                     options.ellipse = ellipse;
                     options.rounded = false;
                     options.linked = linked;
@@ -184,7 +185,7 @@ pub fn shape_picker(ui: &mut egui::Ui, options: &mut Options) -> bool {
                     label,
                 )
             });
-            if response.on_hover_text(label).clicked() {
+            if response.hover_hint(label).clicked() {
                 options.ellipse = ellipse;
                 options.rounded = rounded;
                 changed = true;

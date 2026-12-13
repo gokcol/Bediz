@@ -359,7 +359,7 @@ impl WebcamSetup {
                 } else {
                     mode.label()
                 };
-                if response.on_hover_text(hint).clicked() {
+                if response.hover_hint(hint).clicked() {
                     self.choose_position(mode);
                 }
             }

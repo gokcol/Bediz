@@ -1,5 +1,6 @@
 use crate::appearance::Icon as DialogIcon;
 use crate::dialogs::{self, Dialog};
+use crate::tooltip::TooltipExt as _;
 use crate::{
     document::{Annotation, AnnotationKind, Document, EditHistory, EditState, Point},
     geometry::{CropRect, ImageGeometry},
@@ -30,6 +31,7 @@ use object_canvas::object_point;
 mod connector_tool;
 #[path = "editor_toolbar.rs"]
 mod editor_toolbar;
+pub(crate) use editor_toolbar::dock::Placement as DockPlacement;
 #[path = "editor_tools.rs"]
 mod editor_tools;
 #[path = "fill_tool.rs"]
@@ -312,6 +314,7 @@ pub struct EditorState {
     toolbar_pins: Vec<String>,
     toolbar_order: Vec<String>,
     toolbar_changed: bool,
+    dock: editor_toolbar::dock::State,
     tool_preferences: ToolPreferences,
     tool_preferences_changed: bool,
     toolbar_customizer: bool,
@@ -393,6 +396,7 @@ impl Default for EditorState {
             toolbar_pins: default_toolbar(),
             toolbar_order: Vec::new(),
             toolbar_changed: false,
+            dock: Default::default(),
             tool_preferences: Default::default(),
             tool_preferences_changed: false,
             toolbar_customizer: false,
@@ -729,12 +733,16 @@ impl EditorState {
             {
                 self.inspector.close();
             }
-            if self.gesture.is_none()
-                && self.area_drag.is_none()
-                && ui.is_enabled()
-                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
-            {
-                self.select_all_image(document, history);
+            if self.gesture.is_none() && self.area_drag.is_none() && ui.is_enabled() {
+                // egui also matches Shift+A against plain A. Consume the more
+                // specific shortcut first, even when there are no objects.
+                if ui.input_mut(|i| i.consume_shortcut(&SELECT_ALL_ANNOTATIONS)) {
+                    if !document.annotations.is_empty() {
+                        self.select_all_annotations(document, history);
+                    }
+                } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+                    self.select_all_image(document, history);
+                }
             }
             // Escape may surrender egui's canvas focus before canvas() runs.
             // Popups and active drags still own their own cancellation.
@@ -778,9 +786,17 @@ impl EditorState {
         {
             self.clear_selection();
         }
-        let workspace = ui.available_rect_before_wrap();
+        let inspector_docked =
+            self.inspector.preferences.expanded && self.inspector.preferences.pinned;
+        if inspector_docked {
+            inspector_panel::dock(ui, |ui| self.inspector_contents(ui, document, history));
+        }
+        // The toolbar belongs to the canvas. Lay it out after the pinned
+        // inspector, outside the scrolling image and above the Recents strip.
+        let inset = self.show_dock(ui, document, history);
+        let workspace = ui.available_rect_before_wrap() - inset;
         let overlay = (self.inspector.preferences.expanded && !self.inspector.preferences.pinned)
-            .then(|| inspector_panel::overlay_placement(ui));
+            .then(|| inspector_panel::overlay_placement(ui, workspace));
         // Only a direct press in the canvas dismisses the overlay. Its child
         // popups and modal dialogs retain their normal focus and input behavior.
         if let Some((overlay, false)) = overlay
@@ -801,16 +817,12 @@ impl EditorState {
             self.rotation = None;
             self.inspector.close();
         }
-        let inspector_docked =
-            self.inspector.preferences.expanded && self.inspector.preferences.pinned;
-        if self.inspector.preferences.expanded {
-            if inspector_docked {
-                inspector_panel::dock(ui, |ui| self.inspector_contents(ui, document, history));
-            } else if let Some((overlay, _)) = overlay {
-                inspector_panel::overlay(ui, overlay, |ui| {
-                    self.inspector_contents(ui, document, history)
-                });
-            }
+        if self.inspector.preferences.expanded
+            && let Some((overlay, _)) = overlay
+        {
+            inspector_panel::overlay(ui, overlay, |ui| {
+                self.inspector_contents(ui, document, history)
+            });
         }
         // Inline typing owns pointer input, but the image must retain its real
         // colors instead of inheriting the disabled workspace's fade.
@@ -818,13 +830,13 @@ impl EditorState {
         if self.text_dialog.is_some() {
             ui.set_opacity(1.);
         }
-        let mut selection_workspace = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let mut selection_workspace = workspace.intersect(ui.clip_rect());
         if inspector_docked {
             selection_workspace.max.x -= inspector_panel::DIVIDER_GRAB_RADIUS;
         }
         egui::Frame::new()
             .fill(crate::appearance::palette(ui.ctx()).stage())
-            .inner_margin(12)
+            .inner_margin(egui::Margin::same(12) + inset)
             .corner_radius(8)
             .show(ui, |ui| {
                 if overlay.is_some_and(|(_, dragging)| dragging) {
@@ -1054,7 +1066,7 @@ impl EditorState {
             }
         })
         .response
-        .on_hover_text("Canvas zoom · Pinch or Ctrl-scroll over the image to zoom");
+        .hover_hint("Canvas zoom · Pinch or Ctrl-scroll over the image to zoom");
         if appearance::icon_button(
             ui,
             "Quick Effects · edges, shadow, border, grayscale",
@@ -1070,7 +1082,7 @@ impl EditorState {
                 .size(11.)
                 .color(appearance::palette(ui.ctx()).muted),
         )
-        .on_hover_text("Image dimensions · Use the image tools menu to resize");
+        .hover_hint("Image dimensions · Use the image tools menu to resize");
         let info = appearance::info_button(
             ui,
             "Canvas information",
@@ -1087,10 +1099,10 @@ impl EditorState {
                 )
                 .truncate(),
             )
-            .on_hover_text(error);
+            .hover_hint(error);
         } else if let Some(status) = &self.clipboard_status {
             ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate())
-                .on_hover_text(status);
+                .hover_hint(status);
         }
     }
 
@@ -1156,7 +1168,7 @@ impl EditorState {
                                 ))
                                 .truncate(),
                             )
-                            .on_hover_text(&label);
+                            .hover_hint(&label);
                             if !annotation.visible() {
                                 let (rect, response) =
                                     ui.allocate_exact_size(Vec2::splat(15.), Sense::hover());
@@ -1171,7 +1183,7 @@ impl EditorState {
                                     [rect.left_bottom(), rect.right_top()],
                                     Stroke::new(1., palette.muted),
                                 );
-                                response.on_hover_text("Hidden layer");
+                                response.hover_hint("Hidden layer");
                             }
                             if annotation.locked() {
                                 let (rect, response) =
@@ -1183,7 +1195,7 @@ impl EditorState {
                                     palette.muted,
                                     12.,
                                 );
-                                response.on_hover_text("Locked layer");
+                                response.hover_hint("Locked layer");
                             }
                         });
                     }
@@ -1213,7 +1225,7 @@ impl EditorState {
             });
         })
         .response
-        .on_hover_text("Press Command+A on Mac or Ctrl+A on Windows to select all. Press Escape to clear the selection.");
+        .hover_hint("Press Command+A on Mac or Ctrl+A on Windows to select all. Press Escape to clear the selection.");
     }
 
     fn apply_geometry(
@@ -1338,7 +1350,7 @@ impl EditorState {
                 document.geometry.crop.is_some(),
                 egui::Button::new("Restore full image"),
             )
-            .on_hover_text("Remove the crop while keeping rotation and output scale")
+            .hover_hint("Remove the crop while keeping rotation and output scale")
             .clicked()
         {
             let geometry = with_crop(document, None);
@@ -1412,7 +1424,7 @@ impl EditorState {
                     let mut geometry = document.geometry;
                     geometry.resize = Some(size);
                     if ui.add_enabled(geometry.validate(original).is_ok(), egui::Button::new(label))
-                        .on_hover_text(if percent == 100 {
+                        .hover_hint(if percent == 100 {
                             "Restore unscaled dimensions, keeping crop and rotation. Apply resize to confirm."
                         } else {
                             "Percentage of the image size when this dialog opened. Apply resize to confirm."
@@ -1535,7 +1547,21 @@ impl EditorState {
                 annotation.kind,
                 AnnotationKind::Text | AnnotationKind::Callout
             ) {
-                annotation.text_style = self.text_style.clone();
+                let old = crate::rich_text::Formatting::base(annotation);
+                let current = crate::rich_text::Formatting {
+                    style: self.text_style.clone(),
+                    size: self.font_size,
+                    color: if annotation.kind == AnnotationKind::Callout {
+                        self.text_color
+                    } else {
+                        self.color
+                    },
+                };
+                current.apply(annotation, 0..0, &old, false, false);
+                if self.text != annotation.text {
+                    annotation.text.clone_from(&self.text);
+                    annotation.text_runs.clear();
+                }
             }
             if annotation.kind.is_effect() {
                 annotation.effect_size = self.effect_size;
@@ -1556,15 +1582,8 @@ impl EditorState {
                     }
                     AnnotationKind::Callout => {
                         annotation.callout_style = self.callout_style;
-                        annotation.text.clone_from(&self.text);
-                        annotation.font_size = self.font_size;
-                        annotation.text_color = self.text_color;
                     }
-                    AnnotationKind::Text => {
-                        annotation.text.clone_from(&self.text);
-                        annotation.font_size = self.font_size;
-                    }
-                    AnnotationKind::Highlighter => {}
+                    AnnotationKind::Text | AnnotationKind::Highlighter => {}
                     _ => {
                         annotation.stroke_width = self.stroke_width;
                         annotation.fill = self.fill;
@@ -1739,6 +1758,9 @@ impl EditorState {
                 {
                     response.request_focus();
                     self.finish_annotation_gesture(document, history);
+                    if self.tool == Tool::Stamp && self.stamps.placement_stopped() {
+                        self.activate_tool(Tool::Area);
+                    }
                     let point = if self.draws_objects()
                         || self.tool == Tool::Select
                         || (self.tool == Tool::Area
@@ -1880,7 +1902,9 @@ impl EditorState {
                                 Tool::Wand => self.place_wand(ui.ctx(), point, document),
                                 Tool::Step => self.stamp_step(point, document, history),
                                 Tool::Fill => self.place_fill(ui.ctx(), point, document),
-                                Tool::Stamp => self.place_stamp(point, document, history),
+                                Tool::Stamp if !self.stamps.placement_stopped() => {
+                                    self.place_stamp(point, document, history)
+                                }
                                 _ => {}
                             }
                         }
@@ -2034,6 +2058,7 @@ impl EditorState {
                         && annotation.text_style.path.is_none()
                     {
                         annotation.text.clear();
+                        annotation.text_runs.clear();
                     }
                     text_preview
                 });
@@ -2434,6 +2459,7 @@ impl EditorState {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            text_runs: Vec::new(),
             text_style: {
                 let mut style = self.text_style.clone();
                 if kind != AnnotationKind::Text {
@@ -3816,8 +3842,7 @@ fn resized(original: &Annotation, handle: Handle, at: Point) -> Annotation {
             if let Some(path) = &mut annotation.text_style.path {
                 path.scale(factor);
             }
-            annotation.font_size =
-                (original.font_size * factor).clamp(1.0, crate::document::MAX_FONT_SIZE);
+            crate::rich_text::scale_sizes(&mut annotation, factor);
         }
         _ => {
             let opposite = match handle {
@@ -4060,6 +4085,7 @@ mod tests {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            text_runs: Vec::new(),
             text_style: Default::default(),
             callout_style: Default::default(),
             pixel_mask: None,

@@ -15,7 +15,7 @@ pub(super) fn raster(
     straight.text = straight.text.replace(['\n', '\r'], " ");
     straight.text_style.path = None;
     straight.text_style.alignment = crate::text_style::Alignment::Left;
-    let (galley, _) = text_layout(fonts, &straight)?;
+    let (galley, _, _) = text_layout(fonts, &straight)?;
     if fonts.font_atlas_fill_ratio() >= 1. {
         return Err(
             "This path contains too many large letters. Use a smaller font or shorter text.".into(),
@@ -34,9 +34,17 @@ pub(super) fn raster(
         crate::text_style::Alignment::Right => geometry.length - length * scale,
     };
     let mut mesh = egui::epaint::Mesh::default();
+    // The flattened path has one glyph per character (including spaces).
+    // Carry its actual style through the per-glyph path transform.
+    let mut strokes = galley.job.sections.iter().flat_map(|section| {
+        galley.job.text[section.byte_range.clone()]
+            .chars()
+            .map(move |_| section.format.underline)
+    });
     let mut ordinal = 0;
     for row in &galley.rows {
         for glyph in &row.glyphs {
+            let stroke = strokes.next().unwrap_or(Stroke::NONE);
             let center = glyph.pos.x + glyph.advance_width * 0.5;
             let distance = start + (center + ordinal as f32 * f32::from(path.spacing)) * scale;
             ordinal += 1;
@@ -77,9 +85,9 @@ pub(super) fn raster(
                     base + 3,
                 ]);
             }
-            if annotation.text_style.underline && glyph.advance_width > 0. {
+            if !stroke.is_empty() && glyph.advance_width > 0. {
                 let y = glyph.pos.y + glyph.font_height / 12.;
-                let width = (annotation.font_size / 18.).max(1.);
+                let width = stroke.width;
                 let base = mesh.vertices.len() as u32;
                 for p in [
                     egui::pos2(glyph.pos.x, y),
@@ -96,7 +104,7 @@ pub(super) fn raster(
                     mesh.vertices.push(egui::epaint::Vertex {
                         pos: transform(p),
                         uv: Pos2::ZERO,
-                        color: Color32::WHITE,
+                        color: stroke.color,
                     });
                 }
                 mesh.indices.extend_from_slice(&[
@@ -116,7 +124,7 @@ pub(super) fn raster(
             bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.)),
             offset: Vec2::ZERO,
             size: [0, 0],
-            alpha: vec![],
+            pixels: TextPixels::Mask(vec![]),
         });
     }
     let offset = bounds.min.floor().to_vec2();
@@ -130,50 +138,14 @@ pub(super) fn raster(
             "This text path is too large to render. Reduce its dimensions or font size.".into(),
         );
     }
-    let mut alpha = vec![0_u8; size[0] * size[1]];
+    let mut pixels = TextPixels::new(annotation, size);
     let atlas = fonts.texture_atlas().image();
-    for triangle in mesh.indices.chunks_exact(3) {
-        let [a, b, c] = [
-            mesh.vertices[triangle[0] as usize],
-            mesh.vertices[triangle[1] as usize],
-            mesh.vertices[triangle[2] as usize],
-        ];
-        let [pa, pb, pc] = [a.pos - offset, b.pos - offset, c.pos - offset];
-        let bounds = Rect::from_points(&[pa, pb, pc]);
-        let ab = pb - pa;
-        let ac = pc - pa;
-        let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
-        let det = cross(ab, ac);
-        if det.abs() < 0.00001 {
-            continue;
-        }
-        for y in (bounds.min.y.floor().max(0.) as usize)
-            ..(bounds.max.y.ceil().max(0.) as usize).min(size[1])
-        {
-            for x in (bounds.min.x.floor().max(0.) as usize)
-                ..(bounds.max.x.ceil().max(0.) as usize).min(size[0])
-            {
-                let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5) - pa;
-                let u = cross(p, ac) / det;
-                let v = cross(ab, p) / det;
-                if u < -0.0001 || v < -0.0001 || u + v > 1.0001 {
-                    continue;
-                }
-                let sample = a.uv + (b.uv - a.uv) * u + (c.uv - a.uv) * v - Vec2::splat(0.5);
-                let coverage = if a.uv == Pos2::ZERO && b.uv == Pos2::ZERO && c.uv == Pos2::ZERO {
-                    255
-                } else {
-                    (sample_alpha(atlas, sample) * 255.).round() as u8
-                };
-                alpha[y * size[0] + x] = alpha[y * size[0] + x].max(coverage);
-            }
-        }
-    }
+    pixels.raster_mesh(size, -offset, &mesh, atlas);
     Ok(TextRaster {
         bounds,
         offset,
         size,
-        alpha,
+        pixels,
     })
 }
 pub(super) fn paint_path(overlay: &mut Pixmap, annotation: &Annotation, transform: Transform) {
@@ -257,6 +229,32 @@ mod tests {
         }
     }
     #[test]
+    fn rich_text_path_styles_underlines_even_on_spaces() {
+        let mut a = annotation();
+        a.text = "İ  A".into();
+        a.text_style.path = Some(TextPath::default());
+        a.color = [0, 0, 255, 255];
+        a.text_runs.push(crate::rich_text::TextRun {
+            start: 1,
+            end: 3,
+            color: Some([255, 0, 0, 255]),
+            underline: Some(true),
+            ..Default::default()
+        });
+        let with_line = text_raster(&a).unwrap();
+        let TextPixels::Color(pixels) = &with_line.pixels else {
+            panic!("Expected a two-color path");
+        };
+        assert!(pixels.pixels().any(|p| p[0] > 0));
+        assert!(pixels.pixels().any(|p| p[2] > 0));
+        a.text_runs[0].underline = None;
+        let without_line = text_raster(&a).unwrap();
+        let TextPixels::Color(pixels) = &without_line.pixels else {
+            panic!("Expected a color texture");
+        };
+        assert!(!pixels.pixels().any(|p| p[0] > 0));
+    }
+    #[test]
     fn path_side_distance_and_visibility_do_not_change_text_content() {
         let mut a = annotation();
         a.text_style.path = Some(TextPath::default());
@@ -268,7 +266,7 @@ mod tests {
         assert!((text_raster(&a).unwrap().bounds.top() - below.bounds.top() - 20.).abs() < 0.1);
         let hidden = text_raster(&a).unwrap();
         a.text_style.path.as_mut().unwrap().visible = true;
-        assert_eq!(hidden.alpha, text_raster(&a).unwrap().alpha);
+        assert_eq!(hidden.pixels, text_raster(&a).unwrap().pixels);
         assert_eq!(a.text, "Hello path • MyImage");
     }
     #[test]
@@ -287,6 +285,6 @@ mod tests {
             annotation_bounds(&a),
             before.translate(egui::vec2(45., -12.))
         );
-        assert_eq!(text_raster(&a).unwrap().alpha, raster.alpha);
+        assert_eq!(text_raster(&a).unwrap().pixels, raster.pixels);
     }
 }

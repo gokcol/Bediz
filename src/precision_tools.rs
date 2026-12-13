@@ -908,7 +908,7 @@ impl EditorState {
         ui.add_space(8.);
         if ui
             .button("Done")
-            .on_hover_text("Return to Select (Escape)")
+            .hover_hint("Return to Select (Escape)")
             .clicked()
         {
             self.stop_precision_tool();

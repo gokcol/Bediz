@@ -50,7 +50,7 @@ impl EditorState {
             self.can_extract_text(),
             false,
         )
-        .on_hover_text(if self.area.is_some() {
+        .hover_hint(if self.area.is_some() {
             "Read text in the selected area, then review and copy it"
         } else {
             "Read text in the whole visible image. Select an area to read only that region."

@@ -32,7 +32,7 @@ fn quick_button(
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .hover_hint(label)
 }
 
 impl LibraryPanel {
@@ -210,7 +210,7 @@ impl LibraryPanel {
         let recent_video = recent && recording;
         if !recent_video
             && item(ui, "Copy", Icon::Copy, single && !recording && !album)
-                .on_hover_text(
+                .hover_hint(
                     "Copy this saved image, including project annotations, to the clipboard",
                 )
                 .clicked()
@@ -272,7 +272,7 @@ impl LibraryPanel {
         ui.separator();
         if recent
             && item(ui, "Remove from Recents", Icon::Remove, true)
-                .on_hover_text("Keep the files in your library and on disk")
+                .hover_hint("Keep the files in your library and on disk")
                 .clicked()
         {
             self.preferences

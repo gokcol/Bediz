@@ -1,5 +1,6 @@
 //! Compact Studio Contrast app controls, separate from the image workspace.
 use super::*;
+use crate::storage::EditorDock;
 use egui::{Align2, FontId, RichText, Sense};
 
 pub(super) fn config(ctx: &egui::Context) -> egui::containers::menu::MenuConfig {
@@ -147,7 +148,7 @@ impl MyImageApp {
             palette.highlight(),
         );
         if play
-            .on_hover_text("A five-second surprise · Escape to stop")
+            .hover_hint("A five-second surprise · Escape to stop")
             .clicked()
         {
             self.calico.start(ui.input(|i| i.time));
@@ -273,7 +274,7 @@ impl MyImageApp {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 5.) / 2.;
                     ui.allocate_ui_with_layout(Vec2::new(width, 33.), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        if row(ui, "Background", Icon::Tray, self.desktop.is_some(), "").on_hover_text("Keep running in the menu bar / tray. Reopen the editor from its app icon or Open Editor in the tray menu.").clicked() {
+                        if row(ui, "Background", Icon::Tray, self.desktop.is_some(), "").hover_hint("Keep running in the menu bar / tray. Reopen the editor from its app icon or Open Editor in the tray menu.").clicked() {
                             self.hide(ctx);
                             ui.close();
                         }
@@ -312,7 +313,11 @@ impl SettingsTab {
 
     fn control(self) -> (Self, &'static str, Option<Icon>, &'static str) {
         let (title, icon, hint) = match self {
-            Self::Workspace => ("Workspace", Icon::View, "Layout, colors and interface size"),
+            Self::Workspace => (
+                "Workspace",
+                Icon::View,
+                "Editor toolbar, theme and interface size",
+            ),
             Self::Tools => ("Tools", Icon::Edit, "Tool icons and pointer"),
             Self::Capture => ("Capture", Icon::Camera, "Capture Now theme and startup"),
             Self::Library => (
@@ -335,6 +340,7 @@ impl MyImageApp {
             return;
         }
         let mut workspace = self.settings.workspace_style;
+        let mut editor_dock = self.settings.editor_dock;
         let mut finish = self.settings.gui_finish;
         let mut size = self.settings.ui_text_size;
         let mut capture_theme = self.settings.capture_theme;
@@ -363,12 +369,11 @@ impl MyImageApp {
             // One stable panel, with independent scrolling on small displays.
             egui::ScrollArea::vertical()
                 .id_salt(("settings-body", self.settings_tab))
-                .max_height((ctx.content_rect().height() - 222.).clamp(88., 224.))
+                .max_height((ctx.content_rect().height() - 222.).clamp(88., 272.))
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.settings_tab {
                     SettingsTab::Workspace => {
-                        workspace_picker(ui, &mut workspace, &mut finish);
-                        ui.separator();
+                        // Keep this reachable even at Very Large on a small display.
                         setting_title(ui, "Interface size");
                         let sizes = storage::UiTextSize::ALL.map(|choice| {
                             (
@@ -379,6 +384,10 @@ impl MyImageApp {
                             )
                         });
                         appearance::segmented_row(ui, "interface-size", &mut size, &sizes);
+                        ui.add_space(4.);
+                        editor_dock_picker(ui, &mut editor_dock);
+                        ui.add_space(4.);
+                        workspace_picker(ui, &mut workspace, &mut finish, editor_dock);
                     }
                     SettingsTab::Tools => tool_settings(ui, &mut icon_style, &mut pointer_style),
                     SettingsTab::Capture => {
@@ -407,6 +416,11 @@ impl MyImageApp {
         if capture_theme != self.settings.capture_theme {
             self.settings.capture_theme = capture_theme;
             self.persist_settings();
+        }
+        if editor_dock != self.settings.editor_dock {
+            self.settings.editor_dock = editor_dock;
+            self.persist_settings();
+            ctx.request_repaint();
         }
         if workspace != self.settings.workspace_style || finish != self.settings.gui_finish {
             self.settings.workspace_style = workspace;
@@ -706,19 +720,114 @@ fn settings_choice(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn editor_dock_picker(ui: &mut egui::Ui, active: &mut EditorDock) {
+    let style = appearance::workspace(ui.ctx());
+    let p = appearance::palette(ui.ctx());
+    setting_title(ui, "Editor toolbar");
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 3. * ui.spacing().item_spacing.x) / 4.;
+        for dock in EditorDock::ALL {
+            let hint = match dock {
+                EditorDock::Magnetic => "Drag the grip to snap the tools to any canvas edge.",
+                EditorDock::Floating => "Drag the grip to place the tools anywhere on the canvas.",
+                EditorDock::Focus => {
+                    "Tools hide as you work. Hover over or tap the bottom tab to bring them back."
+                }
+                EditorDock::Classic => style.description(),
+            };
+            let response = settings_choice(
+                ui,
+                dock.label(),
+                *active == dock,
+                width,
+                |painter, center| {
+                    let frame = Rect::from_center_size(center, Vec2::new(50., 26.));
+                    painter.rect(
+                        frame,
+                        4,
+                        p.surface,
+                        Stroke::new(1., p.muted.gamma_multiply(0.55)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let (x, y, w, h) = match dock {
+                        EditorDock::Magnetic => (-22., -10., 6., 20.),
+                        EditorDock::Floating => (-15., 0., 30., 8.),
+                        EditorDock::Focus => (-8., 4., 16., 7.),
+                        EditorDock::Classic => match style {
+                            appearance::WorkspaceStyle::Daylight => (-24., -12., 48., 7.),
+                            appearance::WorkspaceStyle::NightStudio => (-16., 4., 32., 7.),
+                            appearance::WorkspaceStyle::Linen => (-24., -12., 7., 24.),
+                        },
+                    };
+                    let bar = Rect::from_min_size(center + Vec2::new(x, y), Vec2::new(w, h));
+                    painter.rect_filled(bar, 3, p.highlight());
+                    if dock == EditorDock::Focus {
+                        let tip = bar.center() - Vec2::Y;
+                        for x in [-2.5, 2.5] {
+                            painter.line_segment(
+                                [tip, tip + Vec2::new(x, 2.)],
+                                Stroke::new(1.3, p.on_highlight()),
+                            );
+                        }
+                    } else {
+                        let step = if w > h { Vec2::X * 5. } else { Vec2::Y * 4. };
+                        for i in -2..=2 {
+                            painter.circle_filled(
+                                bar.center() + i as f32 * step,
+                                1.15,
+                                p.on_highlight(),
+                            );
+                        }
+                    }
+                },
+            );
+            if response.hover_hint(hint).clicked() {
+                *active = dock;
+            }
+        }
+    });
+}
+
 fn workspace_picker(
     ui: &mut egui::Ui,
     active: &mut appearance::WorkspaceStyle,
     finish: &mut appearance::GuiFinish,
+    dock: EditorDock,
 ) {
     use appearance::WorkspaceStyle;
     let theme = appearance::palette(ui.ctx());
-    setting_title(ui, "Layout");
+    ui.horizontal(|ui| {
+        setting_title(ui, "Theme");
+        if *active == WorkspaceStyle::Daylight {
+            ui.spacing_mut().interact_size.y = 24.;
+            ui.spacing_mut().button_padding.y = 3.;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("daylight-colors")
+                    .selected_text(finish.label())
+                    .width(136.)
+                    .show_ui(ui, |ui| {
+                        for choice in appearance::GuiFinish::ALL {
+                            ui.horizontal(|ui| {
+                                let p = choice.palette();
+                                let (swatch, _) =
+                                    ui.allocate_exact_size(Vec2::new(24., 14.), Sense::hover());
+                                ui.painter().rect_filled(swatch, 4, p.cream);
+                                ui.painter()
+                                    .circle_filled(swatch.center(), 5., p.highlight());
+                                ui.selectable_value(finish, choice, choice.label());
+                            });
+                        }
+                    })
+                    .response
+                    .hover_hint("Daylight colors");
+            });
+        }
+    });
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
         for style in WorkspaceStyle::ALL {
             let selected = *active == style;
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 85.), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 75.), Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(
                     egui::WidgetType::RadioButton,
@@ -741,7 +850,7 @@ fn workspace_picker(
             );
             let preview =
                 Rect::from_min_max(rect.min + Vec2::splat(6.), rect.max - Vec2::new(6., 28.));
-            workspace_preview(ui.painter(), preview, style, *finish);
+            workspace_preview(ui.painter(), preview, style, *finish, dock);
             if selected {
                 let badge = preview.right_top() + Vec2::new(-9., 9.);
                 ui.painter().circle_filled(badge, 8., theme.highlight());
@@ -756,38 +865,19 @@ fn workspace_picker(
             );
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(style.description())
+                .hover_hint(if dock == EditorDock::Classic {
+                    style.description()
+                } else {
+                    match style {
+                        WorkspaceStyle::Daylight => "Choose from four color palettes.",
+                        WorkspaceStyle::NightStudio => "Dark surfaces with lavender accents.",
+                        WorkspaceStyle::Linen => "Warm paper tones and green accents.",
+                    }
+                })
                 .clicked()
             {
                 *active = style;
             }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 24.;
-        ui.spacing_mut().button_padding.y = 3.;
-        ui.weak(active.description());
-        if *active == WorkspaceStyle::Daylight {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("daylight-colors")
-                    .selected_text(finish.label())
-                    .width(136.)
-                    .show_ui(ui, |ui| {
-                        for choice in appearance::GuiFinish::ALL {
-                            ui.horizontal(|ui| {
-                                let p = choice.palette();
-                                let (swatch, _) =
-                                    ui.allocate_exact_size(Vec2::new(24., 14.), Sense::hover());
-                                ui.painter().rect_filled(swatch, 4, p.cream);
-                                ui.painter()
-                                    .circle_filled(swatch.center(), 5., p.highlight());
-                                ui.selectable_value(finish, choice, choice.label());
-                            });
-                        }
-                    })
-                    .response
-                    .on_hover_text("Daylight colors");
-            });
         }
     });
 }
@@ -798,6 +888,7 @@ fn workspace_preview(
     rect: Rect,
     style: appearance::WorkspaceStyle,
     finish: appearance::GuiFinish,
+    dock: EditorDock,
 ) {
     use appearance::WorkspaceStyle;
     let p = style.palette(finish);
@@ -816,26 +907,28 @@ fn workspace_preview(
     for (i, length) in [0.114, 0.078, 0.125, 0.095].into_iter().enumerate() {
         block(0.81, 0.31 + i as f32 * 0.14, length, 0.038, 1, p.muted);
     }
-    let (x, y) = match style {
-        WorkspaceStyle::Daylight => (0.12, 0.42),
-        WorkspaceStyle::NightStudio => (0.12, 0.24),
-        WorkspaceStyle::Linen => (0.18, 0.32),
+    let (x, y) = match (dock, style) {
+        (EditorDock::Classic, WorkspaceStyle::Daylight) => (0.12, 0.42),
+        (EditorDock::Magnetic, _) | (EditorDock::Classic, WorkspaceStyle::Linen) => (0.18, 0.32),
+        _ => (0.12, 0.24),
     };
     block(x, y, 0.51, 0.44, 3, p.surface);
     block(x + 0.035, y + 0.065, 0.20, 0.31, 2, p.cream);
     painter.circle_filled(at(x + 0.14, y + 0.22), 5., p.highlight());
     block(x + 0.27, y + 0.12, 0.18, 0.05, 1, p.ink);
     block(x + 0.27, y + 0.24, 0.13, 0.04, 1, p.muted);
-    let vertical = style == WorkspaceStyle::Linen;
-    let (x, y, w, h) = match style {
-        WorkspaceStyle::Daylight => (0., 0.16, 0.77, 0.15),
-        WorkspaceStyle::NightStudio => (0.15, 0.73, 0.47, 0.18),
-        WorkspaceStyle::Linen => (0., 0.16, 0.10, 0.84),
+    let (x, y, w, h) = match (dock, style) {
+        (EditorDock::Classic, WorkspaceStyle::Daylight) => (0., 0.16, 0.77, 0.15),
+        (EditorDock::Classic, WorkspaceStyle::Linen) => (0., 0.16, 0.10, 0.84),
+        (EditorDock::Magnetic, _) => (0.025, 0.23, 0.10, 0.68),
+        (EditorDock::Focus, _) => (0.31, 0.75, 0.16, 0.17),
+        _ => (0.15, 0.73, 0.47, 0.18),
     };
     block(x, y, w, h, 4, p.surface);
-    for i in 0..5 {
-        let t = (i as f32 + 0.5) / 5.;
-        let (u, v) = if vertical { (0.5, t) } else { (t, 0.5) };
+    let count = if dock == EditorDock::Focus { 2 } else { 5 };
+    for i in 0..count {
+        let t = (i as f32 + 0.5) / count as f32;
+        let (u, v) = if h > w { (0.5, t) } else { (t, 0.5) };
         painter.circle_filled(
             at(x + u * w, y + v * h),
             if i == 1 { 2.6 } else { 1.6 },
@@ -843,6 +936,77 @@ fn workspace_preview(
         );
     }
     painter.rect_stroke(rect, 6, Stroke::new(1., p.border), egui::StrokeKind::Inside);
+}
+
+#[test]
+fn workspace_settings_switch_all_editor_docks_without_changing_the_theme_or_pins() {
+    let ctx = egui::Context::default();
+    let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+    app.appearance_open = true;
+    ctx.enable_accesskit();
+    ctx.set_zoom_factor(1.);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(760., 490.));
+    let pins = app.settings.editor_toolbar.clone();
+    let frame = |app: &mut MyImageApp, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.appearance_ui(ctx),
+        )
+    };
+    for theme in appearance::WorkspaceStyle::ALL {
+        app.settings.workspace_style = theme;
+        appearance::set_workspace(&ctx, theme, app.settings.gui_finish);
+        for dock in [
+            EditorDock::Floating,
+            EditorDock::Focus,
+            EditorDock::Classic,
+            EditorDock::Magnetic,
+        ] {
+            frame(&mut app, vec![]);
+            let controls = frame(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let bounds = controls
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.label()? == dock.label() {
+                        node.bounds()
+                    } else {
+                        None
+                    }
+                })
+                .expect("missing dock choice");
+            let pos = Pos2::new(
+                (bounds.x0 + bounds.x1) as f32 * 0.5,
+                (bounds.y0 + bounds.y1) as f32 * 0.5,
+            );
+            assert!(screen.contains(pos));
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert!(app.appearance_open);
+            assert_eq!(app.settings.editor_dock, dock);
+            assert_eq!(app.settings.workspace_style, theme);
+            assert_eq!(app.settings.editor_toolbar, pins);
+        }
+    }
 }
 
 #[test]

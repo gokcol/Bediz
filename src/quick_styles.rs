@@ -248,7 +248,7 @@ impl EditorState {
                         )
                     });
                     if response
-                        .on_hover_text(match index {
+                        .hover_hint(match index {
                             0 => "Quick styles 1 · First four styles",
                             1 => "Quick styles 2 · More styles",
                             _ => "Quick styles 3 · Your four saved styles",
@@ -292,7 +292,7 @@ impl EditorState {
                             response.hovered() || response.has_focus(),
                         );
                         if response
-                            .on_hover_text(format!(
+                            .hover_hint(format!(
                                 "Apply {} style to {}",
                                 style.label,
                                 kind_name(kind)
@@ -358,7 +358,7 @@ impl EditorState {
                                 16.,
                             );
                         }
-                        let response = response.on_hover_text(if saved.is_some() {
+                        let response = response.hover_hint(if saved.is_some() {
                             format!("{label}\nRight-click to update or clear this slot")
                         } else {
                             format!(
@@ -468,6 +468,7 @@ fn preview(
         stamp: None,
         fill_region: None,
         fill_edge: 0,
+        text_runs: Vec::new(),
         text_style: Default::default(),
         callout_style: Default::default(),
         pixel_mask: None,
@@ -845,12 +846,19 @@ mod tests {
     }
 
     #[test]
-    fn blur_and_pixelate_use_the_same_compact_object_actions() {
-        for kind in [AnnotationKind::Blur, AnnotationKind::Pixelate] {
+    fn single_object_actions_omit_select_all_and_offer_ungroup_only_for_group_members() {
+        for (kind, grouped) in [
+            (AnnotationKind::Text, false),
+            (AnnotationKind::Callout, false),
+            (AnnotationKind::Blur, false),
+            (AnnotationKind::Pixelate, false),
+            (AnnotationKind::Rectangle, false),
+            (AnnotationKind::Arrow, true),
+        ] {
             let ctx = egui::Context::default();
             appearance::apply(&ctx);
             let texture = ctx.load_texture(
-                "effects menu",
+                "object actions menu",
                 egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
                 Default::default(),
             );
@@ -858,6 +866,16 @@ mod tests {
             let mut e = EditorState::default();
             let mut a = e.new_annotation(kind, Point { x: 230., y: 200. });
             a.end = Point { x: 430., y: 290. };
+            if matches!(kind, AnnotationKind::Text | AnnotationKind::Callout) {
+                a.text = "Caption".into();
+            }
+            if grouped {
+                a.group_id = Some(1);
+                let mut peer = a.clone();
+                peer.start.y += 150.;
+                peer.end.y += 150.;
+                d.annotations.push(peer);
+            }
             d.annotations.push(a);
             let mut h = EditHistory::new(d.edit_state());
             e.select(Some(0), &d);
@@ -865,9 +883,22 @@ mod tests {
                 frame(&mut e, &mut d, &mut h, &ctx, &texture, vec![]);
             }
             click("Object actions", &mut e, &mut d, &mut h, &ctx, &texture);
-            click("Duplicate", &mut e, &mut d, &mut h, &ctx, &texture);
-            assert_eq!(d.annotations.len(), 2);
-            assert_eq!(d.annotations[1].kind, kind);
+            let output = frame(&mut e, &mut d, &mut h, &ctx, &texture, vec![]);
+            let update = output.platform_output.accesskit_update.unwrap();
+            let has = |label: &str| update.nodes.iter().any(|(_, n)| n.label() == Some(label));
+            assert!(!has("Select all annotations"));
+            assert_eq!(has("Ungroup"), grouped);
+            for label in ["Duplicate", "Delete selected", "Snap to guides"] {
+                assert!(has(label), "Missing {label} for {kind:?}");
+            }
+            if grouped {
+                click("Ungroup", &mut e, &mut d, &mut h, &ctx, &texture);
+                assert!(d.annotations.iter().all(|a| a.group_id.is_none()));
+            } else {
+                click("Duplicate", &mut e, &mut d, &mut h, &ctx, &texture);
+                assert_eq!(d.annotations.len(), 2);
+                assert_eq!(d.annotations[1].kind, kind);
+            }
         }
     }
 

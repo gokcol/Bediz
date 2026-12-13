@@ -1,5 +1,6 @@
 use crate::appearance::Icon as DialogIcon;
 use crate::dialogs::{self, Dialog};
+use crate::tooltip::TooltipExt as _;
 #[path = "about_ui.rs"]
 mod about_ui;
 #[path = "album_workspace.rs"]
@@ -2255,7 +2256,7 @@ impl MyImageApp {
                 };
                 let command = egui::Modifiers::COMMAND;
                 if app_menu::row(ui, "Open…", Icon::Open, true, "")
-                    .on_hover_text("Open an image or editable project")
+                    .hover_hint("Open an image or editable project")
                     .clicked()
                 {
                     ui.close();
@@ -2341,7 +2342,7 @@ impl MyImageApp {
         if view == View::Editor {
             let image = appearance::toolbar_action_button(ui, "Image", Icon::View, has_doc, false)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Resize, extend canvas, rotate, flip and crop");
+                .hover_hint("Resize, extend canvas, rotate, flip and crop");
             egui::Popup::menu(&image)
                 .align(egui::emath::RectAlign::BOTTOM_END)
                 .gap(4.)
@@ -2596,7 +2597,13 @@ impl MyImageApp {
         if self.last_texture.is_none() {
             self.last_texture = Some(load_texture(ctx, "editor", &document.image));
         }
-        self.editor.workspace_tools(ui, document, &mut self.history);
+        self.editor.workspace_tools(
+            ui,
+            document,
+            &mut self.history,
+            self.settings.editor_dock,
+            self.settings.editor_dock_position,
+        );
         self.editor.ui(
             ui,
             document,
@@ -2604,6 +2611,7 @@ impl MyImageApp {
             self.last_texture.as_ref().unwrap(),
             &mut self.privacy_preview,
         );
+        self.settings.editor_dock_position = self.editor.dock_position();
     }
 }
 
@@ -2670,7 +2678,7 @@ impl MyImageApp {
                         ui.spinner();
                     }
                     if self.capture_requested {
-                        ui.weak("Capture queued").on_hover_text("Capture starts when the current file operation finishes.");
+                        ui.weak("Capture queued").hover_hint("Capture starts when the current file operation finishes.");
                     }
                     if self.undo_trash.is_none() && self.view == View::Editor
                         && let Some(name) = self.document_name()
@@ -2680,7 +2688,7 @@ impl MyImageApp {
                             egui::Label::new(egui::RichText::new(name).size(12.5).strong())
                                 .truncate(),
                         )
-                        .on_hover_text("The open project");
+                        .hover_hint("The open project");
                         ui.label(
                             egui::RichText::new(if self.has_unsaved_edits() {
                                 "· Unsaved changes ·"
@@ -2724,13 +2732,13 @@ impl MyImageApp {
                                 "App menu",
                             )
                         });
-                        menu.0.on_hover_text("App menu");
+                        menu.0.hover_hint("App menu");
                         if let Some(warning) = &self.recovery.warning {
-                            ui.colored_label(appearance::palette(ui.ctx()).ginger, "Autosave needs attention").on_hover_text(warning);
+                            ui.colored_label(appearance::palette(ui.ctx()).ginger, "Autosave needs attention").hover_hint(warning);
                         } else if self.recovery.writing {
                             ui.weak("Autosaving…");
                         } else if let Some(time) = &self.recovery.saved_at {
-                            ui.weak(format!("Autosaved {time}")).on_hover_text("Recovery copy saved. Use Save project for your permanent editable file.");
+                            ui.weak(format!("Autosaved {time}")).hover_hint("Recovery copy saved. Use Save project for your permanent editable file.");
                         }
                         if self.undo_trash.is_some() {
                             self.trash_status(ui);
@@ -2742,6 +2750,7 @@ impl MyImageApp {
             });
         self.recents_panel(ctx);
 
+        let previous_dock = self.settings.editor_dock_position;
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).fill(appearance::workspace_fill(ctx)))
             .show(ctx, |ui| {
@@ -2801,6 +2810,8 @@ impl MyImageApp {
                 .settings
                 .toolbar_layout_version
                 .max(crate::editor::TOOLBAR_LAYOUT_VERSION);
+            self.persist_settings();
+        } else if previous_dock != self.settings.editor_dock_position {
             self.persist_settings();
         }
     }

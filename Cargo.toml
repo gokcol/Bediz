@@ -1,6 +1,6 @@
 [package]
 name = "myimage"
-version = "4.3.4"
+version = "4.5.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Native desktop screen capture for macOS and Windows"

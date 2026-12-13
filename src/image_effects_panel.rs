@@ -573,7 +573,7 @@ fn effect_style_tabs(ui: &mut egui::Ui, selected_tab: &mut u8) {
                         );
                         if response
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(hint)
+                            .hover_hint(hint)
                             .clicked()
                         {
                             *selected_tab = index;

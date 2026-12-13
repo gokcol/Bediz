@@ -229,7 +229,7 @@ impl Gallery {
         } else {
             format!("{}\n{}", entry.title, entry.note)
         };
-        let response = response.on_hover_text(tooltip);
+        let response = response.hover_hint(tooltip);
         if filled {
             let checkbox_area = Rect::from_min_size(rect.min + Vec2::splat(9.), Vec2::splat(24.));
             ui.painter().rect_filled(checkbox_area, 6, palette.surface);

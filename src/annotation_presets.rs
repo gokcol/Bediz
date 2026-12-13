@@ -165,7 +165,7 @@ impl EditorState {
                     false,
                     false,
                 )
-                .on_hover_text("Refresh the saved preset library")
+                .hover_hint("Refresh the saved preset library")
                 .clicked()
                 {
                     self.presets.reload();
@@ -197,7 +197,7 @@ impl EditorState {
                     );
                     if let Ok(path) = &self.presets.path {
                         ui.weak("Preset library location")
-                            .on_hover_text(path.display().to_string());
+                            .hover_hint(path.display().to_string());
                     }
                 });
             });
@@ -212,7 +212,7 @@ impl EditorState {
                     true,
                     true,
                 )
-                .on_hover_text("Save selected annotations, groups, styles and layer settings")
+                .hover_hint("Save selected annotations, groups, styles and layer settings")
                 .clicked()
                 {
                     self.save_selection_preset(document, history);
@@ -248,7 +248,7 @@ impl EditorState {
                         false,
                         true,
                     )
-                    .on_hover_text("Add an editable copy to this image")
+                    .hover_hint("Add an editable copy to this image")
                     .clicked()
                     {
                         self.insert_preset(id, document, history);
@@ -261,7 +261,7 @@ impl EditorState {
                         false,
                         true,
                     )
-                    .on_hover_text("Rename this preset")
+                    .hover_hint("Rename this preset")
                     .clicked()
                     {
                         self.presets.error = None;
@@ -279,7 +279,7 @@ impl EditorState {
                         false,
                         true,
                     )
-                    .on_hover_text("Delete this saved preset")
+                    .hover_hint("Delete this saved preset")
                     .clicked()
                     {
                         self.presets.error = None;
@@ -511,7 +511,7 @@ fn preset_card(ui: &mut egui::Ui, preset: &Preset, width: f32, selected: bool) -
         .collect();
     let hidden = preset.annotations.iter().filter(|a| !a.visible()).count();
     let locked = preset.annotations.iter().filter(|a| a.locked()).count();
-    response.on_hover_text(format!("{}\n{} objects · {} groups · {hidden} hidden · {locked} locked\nDouble-click to insert an editable copy",preset.name,preset.annotations.len(),groups.len()))
+    response.hover_hint(format!("{}\n{} objects · {} groups · {hidden} hidden · {locked} locked\nDouble-click to insert an editable copy",preset.name,preset.annotations.len(),groups.len()))
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 

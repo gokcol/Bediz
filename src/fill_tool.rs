@@ -431,13 +431,13 @@ impl EditorState {
                         Stroke::new(1., if chosen || response.has_focus() { palette.accent } else { palette.border }),
                     );
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), chosen, name));
-                    if response.on_hover_text(name).clicked() {
+                    if response.hover_hint(name).clicked() {
                         color = swatch;
                     }
                 }
                 ui.scope(|ui| {
                     ui.spacing_mut().interact_size.x = 23.;
-                    ui.color_edit_button_srgba_unmultiplied(&mut color).on_hover_text("Custom fill color");
+                    ui.color_edit_button_srgba_unmultiplied(&mut color).hover_hint("Custom fill color");
                 });
                 let picking = self.fill_picker_active();
                 let (rect, pick) = ui.allocate_exact_size(Vec2::splat(23.), Sense::click());
@@ -445,7 +445,7 @@ impl EditorState {
                 let ink = crate::appearance::satin_button(ui, rect, &pick, picking,
                     crate::appearance::satin_ink(ui.ctx(), crate::appearance::TileTone::Teal));
                 super::precision_tools::paint_icon(ui.painter(), rect.center(), Tool::ColorInspector, ink, Stroke::new(1.2, ink), 0.65);
-                if pick.on_hover_text("Pick a fill color from the image · Esc to cancel").clicked() {
+                if pick.hover_hint("Pick a fill color from the image · Esc to cancel").clicked() {
                     self.toggle_fill_picker();
                 }
             });
@@ -459,18 +459,18 @@ impl EditorState {
             object_properties::slider(ui, &mut self.fill_tool.tolerance, 0..=100, "Tolerance", "%");
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.fill_tool.global, false, "Connected")
-                    .on_hover_text("Fill matching pixels that touch the clicked region");
+                    .hover_hint("Fill matching pixels that touch the clicked region");
                 ui.selectable_value(&mut self.fill_tool.global, true, "All matching")
-                    .on_hover_text("Fill matching pixels throughout the image or selection");
+                    .hover_hint("Fill matching pixels throughout the image or selection");
             });
             ui.horizontal(|ui| {
-                ui.label("Edge").on_hover_text("Grow or shrink the fill boundary in image pixels");
+                ui.label("Edge").hover_hint("Grow or shrink the fill boundary in image pixels");
                 let limit = crate::fill::MAX_EDGE;
                 for (step, glyph, label) in [(-1, "−", "Shrink fill edge"), (1, "+", "Grow fill edge")] {
                     let edge = self.fill_tool.edge + step;
                     let button = ui.add_enabled((-limit..=limit).contains(&edge), egui::Button::new(glyph));
                     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), label));
-                    if button.on_hover_text(label).clicked() {
+                    if button.hover_hint(label).clicked() {
                         self.fill_tool.edge = edge;
                     }
                 }
@@ -491,7 +491,7 @@ impl EditorState {
                 use crate::appearance::{Icon, icon_button};
                 ui.horizontal(|ui| {
                     if icon_button(ui, "Update fill region", Icon::Refresh)
-                        .on_hover_text("Recalculate the fill using current tolerance, matching and edge settings")
+                        .hover_hint("Recalculate the fill using current tolerance, matching and edge settings")
                         .clicked()
                     {
                         let annotation = &document.annotations[index];

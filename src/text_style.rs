@@ -1,3 +1,4 @@
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Color32, FontDefinitions, FontFamily, FontId, Stroke};
 use serde::{Deserialize, Serialize};
 
@@ -151,7 +152,7 @@ impl TextStyle {
         self == &Self::default()
     }
 
-    fn face(&self) -> &FontFace {
+    pub(crate) fn face(&self) -> &FontFace {
         self.face.as_ref().unwrap_or(if self.monospace {
             &FontFace::Monospace
         } else {
@@ -159,7 +160,7 @@ impl TextStyle {
         })
     }
 
-    fn set_face(&mut self, face: FontFace) {
+    pub(crate) fn set_face(&mut self, face: FontFace) {
         self.monospace = face == FontFace::Monospace;
         self.face = match face {
             FontFace::SansSerif | FontFace::Monospace => None,
@@ -167,7 +168,8 @@ impl TextStyle {
         };
     }
 
-    pub(crate) fn font_face_picker(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn font_face_picker(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+        let mut picked = false;
         let size = egui::TextStyle::Button.resolve(ui.style()).size;
         let selected = self.face().clone();
         let picker_id = ui.make_persistent_id("annotation-font-face");
@@ -260,6 +262,7 @@ impl TextStyle {
                                     .truncate(),
                             );
                             if response.clicked() {
+                                picked = true;
                                 self.set_face(face);
                                 accepted = response.double_clicked();
                             }
@@ -278,7 +281,7 @@ impl TextStyle {
         {
             ui.close_kind(egui::UiKind::Menu);
         }
-        accepted
+        (picked, accepted)
     }
 
     pub(crate) fn emphasis_buttons(&mut self, ui: &mut egui::Ui) {
@@ -314,7 +317,7 @@ impl TextStyle {
                     name,
                 )
             });
-            response.on_hover_text(name);
+            response.hover_hint(name);
         }
     }
 

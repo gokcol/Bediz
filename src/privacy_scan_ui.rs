@@ -146,7 +146,7 @@ impl EditorState {
             appearance::action_button(ui, label, DialogIcon::PrivacyScan, enabled, false)
         };
         let clicked = response
-            .on_hover_text("Find faces, contact details, card numbers, and labeled private values")
+            .hover_hint("Find faces, contact details, card numbers, and labeled private values")
             .clicked();
         if clicked {
             self.finish_gesture(document, history);
@@ -363,7 +363,7 @@ impl Review {
                 scope_changed |= ui
                     .add_enabled_ui(self.selection.is_some(), |ui| {
                         ui.selectable_value(&mut self.use_selection, true, "Selected area")
-                            .on_hover_text("Scan the rectangle around your pixel selection")
+                            .hover_hint("Scan the rectangle around your pixel selection")
                     })
                     .inner
                     .changed();
@@ -498,7 +498,7 @@ impl ReviewImage {
                 FontId::monospace(11.),
                 color,
             );
-            response.on_hover_text(item.kind.label());
+            response.hover_hint(item.kind.label());
         }
         ui.add_space(4.);
         egui::ScrollArea::vertical()

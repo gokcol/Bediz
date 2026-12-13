@@ -12,7 +12,7 @@
   <Properties>
     <DisplayName>Bediz</DisplayName>
     <PublisherDisplayName>Placeholder</PublisherDisplayName>
-    <Description>Capture and annotate images locally.</Description>
+    <Description>Capture screens, record video, annotate images and organize projects in albums.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Resources>
@@ -23,7 +23,7 @@
   </Dependencies>
   <Applications>
     <Application Id="MyImage" Executable="Bediz.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
-      <uap:VisualElements DisplayName="Bediz" Description="Capture and annotate images locally."
+      <uap:VisualElements DisplayName="Bediz" Description="Capture screens, record video, annotate images and organize projects in albums."
         Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"
         BackgroundColor="transparent" />
       <Extensions>

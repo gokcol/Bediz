@@ -143,7 +143,7 @@ fn template_card(ui: &mut egui::Ui, layout: Layout, selected: bool, width: f32) 
         painter.circle_filled(mark, 7.5, accent);
         appearance::icon(painter, mark, Icon::Check, p.surface, 9.);
     }
-    response.on_hover_text(description)
+    response.hover_hint(description)
 }
 
 fn setup_card(ui: &egui::Ui) -> egui::Frame {
@@ -225,7 +225,7 @@ fn album_details(ui: &mut egui::Ui, name: &mut String, folder: &Path) -> bool {
                         ui.add(
                             egui::Label::new(crate::capture_panel::folder_label(folder)).truncate(),
                         )
-                        .on_hover_text(folder.display().to_string());
+                        .hover_hint(folder.display().to_string());
                     });
                 });
             ui.small("One project in Library and Recents");

@@ -543,7 +543,7 @@ impl EditorState {
                             Color32::from_gray(205),
                         );
                     }
-                    response.on_hover_text(format!(
+                    response.hover_hint(format!(
                         "{heading}{}",
                         detail.map_or(String::new(), |s| format!(" · {s}"))
                     ));
@@ -740,7 +740,7 @@ impl EditorState {
             canvas_menu::MenuIcon::Glyph(inspector_widgets::Glyph::Copy),
             true,
         )
-        .on_hover_text(
+        .hover_hint(
             "Copy the selected area, or whole image when no area is selected (Command/Ctrl + C)",
         )
         .clicked()
@@ -767,7 +767,7 @@ impl EditorState {
                 canvas_menu::MenuIcon::App(DialogIcon::Copy),
                 true,
             )
-            .on_hover_text(
+            .hover_hint(
                 "Copy selected objects and groups with their styles for another Bediz document",
             )
             .clicked()
@@ -781,7 +781,7 @@ impl EditorState {
             canvas_menu::MenuIcon::Glyph(inspector_widgets::Glyph::Cut),
             self.area.is_some(),
         )
-        .on_hover_text(
+        .hover_hint(
             "Copy the selected pixels, then clear that area to transparency (Command/Ctrl + X)",
         )
         .clicked()
@@ -790,7 +790,7 @@ impl EditorState {
             ui.close();
         }
         if canvas_menu::item(ui, "Paste", canvas_menu::MenuIcon::Paste, true)
-            .on_hover_text(
+            .hover_hint(
                 "Paste text as an editable text box, an image as a movable layer, or editable Bediz annotations (Command/Ctrl + V)",
             )
             .clicked()
@@ -1754,6 +1754,80 @@ mod tests {
     }
 
     #[test]
+    fn select_all_annotations_shortcut_replaces_a_region_on_mac_and_windows() {
+        for platform in [Modifiers::MAC_CMD, Modifiers::CTRL] {
+            let ctx = egui::Context::default();
+            let texture = ctx.load_texture(
+                "annotation selection",
+                egui::ColorImage::filled([1, 1], Color32::WHITE),
+                Default::default(),
+            );
+            let mut d = fixture();
+            let before = d.edit_state();
+            let mut h = EditHistory::new(before.clone());
+            let mut e = EditorState::default();
+            e.select_all_image(&mut d, &mut h);
+            let command = platform | Modifiers::COMMAND;
+            frame(
+                &mut e,
+                &mut d,
+                &mut h,
+                &ctx,
+                &texture,
+                vec![key(Key::A, command | Modifiers::SHIFT)],
+            );
+            assert_eq!(e.tool, Tool::Select);
+            assert!(e.area.is_none());
+            assert_eq!(
+                e.selected_indices(&d),
+                (0..d.annotations.len()).collect::<Vec<_>>()
+            );
+            assert_eq!(d.edit_state(), before);
+            assert!(!h.can_undo());
+
+            frame(
+                &mut e,
+                &mut d,
+                &mut h,
+                &ctx,
+                &texture,
+                vec![key(Key::A, command)],
+            );
+            assert!(e.selected_indices(&d).is_empty());
+            assert_eq!(e.area.unwrap().size(), Vec2::new(800., 600.));
+        }
+    }
+
+    #[test]
+    fn select_all_annotations_on_an_empty_image_leaves_the_region_intact() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "empty annotation selection",
+            egui::ColorImage::filled([1, 1], Color32::WHITE),
+            Default::default(),
+        );
+        let mut d = blank();
+        let mut h = EditHistory::new(d.edit_state());
+        let region = Rect::from_min_size(Pos2::new(10., 20.), Vec2::new(70., 80.));
+        let mut e = EditorState {
+            tool: Tool::Area,
+            area: Some(region),
+            ..Default::default()
+        };
+        frame(
+            &mut e,
+            &mut d,
+            &mut h,
+            &ctx,
+            &texture,
+            vec![key(Key::A, Modifiers::COMMAND | Modifiers::SHIFT)],
+        );
+        assert_eq!(e.area, Some(region));
+        assert_eq!(e.tool, Tool::Area);
+        assert!(!h.can_undo());
+    }
+
+    #[test]
     fn select_all_in_text_field_keeps_native_text_selection() {
         let ctx = egui::Context::default();
         let texture = ctx.load_texture(
@@ -1761,12 +1835,13 @@ mod tests {
             egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
             Default::default(),
         );
-        let mut d = blank();
+        let mut d = fixture();
         let mut h = EditHistory::new(d.edit_state());
         let mut e = EditorState::default();
         let mut text = String::from("Select this text");
         for events in [
             vec![],
+            vec![key(Key::A, Modifiers::COMMAND | Modifiers::SHIFT)],
             vec![key(Key::A, Modifiers::COMMAND)],
             vec![egui::Event::Text("Replaced".into())],
         ] {
@@ -1786,6 +1861,7 @@ mod tests {
             );
         }
         assert_eq!(text, "Replaced");
+        assert!(e.selected_indices(&d).is_empty());
         assert!(e.area.is_none());
         assert!(!h.can_undo());
     }

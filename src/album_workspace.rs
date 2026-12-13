@@ -133,7 +133,7 @@ impl State {
                     ui.add(
                         egui::Label::new(egui::RichText::new(&open.album.title).strong()).wrap(),
                     )
-                    .on_hover_text(path.display().to_string());
+                    .hover_hint(path.display().to_string());
                 });
                 // Only draw previews already in the gallery cache, even for large selections.
                 for entry in selected.clone().take(3) {
@@ -156,7 +156,7 @@ impl State {
                             );
                         }
                         ui.add(egui::Label::new(&entry.title).truncate())
-                            .on_hover_text(&entry.title);
+                            .hover_hint(&entry.title);
                     });
                 }
                 if ids.len() > 3 {
@@ -423,7 +423,7 @@ impl MyImageApp {
             !self.busy && self.workspace_unobscured(),
             false,
         )
-        .on_hover_text(if cfg!(target_os = "macos") {
+        .hover_hint(if cfg!(target_os = "macos") {
             "Undo the last move to an album (⌘Z or Ctrl+Z)"
         } else {
             "Undo the last move to an album (Ctrl+Z)"
@@ -441,7 +441,7 @@ impl MyImageApp {
                 )
                 .truncate(),
             )
-            .on_hover_text(&self.status);
+            .hover_hint(&self.status);
         });
     }
 
@@ -882,7 +882,7 @@ impl MyImageApp {
                 can_enable,
                 ready != Some(true),
             )
-            .on_hover_text(if can_enable {
+            .hover_hint(if can_enable {
                 "Manage whether this album appears in the capture destination menu"
             } else {
                 "Pause another album before enabling this one. Up to 10 can be ready."
@@ -919,13 +919,13 @@ impl MyImageApp {
                         }
                     })
                     .response
-                    .on_hover_text("PDF layout");
+                    .hover_hint("PDF layout");
             }
         });
         ui.add_space(6.);
         if !open.album.description.is_empty() {
             ui.add(egui::Label::new(&open.album.description).truncate())
-                .on_hover_text(&open.album.description);
+                .hover_hint(&open.album.description);
             ui.add_space(4.);
         }
         let collecting = self
@@ -969,9 +969,7 @@ impl MyImageApp {
                 ui.label(format!("{} selected", open.gallery.selected.len()));
                 restore =
                     appearance::action_button(ui, "Move to Library", Icon::Library, true, true)
-                        .on_hover_text(
-                            "Return the selected captures to Library as editable projects",
-                        )
+                        .hover_hint("Return the selected captures to Library as editable projects")
                         .clicked();
                 if appearance::icon_button(ui, "Clear selection", Icon::Close).clicked() {
                     open.gallery.clear();
@@ -1225,10 +1223,10 @@ fn album_card(
                     16.,
                 );
                 grip.dnd_set_drag_payload(EntryDrag(entry.id));
-                grip.on_hover_text("Drag to reorder")
+                grip.hover_hint("Drag to reorder")
                     .on_hover_cursor(egui::CursorIcon::Grab);
                 ui.add(egui::Label::new(egui::RichText::new(&entry.title).strong()).truncate())
-                    .on_hover_text(&entry.title);
+                    .hover_hint(&entry.title);
             });
             let (rect, response) = ui.allocate_exact_size(
                 Vec2::new(content_width, height - 108.),
@@ -1273,7 +1271,7 @@ fn album_card(
                 })
                 .truncate(),
             )
-            .on_hover_text(&entry.note);
+            .hover_hint(&entry.note);
             ui.horizontal(|ui| {
                 action.edit_image |= ui
                     .add_enabled_ui(entry.size.is_some(), |ui| {

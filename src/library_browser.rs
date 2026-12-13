@@ -168,7 +168,7 @@ impl LibraryPanel {
                                 true,
                                 false,
                             )
-                            .on_hover_text(format!(
+                            .hover_hint(format!(
                                 "{}\nBrowse or change capture and project storage",
                                 root.display()
                             ))
@@ -485,7 +485,7 @@ impl LibraryPanel {
                     !self.filtered.is_empty(),
                     egui::Button::new("Select all").small(),
                 )
-                .on_hover_text(
+                .hover_hint(
                     "Select every project in the displayed date interval and current filter",
                 );
             if select_all.clicked() {
@@ -515,7 +515,7 @@ impl LibraryPanel {
                         .small()
                         .color(Color32::from_rgb(147, 99, 20)),
                 )
-                .on_hover_text(self.warnings.join("\n"));
+                .hover_hint(self.warnings.join("\n"));
             }
             if layout == LibraryLayout::GalleryCards
                 || (layout == LibraryLayout::Classic && self.preferences.view == GalleryView::Grid)
@@ -531,7 +531,7 @@ impl LibraryPanel {
                                 self.preferences.tile_size == size,
                                 RichText::new(label).size(11.),
                             )
-                            .on_hover_text("Thumbnail size")
+                            .hover_hint("Thumbnail size")
                             .clicked()
                         {
                             self.preferences.tile_size = size;
@@ -773,7 +773,7 @@ impl LibraryPanel {
                                     checkbox.request_focus();
                                     ui.ctx().request_repaint();
                                 }
-                                checkbox.on_hover_text(if selected == count {
+                                checkbox.hover_hint(if selected == count {
                                     "Deselect this day's displayed projects"
                                 } else {
                                     "Select this day's displayed projects"
@@ -1013,7 +1013,7 @@ impl LibraryPanel {
             );
         }
         let star_clicked = star
-            .on_hover_text(if favorite {
+            .hover_hint(if favorite {
                 "Remove favorite"
             } else {
                 "Add favorite"
@@ -1093,7 +1093,7 @@ impl LibraryPanel {
         let response = if peeking {
             response
         } else {
-            response.on_hover_ui_at_pointer(|ui| {
+            response.pointer_hint_ui(|ui| {
                 let preview = self
                     .previews
                     .get(&entry.path)
@@ -1175,9 +1175,9 @@ impl LibraryPanel {
 
 fn file_hover(ui: &mut egui::Ui, entry: &LibraryEntry, sort: SortBy, preview: Option<&Preview>) {
     let palette = appearance::palette(ui.ctx());
-    ui.set_max_width(292.);
+    ui.set_max_width(ui.available_width().min(292.));
     ui.spacing_mut().item_spacing.y = 4.;
-    ui.add(egui::Label::new(RichText::new(&entry.name).size(13.).strong()).wrap());
+    ui.add(egui::Label::new(RichText::new(&entry.name).strong()).wrap());
     ui.separator();
 
     let (date_label, date) = match (sort, entry.modified, entry.created) {
@@ -1204,8 +1204,8 @@ fn file_hover(ui: &mut egui::Ui, entry: &LibraryEntry, sort: SortBy, preview: Op
         .spacing(Vec2::new(14., 3.))
         .show(ui, |ui| {
             for (label, value) in [("Size", size_text(entry.bytes)), (date_label, date), format] {
-                ui.label(RichText::new(label).size(12.).color(palette.muted));
-                ui.label(RichText::new(value).size(12.));
+                ui.weak(label);
+                ui.label(value);
                 ui.end_row();
             }
         });
@@ -1340,7 +1340,7 @@ pub(super) fn navigation_row(
         color,
     );
     response
-        .on_hover_text(name)
+        .hover_hint(name)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1378,7 +1378,7 @@ fn icon_button(
             },
             14.,
         );
-        response.on_hover_text(label)
+        response.hover_hint(label)
     })
     .inner
 }
@@ -1424,7 +1424,7 @@ fn sort_tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
             appearance::palette(ui.ctx()).muted
         },
     );
-    response.on_hover_text("Sort by this field · Click again to reverse")
+    response.hover_hint("Sort by this field · Click again to reverse")
 }
 
 pub(super) fn date_text(value: Option<std::time::SystemTime>) -> String {

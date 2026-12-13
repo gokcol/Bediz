@@ -131,7 +131,11 @@ pub(super) fn icon_item(ui: &mut egui::Ui, label: &str, icon: MenuIcon) -> egui:
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
     paint(ui, response.rect.center(), icon, ui.visuals().text_color());
-    response.on_hover_text(label)
+    if matches!(icon, MenuIcon::Annotations) {
+        annotations_hint(response)
+    } else {
+        response.hover_hint(label)
+    }
 }
 pub(super) fn scaled_size(document: &Document, percent: u32, relative: bool) -> [u32; 2] {
     let base = if relative {
@@ -222,7 +226,7 @@ impl EditorState {
     ) {
         ui.horizontal(|ui| {
             if item(ui, "Resize image…", MenuIcon::App(DialogIcon::Resize), true)
-                .on_hover_text("Detailed resize · Command/Ctrl + Shift + R")
+                .hover_hint("Detailed resize · Command/Ctrl + Shift + R")
                 .clicked()
             {
                 self.open_resize(document, history);
@@ -244,7 +248,7 @@ impl EditorState {
                         label,
                     )
                 });
-                if response.on_hover_text(label).clicked() {
+                if response.hover_hint(label).clicked() {
                     self.quick_resize(document, history, percent, true);
                 }
             }
@@ -258,7 +262,7 @@ impl EditorState {
     ) {
         ui.set_min_width(240.);
         if item(ui, "Canvas size…", MenuIcon::App(DialogIcon::Resize), true)
-            .on_hover_text("Add transparent canvas space around the image")
+            .hover_hint("Add transparent canvas space around the image")
             .clicked()
         {
             self.open_canvas_size(document, history);
@@ -269,7 +273,7 @@ impl EditorState {
         ui.spacing_mut().item_spacing.y = 3.;
         ui.spacing_mut().interact_size.y = 24.;
         if item(ui, "Crop", MenuIcon::Tool(Tool::Crop), true)
-            .on_hover_text("Trim the canvas without losing original pixels")
+            .hover_hint("Trim the canvas without losing original pixels")
             .clicked()
         {
             ui.close();
@@ -289,7 +293,7 @@ impl EditorState {
             MenuIcon::Tool(Tool::Crop),
             original_size(document).into_iter().all(|size| size >= 2),
         )
-        .on_hover_text("Square up a photographed page using its four corners")
+        .hover_hint("Square up a photographed page using its four corners")
         .clicked()
         {
             self.open_page_correction(document, history);
@@ -330,7 +334,7 @@ impl EditorState {
             MenuIcon::App(DialogIcon::Refresh),
             document.geometry != ImageGeometry::default(),
         )
-        .on_hover_text(
+        .hover_hint(
             "Restore the original image dimensions, crop, and orientation; annotations are kept",
         )
         .clicked()
@@ -375,7 +379,7 @@ impl EditorState {
                                         [154., 24.],
                                         egui::Button::new((&label, egui::Atom::grow())).truncate(),
                                     )
-                                    .on_hover_text(&label)
+                                    .hover_hint(&label)
                                     .clicked()
                                 {
                                     action = Some((index, None));
@@ -388,7 +392,7 @@ impl EditorState {
                                             "Layer is locked",
                                             MenuIcon::Glyph(Glyph::Lock(true)),
                                         )
-                                        .on_disabled_hover_text("Layer is locked");
+                                        .disabled_hint("Layer is locked");
                                     });
                                 } else {
                                     let order =
@@ -436,7 +440,7 @@ impl EditorState {
             self.layers_at_point_menu(ui, document, history, point, scale);
         }
         if item(ui, "Style Brush", MenuIcon::Tool(Tool::StyleBrush), true)
-            .on_hover_text(
+            .hover_hint(
                 "Copy an annotation’s appearance, then click compatible artwork to apply it",
             )
             .clicked()
@@ -483,7 +487,7 @@ impl EditorState {
                 enabled,
                 false,
             )
-            .on_hover_text(if pixels {
+            .hover_hint(if pixels {
                 "Clear these pixels to transparency as an editable layer (Delete / Backspace)"
             } else {
                 "Remove selected annotations or groups; keep underlying layers (Delete / Backspace)"
@@ -644,14 +648,14 @@ impl EditorState {
         history: &mut EditHistory,
     ) {
         if item(ui, "Undo", MenuIcon::Rotate(false), history.can_undo())
-            .on_hover_text("Undo the last change (Command/Ctrl + Z)")
+            .hover_hint("Undo the last change (Command/Ctrl + Z)")
             .clicked()
         {
             self.restore_history(document, history, false);
             ui.close();
         }
         if item(ui, "Redo", MenuIcon::Rotate(true), history.can_redo())
-            .on_hover_text("Redo (Command/Ctrl + Shift + Z)")
+            .hover_hint("Redo (Command/Ctrl + Shift + Z)")
             .clicked()
         {
             self.restore_history(document, history, true);

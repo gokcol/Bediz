@@ -1,5 +1,6 @@
 //! Window settings and the same output geometry for preview and both recorders.
 use super::{Icon, VideoTarget, appearance, capture, load_texture, window_picker::WindowPicker};
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Color32, Pos2, Rect, vec2};
 use serde::Serialize;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -315,7 +316,7 @@ impl WindowSetup {
                         )
                         .truncate(),
                     )
-                    .on_hover_text(&source.name);
+                    .hover_hint(&source.name);
                     if ui
                         .add_enabled_ui(index > 0, |ui| {
                             super::super::capture_session::capture_icon(
@@ -344,7 +345,7 @@ impl WindowSetup {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut source.fill, false, "Fit");
                     ui.selectable_value(&mut source.fill, true, "Fill")
-                        .on_hover_text("Crop the edges to fill this window’s tile");
+                        .hover_hint("Crop the edges to fill this window’s tile");
                     ui.weak("Detail");
                     egui::ComboBox::from_id_salt("window-detail")
                         .selected_text(source.detail.label())
@@ -354,7 +355,7 @@ impl WindowSetup {
                             }
                         })
                         .response
-                        .on_hover_text("Source detail in this tile. Output resolution is shared.");
+                        .hover_hint("Source detail in this tile. Output resolution is shared.");
                     ui.checkbox(&mut source.cursor, "Pointer");
                 });
             });
@@ -418,7 +419,7 @@ impl WindowSetup {
                             ui.id().with(("preview-error", source.id)),
                             egui::Sense::hover(),
                         )
-                        .on_hover_text(error);
+                        .hover_hint(error);
                         "Preview unavailable"
                     } else {
                         "Loading preview…"

@@ -107,9 +107,17 @@ impl FileSelection {
             return None;
         }
         ui.input_mut(|i| {
-            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)
-                || i.consume_key(egui::Modifiers::CTRL, egui::Key::A)
-            {
+            // Recents runs before the canvas. Leave Cmd/Ctrl+Shift+A for annotations.
+            let mut select_all = false;
+            i.events.retain(|event| {
+                let matched = matches!(event, egui::Event::Key {
+                    key: egui::Key::A, pressed: true, modifiers, ..
+                } if modifiers.matches_exact(egui::Modifiers::COMMAND)
+                    || modifiers.matches_exact(egui::Modifiers::CTRL));
+                select_all |= matched;
+                !matched
+            });
+            if select_all {
                 self.select_all(order);
             }
             if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
@@ -284,6 +292,44 @@ impl super::LibraryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_thumbnails_leave_shift_select_all_for_the_canvas() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        let order = ["one", "two"].map(PathBuf::from);
+        let mut selection = FileSelection::default();
+        for shift in [true, false] {
+            let input = egui::RawInput {
+                events: vec![Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers {
+                        shift,
+                        ..Modifiers::COMMAND
+                    },
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let thumbnail = ui.button("Thumbnail");
+                    thumbnail.request_focus();
+                    selection.focus = Some(thumbnail.id);
+                    selection.keyboard(ui, &order);
+                    assert_eq!(ui.input(|i| i.key_pressed(Key::A)), shift);
+                });
+            });
+            if shift {
+                assert!(selection.paths.is_empty());
+            } else {
+                assert_eq!(selection.list(), order);
+            }
+        }
+    }
+
     #[test]
     fn empty_and_single_selection_filter_without_allocating_an_order_copy() {
         let order = ["a", "b", "c"].map(PathBuf::from);

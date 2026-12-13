@@ -440,6 +440,7 @@ fn base_annotation(kind: AnnotationKind, start: Point, end: Point) -> Annotation
         stamp: None,
         fill_region: None,
         fill_edge: 0,
+        text_runs: Vec::new(),
         text_style: Default::default(),
         callout_style: Default::default(),
         pixel_mask: None,

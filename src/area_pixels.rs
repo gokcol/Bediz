@@ -368,6 +368,7 @@ mod tests {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            text_runs: Vec::new(),
             text_style: Default::default(),
             callout_style: Default::default(),
             pixel_mask: None,

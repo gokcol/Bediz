@@ -112,7 +112,7 @@ fn placement_picker(ui: &mut egui::Ui, anchor: &mut usize) {
                         Stroke::new(1.3, color),
                     );
                 }
-                if response.on_hover_text(*label).clicked() {
+                if response.hover_hint(*label).clicked() {
                     *anchor = i;
                 }
                 if i % 3 == 2 {

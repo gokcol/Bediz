@@ -1,5 +1,6 @@
 use super::{Icon, VideoTarget, appearance, capture, load_texture};
 use crate::capture_panel::CaptureLook;
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, vec2};
 use std::{collections::HashMap, sync::mpsc};
 
@@ -352,7 +353,7 @@ impl WindowPicker {
             );
         }
         response
-            .on_hover_text(&window.name)
+            .hover_hint(&window.name)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 }

@@ -370,7 +370,7 @@ impl LibraryPanel {
             && !peeking
             && open
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if description.is_empty() {
+                .hover_hint(if description.is_empty() {
                     format!("{title}\n{}", entry.path.display())
                 } else {
                     format!("{title}\n{description}\n{}", entry.path.display())
@@ -479,8 +479,8 @@ impl LibraryPanel {
             };
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(label)
-                .on_disabled_hover_text(disabled_hint)
+                .hover_hint(label)
+                .disabled_hint(disabled_hint)
                 .clicked()
             {
                 action = Some(command);

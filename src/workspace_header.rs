@@ -139,7 +139,7 @@ fn capture_button(ui: &mut egui::Ui) -> egui::Response {
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Open capture options")
+        .hover_hint("Open capture options")
 }
 
 #[cfg(test)]
@@ -256,6 +256,10 @@ mod tests {
                 assert!(!menu.contains_key("Very Large"));
                 click(&mut app, "Settings");
                 assert!(app.appearance_open);
+                if app.settings.editor_dock != storage::EditorDock::Classic {
+                    click(&mut app, "Classic");
+                    assert_eq!(app.settings.editor_dock, storage::EditorDock::Classic);
+                }
                 click(&mut app, style.label());
                 assert_eq!(app.settings.workspace_style, style);
                 assert_eq!(appearance::workspace(&ctx), style);

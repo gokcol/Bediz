@@ -140,7 +140,7 @@ impl EditorState {
                                 StrokeKind::Inside,
                             );
                         }
-                        if response.on_hover_text(name).clicked() {
+                        if response.hover_hint(name).clicked() {
                             self.choose_shape(kind, document, history);
                         }
                     }

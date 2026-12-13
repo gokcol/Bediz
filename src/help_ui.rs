@@ -288,7 +288,7 @@ impl HelpCenter {
                 if let Some(next) = next {
                     ui.add_space(4.);
                     if dialogs::secondary(ui, "Next lesson", Icon::Forward)
-                        .on_hover_text(LESSONS[next].title)
+                        .hover_hint(LESSONS[next].title)
                         .clicked()
                     {
                         self.selected = next;

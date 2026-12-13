@@ -1,6 +1,7 @@
 //! Save As options shared by editable projects and finished image copies.
 use crate::appearance::Icon as DialogIcon;
 use crate::dialogs::{self, Dialog};
+use crate::tooltip::TooltipExt as _;
 use crate::{
     appearance,
     capture_size::OutputSize,
@@ -311,7 +312,7 @@ impl SaveAsPanel {
         }
         ui.horizontal(|ui| {
             appearance::checkbox(ui, &mut self.options.crisp_text, "Crisp text")
-                .on_hover_text("Sharpen fine edges after resizing the finished image.");
+                .hover_hint("Sharpen fine edges after resizing the finished image.");
             if ui
                 .selectable_label(self.pixel_preview.is_open(), "Preview at 100%")
                 .clicked()

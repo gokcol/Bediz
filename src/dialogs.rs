@@ -1,5 +1,6 @@
 //! Shared native Studio Contrast surfaces. File pickers remain platform dialogs.
 use crate::appearance::{self, Icon};
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{
     self, Color32, CornerRadius, Frame, Id, Response, RichText, Shadow, Stroke, Vec2,
 };
@@ -157,7 +158,7 @@ impl<'a> Dialog<'a> {
                             egui::Button::new(RichText::new("×").size(19.).color(palette.muted))
                                 .frame(false),
                         );
-                        close = button.clone().on_hover_text("Close").clicked();
+                        close = button.clone().hover_hint("Close").clicked();
                         button.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::WidgetType::Button,

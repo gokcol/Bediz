@@ -32,7 +32,7 @@ impl EditorState {
                     ("Fill", Glyph::Fill, Tool::Fill),
                 ] {
                     if tile(ui, label, glyph, size, false, true)
-                        .on_hover_text(match tool {
+                        .hover_hint(match tool {
                             Tool::Fill => "Fill the selected area with color or transparency",
                             Tool::Blur => "Blur the selected pixels; adjust the strength afterward",
                             _ => "Pixelate the selected pixels; adjust the block size afterward",
@@ -60,7 +60,7 @@ impl EditorState {
                 true,
                 false,
             )
-            .on_hover_text("Lift shadows or reduce highlights with a feathered edge")
+            .hover_hint("Lift shadows or reduce highlights with a feathered edge")
             .clicked()
             {
                 self.start_local_adjustment(document, history);
@@ -145,7 +145,7 @@ impl EditorState {
                 if self.selected.is_some() {
                     ui.add_enabled_ui(self.can_edit_selection(document),|ui| {
                         if tile(ui,"Remove edit",Glyph::Remove,Vec2::splat(26.),false,false)
-                            .on_hover_text("Remove this edit and restore its original pixels").clicked() {
+                            .hover_hint("Remove this edit and restore its original pixels").clicked() {
                             self.delete(document,history); self.area=None;
                         }
                     });
@@ -171,7 +171,7 @@ impl EditorState {
                 ("Lasso", Glyph::Lasso, true),
             ] {
                 if tile(ui, label, glyph, size, self.lasso == lasso, true)
-                    .on_hover_text(if lasso {
+                    .hover_hint(if lasso {
                         "Draw a freehand outline to select an irregular area"
                     } else {
                         "Drag a rectangular selection on the image"
@@ -182,14 +182,14 @@ impl EditorState {
                 }
             }
             if tile(ui, "Select all", Glyph::All, size, false, true)
-                .on_hover_text("Select the entire image · Command/Ctrl+A")
+                .hover_hint("Select the entire image · Command/Ctrl+A")
                 .clicked()
             {
                 self.select_all_image(document, history);
             }
             ui.add_enabled_ui(self.area_bounds(document).is_some(), |ui| {
                 if tile(ui, "Deselect", Glyph::Clear, size, false, true)
-                    .on_hover_text("Clear the selection · Escape")
+                    .hover_hint("Clear the selection · Escape")
                     .clicked()
                 {
                     self.deselect_pixels();
@@ -210,12 +210,12 @@ impl EditorState {
                 ui.spacing_mut().item_spacing.x = 6.;
                 let size = Vec2::new((ui.available_width()-6.)/2.,56.);
                 if tile(ui,"Adjust boundary",Glyph::Boundary,size,!self.move_pixels && self.selected.is_none(),true)
-                    .on_hover_text("Move only the selection boundary; image pixels stay in place").clicked() {
+                    .hover_hint("Move only the selection boundary; image pixels stay in place").clicked() {
                     self.set_area_move_mode(false,document);
                 }
                 ui.add_enabled_ui(editable,|ui| {
                     if tile(ui,"Move pixels",Glyph::Pixels,size,self.move_pixels,true)
-                        .on_hover_text("Drag inside to lift and move pixels. The original area becomes transparent.").clicked() {
+                        .hover_hint("Drag inside to lift and move pixels. The original area becomes transparent.").clicked() {
                         self.set_area_move_mode(true,document);
                     }
                 });
@@ -233,7 +233,7 @@ impl EditorState {
             let size = Vec2::new((ui.available_width() - 12.) / 3., 48.);
             ui.scope(|ui| {
                 if tile(ui, "Copy", Glyph::Copy, size, false, true)
-                    .on_hover_text(if has_area {
+                    .hover_hint(if has_area {
                         "Copy selected pixels and visible edits · Command/Ctrl+C"
                     } else {
                         "Copy the whole image and visible edits · Command/Ctrl+C"
@@ -245,13 +245,13 @@ impl EditorState {
             });
             ui.add_enabled_ui(editable, |ui| {
                 if tile(ui, "Cut", Glyph::Cut, size, false, true)
-                    .on_hover_text("Copy and clear to transparency · Command/Ctrl+X")
+                    .hover_hint("Copy and clear to transparency · Command/Ctrl+X")
                     .clicked()
                 {
                     self.cut_selection(ui.ctx(), document, history);
                 }
                 if tile(ui, "Delete pixels", Glyph::Delete, size, false, true)
-                    .on_hover_text("Clear to transparency and deselect · Delete")
+                    .hover_hint("Clear to transparency and deselect · Delete")
                     .clicked()
                 {
                     self.apply_area_action(AnnotationKind::DeleteArea, document, history);

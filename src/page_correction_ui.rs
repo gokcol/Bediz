@@ -58,7 +58,7 @@ impl EditorState {
             });
             ui.horizontal(|ui| {
                 appearance::checkbox(ui, &mut draft.page.clean_paper, "Clean paper")
-                    .on_hover_text("Even out shadows on the paper while retaining colored ink");
+                    .hover_hint("Even out shadows on the paper while retaining colored ink");
                 if ui.button("Reset corners").clicked() {
                     draft.page.corners =
                         PageCorrection::for_crop(ImageGeometry::default().crop_rect(size)).corners;
@@ -121,7 +121,7 @@ impl PageDraft {
                     Sense::click_and_drag(),
                 )
                 .on_hover_cursor(egui::CursorIcon::Move)
-                .on_hover_text(label);
+                .hover_hint(label);
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label)
             });

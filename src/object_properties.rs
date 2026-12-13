@@ -99,7 +99,7 @@ pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
                     },
                 ),
             );
-            if response.on_hover_text(name).clicked() {
+            if response.hover_hint(name).clicked() {
                 color[..3].copy_from_slice(&rgb);
                 changed = true;
             }
@@ -107,7 +107,7 @@ pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
         if custom_color {
             changed |= ui
                 .color_edit_button_srgba_unmultiplied(color)
-                .on_hover_text("Custom color")
+                .hover_hint("Custom color")
                 .changed();
         }
     });
@@ -152,7 +152,7 @@ fn color_menu(ui: &mut egui::Ui, color: &mut [u8; 4], label: &str) -> bool {
             },
         )
         .response
-        .on_hover_text(label);
+        .hover_hint(label);
     });
     changed
 }
@@ -253,7 +253,7 @@ fn pattern_choices(ui: &mut egui::Ui, value: &mut Pattern) -> bool {
                 )
             });
             paint_pattern(ui, response.rect.shrink(3.), pattern);
-            if response.on_hover_text(pattern.name()).clicked() {
+            if response.hover_hint(pattern.name()).clicked() {
                 changed |= *value != pattern;
                 *value = pattern;
             }
@@ -288,7 +288,7 @@ fn fill_choices(ui: &mut egui::Ui, fill: &mut bool) -> bool {
                 Stroke::new(2., color),
                 egui::StrokeKind::Inside,
             );
-            if r.on_hover_text(name).clicked() {
+            if r.hover_hint(name).clicked() {
                 changed |= *fill != value;
                 *fill = value;
             }
@@ -328,7 +328,7 @@ fn pattern_menu(ui: &mut egui::Ui, value: &mut Pattern) -> bool {
         ],
         Stroke::new(1.5, ui.visuals().text_color()),
     ));
-    response.on_hover_text("Line style");
+    response.hover_hint("Line style");
     changed
 }
 
@@ -377,7 +377,7 @@ fn endpoint_menu(ui: &mut egui::Ui, value: &mut Endpoint, start: bool) -> bool {
         ],
         Stroke::new(1.5, ui.visuals().text_color()),
     ));
-    response.on_hover_text(if start {
+    response.hover_hint(if start {
         "Start endpoint"
     } else {
         "End endpoint"
@@ -410,7 +410,7 @@ fn endpoint_choices(ui: &mut egui::Ui, value: &mut Endpoint, start: bool) -> boo
                 );
             }
             paint_endpoint(ui, rect.shrink(3.), cap, start);
-            if response.on_hover_text(cap.name()).clicked() {
+            if response.hover_hint(cap.name()).clicked() {
                 *value = cap;
                 changed = true;
             }
@@ -492,7 +492,7 @@ fn route_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool, i
                     .line_segment([p(-4., 8.), p(4., -8.)], Stroke::new(2., color));
             }
         }
-        response.on_hover_text(label).clicked()
+        response.hover_hint(label).clicked()
     })
     .inner
 }
@@ -626,7 +626,7 @@ pub(super) fn quick_button(
     paint(ui, rect.shrink(4.));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .hover_hint(label)
 }
 
 pub(super) fn quick_glyph(
@@ -669,6 +669,7 @@ struct QuickProperties {
     bar: Rect,
 }
 const LINE_WIDTH_CONTROL_MAX: f32 = 96.;
+const QUICK_POPUP_SPACING: f32 = 3.;
 
 impl QuickProperties {
     fn popup(
@@ -732,7 +733,7 @@ fn show_quick_popup(
         .layout(egui::Layout::top_down(egui::Align::Min))
         .frame(quick_frame(ui))
         .show(popup_input(ui.is_enabled(), ui.opacity(), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(3.);
+            ui.spacing_mut().item_spacing = Vec2::splat(QUICK_POPUP_SPACING);
             content(ui);
         }));
 }
@@ -912,17 +913,26 @@ impl EditorState {
         placement: QuickProperties,
     ) {
         self.layer_order_button(ui, document, history, placement);
-        let more = quick_button(ui, "Object actions", |ui, rect| {
-            for x in [-5., 0., 5.] {
-                ui.painter().circle_filled(
-                    rect.center() + Vec2::new(x, 0.),
-                    1.25,
-                    ui.visuals().text_color(),
-                );
-            }
-        });
-        placement.popup(ui, &more, Vec2::new(174., 38.), |ui| {
-            self.compact_object_actions(ui, document, history);
+        let grouped = self
+            .selected
+            .is_some_and(|i| document.annotations[i].group_id.is_some());
+        // egui remembers the popup size, which changes when Ungroup is available.
+        ui.push_id(grouped, |ui| {
+            let more = quick_button(ui, "Object actions", |ui, rect| {
+                for x in [-5., 0., 5.] {
+                    ui.painter().circle_filled(
+                        rect.center() + Vec2::new(x, 0.),
+                        1.25,
+                        ui.visuals().text_color(),
+                    );
+                }
+            });
+            let count = if grouped { 4. } else { 3. };
+            let width = count * more.rect.width() + (count - 1.) * QUICK_POPUP_SPACING;
+            let size = Vec2::new(width, more.rect.height()) + quick_frame(ui).total_margin().sum();
+            placement.popup(ui, &more, size, |ui| {
+                self.compact_object_actions(ui, document, history, grouped);
+            });
         });
     }
 
@@ -1018,7 +1028,7 @@ impl EditorState {
                 );
                 painter.circle_filled(center, 6., colors.paper);
                 painter.circle_stroke(center, 6., Stroke::new(1.5, colors.accent));
-                changed |= response.on_hover_text("Stroke weight").changed();
+                changed |= response.hover_hint("Stroke weight").changed();
             });
         });
         if kind == AnnotationKind::Freehand {
@@ -1043,7 +1053,7 @@ impl EditorState {
                         .rect_filled(r, 4, crate::appearance::palette(ui.ctx()).cream);
                 }
                 paint_pattern(ui, r.shrink(4.), pattern);
-                if response.on_hover_text(pattern.name()).clicked() {
+                if response.hover_hint(pattern.name()).clicked() {
                     changed |= self.arrow.pattern != pattern;
                     self.arrow.pattern = pattern;
                     ui.close();
@@ -1181,7 +1191,7 @@ impl EditorState {
                     for width in [1., 2., 4., 8., 12., 24.] {
                         if ui
                             .selectable_label(self.stroke_width == width, format!("{width:.0}"))
-                            .on_hover_text(format!("{width:.0} px"))
+                            .hover_hint(format!("{width:.0} px"))
                             .clicked()
                         {
                             self.stroke_width = width;
@@ -1479,7 +1489,7 @@ impl EditorState {
                         }
                         if styles
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Open Styles")
+                            .hover_hint("Open Styles")
                             .clicked()
                         {
                             self.finish_properties(document, history);
@@ -1537,7 +1547,7 @@ impl EditorState {
                                     self.callout_style,
                                     crate::appearance::palette(ui.ctx()).ink,
                                 );
-                                let button = button.on_hover_text("Callout shape");
+                                let button = button.hover_hint("Callout shape");
                                 egui::Popup::menu(&button).show(popup_input(
                                     enabled,
                                     workspace_opacity,
@@ -1638,7 +1648,7 @@ impl EditorState {
                                 },
                             )
                             .response
-                            .on_hover_text("Opacity");
+                            .hover_hint("Opacity");
                         }
                         self.object_actions_buttons(ui, document, history, placement);
                     });

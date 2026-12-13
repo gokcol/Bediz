@@ -43,7 +43,7 @@ pub(super) fn controls(ui: &mut egui::Ui, style: &mut crate::text_style::TextSty
     object_properties::slider(ui, &mut path.rotation, -180..=180, "Rotate", "°");
     object_properties::slider(ui, &mut path.offset, -100..=200, "Distance", " px");
     object_properties::slider(ui, &mut path.spacing, 0..=64, "Spacing", " px");
-    crate::appearance::checkbox(ui, &mut path.fit, "Fit long text to path").on_hover_text("Reduce letters together when they are longer than the path. Turn off to extend beyond its end.");
+    crate::appearance::checkbox(ui, &mut path.fit, "Fit long text to path").hover_hint("Reduce letters together when they are longer than the path. Turn off to extend beyond its end.");
     if path.shape == Shape::Custom {
         custom_pad(ui, path);
         crate::appearance::checkbox(ui, &mut path.closed, "Close path");
@@ -177,23 +177,27 @@ impl EditorState {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                let response = ui.add(
-                    egui::TextEdit::multiline(&mut annotation.text)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(16_384),
-                );
+                let id = egui::Id::new(("focused-annotation-text", self.text_editor_generation));
+                let response = crate::rich_text::edit(annotation, |buffer, _| {
+                    ui.add(
+                        egui::TextEdit::multiline(buffer)
+                            .id(id)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .char_limit(16_384),
+                    )
+                });
                 draft.focus_editor(&response, &annotation.text);
+                let range = text_editor::selection(ctx, id);
+                let old = crate::rich_text::Formatting::selected(annotation, &range);
+                let mut format = old.clone();
                 egui::ScrollArea::vertical()
                     .max_height(440.)
                     .show(ui, |ui| {
-                        object_properties::palette(ui, &mut annotation.color);
-                        object_properties::text_controls(
-                            ui,
-                            &mut annotation.text_style,
-                            &mut annotation.font_size,
-                        );
-                        controls(ui, &mut annotation.text_style);
+                        let color = object_properties::palette(ui, &mut format.color);
+                        object_properties::text_controls(ui, &mut format.style, &mut format.size);
+                        controls(ui, &mut format.style);
+                        format.apply(annotation, range, &old, color, false);
                     });
                 ui.horizontal(|ui| {
                     if ui.button("Apply").clicked() {

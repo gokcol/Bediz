@@ -85,6 +85,15 @@ pub(super) fn resize_stamp(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    // Opening Stamps still allows immediate placement of the last artwork.
+    // The first explicit gallery click always chooses the tile.
+    LastUsed,
+    Chosen,
+    Off,
+}
+
 pub(super) struct StampState {
     path: Result<PathBuf, String>,
     library: stamps::Library,
@@ -92,6 +101,8 @@ pub(super) struct StampState {
     category: String,
     search: String,
     pub(super) source: StampSource,
+    placement: Placement,
+    last_tile_click: Option<f64>,
     pub(super) size: f32,
     opacity: f32,
     linked_size: bool,
@@ -112,6 +123,8 @@ impl Default for StampState {
             category: "Symbols".into(),
             search: String::new(),
             source: StampSource::Builtin { id: "2705".into() },
+            placement: Placement::LastUsed,
+            last_tile_click: None,
             size: 96.,
             opacity: 100.,
             linked_size: true,
@@ -126,6 +139,13 @@ impl Default for StampState {
     }
 }
 impl StampState {
+    pub(super) fn start_placement(&mut self) {
+        self.placement = Placement::LastUsed;
+        self.last_tile_click = None;
+    }
+    pub(super) fn placement_stopped(&self) -> bool {
+        self.placement == Placement::Off
+    }
     fn custom_destination(&self) -> String {
         if self.category == "Signatures"
             || self
@@ -221,6 +241,7 @@ impl EditorState {
                         } else {
                             self.clear_selection();
                             self.tool = Tool::Stamp;
+                            self.stamps.placement = Placement::Chosen;
                         }
                         self.stamps.source = source;
                         self.stamps.category = draft.category;
@@ -300,6 +321,7 @@ impl EditorState {
                                     Ok(library) => {
                                         self.stamps.library = library;
                                         self.stamps.source = source;
+                                        self.stamps.placement = Placement::Chosen;
                                         self.stamps.category = category;
                                         self.stamps.error = None;
                                     }
@@ -485,6 +507,13 @@ impl EditorState {
         if press.is_some() || !ui.is_enabled() {
             self.stamps.drag_candidate = None;
         }
+        // egui counts rapid clicks across unrelated controls as double-clicks.
+        // Only two successive clicks on the same artwork should insert it.
+        let now = ui.input(|i| i.time);
+        let repeated = ui.input(|i| i.pointer.primary_clicked())
+            && self.stamps.last_tile_click.take().is_some_and(|last| {
+                now - last < ui.ctx().options(|o| o.input_options.max_double_click_delay)
+            });
         // Only the gallery scrolls. Reserve a stable, always-visible property shelf.
         let gallery_height = (ui.available_height() - 192.).max(56.);
         egui::ScrollArea::vertical()
@@ -506,7 +535,9 @@ impl EditorState {
                                 egui::vec2(cell_width, cell_width + 10.),
                                 Sense::click_and_drag(),
                             );
-                            let selected = *source == self.stamps.source;
+                            let selected = self.tool == Tool::Stamp
+                                && self.stamps.placement == Placement::Chosen
+                                && *source == self.stamps.source;
                             response.widget_info(|| {
                                 egui::WidgetInfo::selected(
                                     egui::WidgetType::SelectableLabel,
@@ -586,15 +617,31 @@ impl EditorState {
                             {
                                 self.stamps.drag_candidate = Some((source.clone(), start));
                             }
-                            let response = response.on_hover_text(format!("{}\nDrag onto the image · Double-click to insert · Click to choose", source.name()));
-                            if response.double_clicked() {
-                                self.insert_stamp_at_center(source.clone(), document, history);
-                            } else if response.clicked() {
-                                self.stamps.source = source.clone();
-                                self.tool = Tool::Stamp;
-                                self.clear_selection();
-                                self.area = None;
-                                self.area_mask.clear();
+                            let action = if selected {
+                                "Click to stop placing"
+                            } else {
+                                "Click to choose"
+                            };
+                            let response = response.hover_hint(format!(
+                                "{}\n{action} · Drag onto the image · Double-click to insert",
+                                source.name()
+                            ));
+                            if response.clicked() {
+                                if repeated && *source == self.stamps.source {
+                                    self.insert_stamp_at_center(source.clone(), document, history);
+                                } else {
+                                    self.stamps.last_tile_click = Some(now);
+                                    if selected {
+                                        // Keep the gallery open for a different stamp or a double-click.
+                                        self.stamps.placement = Placement::Off;
+                                    } else {
+                                        self.stamps.source = source.clone();
+                                        self.stamps.placement = Placement::Chosen;
+                                        self.tool = Tool::Stamp;
+                                        self.deselect_pixels();
+                                    }
+                                }
+                                ui.ctx().request_repaint();
                             }
                             if i % 5 == 4 {
                                 ui.end_row();
@@ -664,6 +711,8 @@ impl EditorState {
                 egui::Label::new(
                     egui::RichText::new(if indices.len() > 1 {
                         format!("{} annotations selected", indices.len())
+                    } else if selected.is_none() && self.stamps.placement_stopped() {
+                        "Choose a stamp".to_string()
                     } else {
                         source.name().to_string()
                     })
@@ -697,7 +746,7 @@ impl EditorState {
                                         .range(1.0..=32768.)
                                         .max_decimals(1),
                                 )
-                                .on_hover_text("Width in image pixels");
+                                .hover_hint("Width in image pixels");
                             if width.changed() && self.stamps.linked_size {
                                 size.y = old_size.y * size.x / old_size.x.max(0.001);
                             }
@@ -708,14 +757,14 @@ impl EditorState {
                                         .range(1.0..=32768.)
                                         .max_decimals(1),
                                 )
-                                .on_hover_text("Height in image pixels");
+                                .hover_hint("Height in image pixels");
                             if height.changed() && self.stamps.linked_size {
                                 size.x = old_size.x * size.y / old_size.y.max(0.001);
                             }
                             changed = width.changed() || height.changed();
                             if ui
                                 .selectable_label(self.stamps.linked_size, "Link")
-                                .on_hover_text("Keep width and height proportional")
+                                .hover_hint("Keep width and height proportional")
                                 .clicked()
                             {
                                 self.stamps.linked_size = !self.stamps.linked_size;
@@ -726,7 +775,7 @@ impl EditorState {
                             for (label, factor) in [("−", 0.8), ("+", 1.25)] {
                                 if ui
                                     .button(label)
-                                    .on_hover_text(if factor < 1. {
+                                    .hover_hint(if factor < 1. {
                                         "20% smaller"
                                     } else {
                                         "25% larger"
@@ -822,9 +871,11 @@ impl EditorState {
                 ui.small("Importing…");
             } else if let Some(error) = &self.stamps.error {
                 ui.colored_label(Color32::DARK_RED, "Stamp needs attention")
-                    .on_hover_text(error);
+                    .hover_hint(error);
             } else if selected.is_some() && !self.can_edit_selection(document) {
                 ui.small("Locked · Unlock in Layers to edit");
+            } else if self.tool == Tool::Stamp && self.stamps.placement_stopped() {
+                ui.small("Placement off · Click a stamp to resume");
             } else {
                 ui.small("Drag to image · Double-click to insert");
             }
@@ -882,7 +933,9 @@ impl EditorState {
         if !self.commit_object_placement(before, document, history) {
             return;
         }
-        if self.tool != Tool::Stamp {
+        if self.tool == Tool::Stamp {
+            self.stamps.placement = Placement::Chosen;
+        } else {
             self.tool = Tool::Select;
         }
         self.select(Some(document.annotations.len() - 1), document);

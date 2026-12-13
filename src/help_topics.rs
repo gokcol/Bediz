@@ -250,7 +250,11 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Add a caption or callout",
-                "Pick Text and click where the caption belongs, or drag a Callout for text with a pointer. Use Aa for typeface, size, bold, italic, and underline. Double-click text later to continue typing at the end.",
+                "Pick Text and click where the caption belongs, or drag a Callout for text with a pointer. Click the active tool again to finish typing and return to Select. Double-click existing text to continue typing at the end.",
+            ),
+            step(
+                "Style a word or phrase",
+                "Drag across the words while editing. Use Aa for font, size, bold, italic or underline. Choose the color swatch to change the highlighted words. With no text highlighted, these controls apply to the whole box. Alignment always applies to the whole box.",
             ),
             step(
                 "Point out a sequence",
@@ -270,6 +274,10 @@ pub(super) const LESSONS: &[Lesson] = &[
             step(
                 "Click an object",
                 "Click an annotation to select it. Drag the object to move it or use its handles to resize or reshape it. Shift-click adds or removes an object from the selection.",
+            ),
+            step(
+                "Select all annotations",
+                "Press Command+Shift+A on Mac or Ctrl+Shift+A on Windows to select every annotation on the canvas. Leave out Shift to select the whole image.",
             ),
             step(
                 "Drag a pixel selection",
@@ -608,7 +616,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Open Settings",
-                "Open the Calico menu in the bottom-right corner and choose Settings → Workspace. Choose Daylight for labeled tools across the top, Night Studio for a floating toolbar below the image, or Linen for a left toolbar. Your pinned tools follow you.",
+                "Open the Calico menu in the bottom-right corner and choose Settings → Workspace. Pick Daylight, Night Studio or Linen. You can use any Editor toolbar with each theme.",
             ),
             step(
                 "Scale the interface",
@@ -629,6 +637,14 @@ pub(super) const LESSONS: &[Lesson] = &[
         title: "Customize the toolbar and Properties panel",
         overview: "Keep frequently used tools within reach and place the inspector where you work best.",
         steps: &[
+            step(
+                "Place the toolbar",
+                "In Settings → Workspace, Magnetic Dock starts on the left. Drag the six-dot grip to any edge or click the magnet to choose a side. Floating Dock stays where you drop it. You can also click either grip and use the arrow keys.",
+            ),
+            step(
+                "Make room for your image",
+                "Focus Dock hides while you work. Hover over or tap the bottom tab to show the tools again. Choose Classic for the original toolbar placement in Daylight, Night Studio or Linen.",
+            ),
             step(
                 "Choose toolbar tools",
                 "With an image open in Editor, click More tools and choose Customize toolbar. Check a tool to show it in the main toolbar. Unchecked tools remain in More tools.",

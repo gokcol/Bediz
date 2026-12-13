@@ -178,6 +178,7 @@ impl Appearance {
             annotation.arrow.pattern = self.arrow.pattern;
         }
         if matches!(kind, AnnotationKind::Text | AnnotationKind::Callout) {
+            annotation.text_runs.clear();
             annotation.font_size = self.font_size;
             let path = annotation.text_style.path.take();
             annotation.text_style = self.text_style.clone();

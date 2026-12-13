@@ -1,4 +1,5 @@
 //! Capture home: visual targets, compact options and the resident Capture Now entry point.
+use crate::tooltip::TooltipExt as _;
 use crate::{
     appearance,
     capture::{CaptureDestination, CaptureMode, DisplayInfo},
@@ -164,7 +165,7 @@ pub fn display_choices(
     let before = (settings.capture_all_displays, settings.display_id);
     if ui
         .selectable_label(settings.capture_all_displays, "Any display")
-        .on_hover_text("Start capture, then select on any connected screen")
+        .hover_hint("Start capture, then select on any connected screen")
         .clicked()
     {
         settings.capture_all_displays = true;
@@ -175,7 +176,7 @@ pub fn display_choices(
                 !settings.capture_all_displays && settings.display_id == Some(display.id),
                 display_label(i, display),
             )
-            .on_hover_text(format!(
+            .hover_hint(format!(
                 "{} · {} × {} · {:.0}%",
                 display.name,
                 display.width,
@@ -217,7 +218,7 @@ pub fn output_size_picker(ui: &mut egui::Ui, size: &mut crate::capture_size::Out
         .popup_style(egui::style::StyleModifier::new({ let visuals = ui.visuals().clone(); move |style: &mut egui::Style| style.visuals = visuals.clone() }))
         .show_ui(ui, |ui| {
             for choice in crate::capture_size::OutputSize::ALL { changed |= ui.selectable_value(size, choice, choice.label()).changed(); }
-        }).response.on_hover_text("Resize the finished image before saving or copying. Percentages apply to width and height. Selection stays at full resolution.");
+        }).response.hover_hint("Resize the finished image before saving or copying. Percentages apply to width and height. Selection stays at full resolution.");
     changed
 }
 
@@ -320,7 +321,7 @@ pub(crate) fn destination_picker(
                         appearance::icon(painter, center, destination_icon(choice), ink, 17.);
                     },
                 )
-                .on_hover_text(choice.hint())
+                .hover_hint(choice.hint())
                 .clicked()
                 {
                     picked = Some(Pick::Standard(choice));
@@ -350,7 +351,7 @@ pub(crate) fn destination_picker(
                                     );
                                 },
                             )
-                            .on_hover_text(format!("{title}\n{}", folder_label(path)))
+                            .hover_hint(format!("{title}\n{}", folder_label(path)))
                             .clicked()
                             {
                                 picked = Some(Pick::Album(path.to_owned()));
@@ -362,7 +363,7 @@ pub(crate) fn destination_picker(
         });
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if album.is_some() {
+        .hover_hint(if album.is_some() {
             format!("Add to {label}")
         } else {
             format!("To {label} · {}", destination.hint())
@@ -713,7 +714,7 @@ pub(crate) fn capture_panel_shortcut(ui: &mut egui::Ui, in_background: bool) -> 
     ));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if in_background && !mac {
-        response.on_hover_text("Look for the Bediz camera by the clock or under Show hidden icons.")
+        response.hover_hint("Look for the Bediz camera by the clock or under Show hidden icons.")
     } else {
         response
     }
@@ -758,12 +759,12 @@ fn capture_options(
                 ui.spacing_mut().item_spacing = Vec2::new(14., 6.);
                 result.changed |= ui.add_enabled_ui(settings.capture_mode != CaptureMode::Text, |ui| {
                     appearance::toggle(ui, &mut settings.include_pointer, "Include pointer")
-                        .on_hover_text("Show the mouse pointer in the saved capture.")
+                        .hover_hint("Show the mouse pointer in the saved capture.")
                         .changed()
                 }).inner;
                 result.changed |= ui.add_enabled_ui(settings.capture_mode != CaptureMode::Video, |ui| {
                     appearance::toggle(ui, &mut settings.capture_on_release, "Capture immediately after selection")
-                        .on_hover_text("Capture when you release a region or click a window. Multiple regions still wait for Capture or Enter.")
+                        .hover_hint("Capture when you release a region or click a window. Multiple regions still wait for Capture or Enter.")
                         .changed()
                 }).inner;
             });
@@ -838,14 +839,14 @@ fn library_destination(ui: &mut egui::Ui, settings: &Settings, result: &mut Resp
             appearance::Icon::Open,
         );
         if appearance::action_button(ui, "Change…", appearance::Icon::Open, true, false)
-            .on_hover_text("Choose where captures are saved")
+            .hover_hint("Choose where captures are saved")
             .clicked()
         {
             result.action = Some(Action::ChooseFolder);
         }
         if !video
             && appearance::action_button(ui, "Browse", appearance::Icon::Library, true, false)
-                .on_hover_text("Open your Library")
+                .hover_hint("Open your Library")
                 .clicked()
         {
             result.action = Some(Action::Library);
@@ -865,7 +866,7 @@ fn library_destination(ui: &mut egui::Ui, settings: &Settings, result: &mut Resp
             ui.add(
                 egui::Label::new(egui::RichText::new(folder_label(&folder)).size(12.5)).truncate(),
             )
-            .on_hover_text(folder.display().to_string());
+            .hover_hint(folder.display().to_string());
         });
     ui.small(if video {
         "MP4"
@@ -1017,7 +1018,7 @@ fn shortcut_keys(ui: &mut egui::Ui, settings: &Settings, p: appearance::Palette)
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Change capture hotkey")
+        .hover_hint("Change capture hotkey")
 }
 
 fn capture_preview(ui: &mut egui::Ui, mode: CaptureMode, look: &CaptureLook) {
@@ -1253,7 +1254,7 @@ fn mode_tile(ui: &mut egui::Ui, mode: CaptureMode, selected: bool, width: f32) -
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(mode.hint())
+        .hover_hint(mode.hint())
 }
 
 pub(super) fn compact_mode_tile(

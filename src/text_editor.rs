@@ -1,12 +1,16 @@
 //! In-place canvas text editing with a compact formatting bar and atomic undo.
 use super::*;
 use crate::appearance::{self, TileTone};
+use crate::rich_text::{self, Formatting};
 use crate::text_style::Alignment;
+use egui::text::CCursorRange;
 
 pub(super) struct TextDraft {
     pub(super) index: usize,
     before: EditState,
     focus: bool,
+    undo: egui::util::undoer::Undoer<TextSnapshot>,
+    dragging_format: bool,
     pub(super) canvas: Option<(Pos2, f32, Rect)>,
 }
 
@@ -32,6 +36,139 @@ impl TextDraft {
     }
 }
 
+// TextEdit's built-in undo remembers strings only. Restore formatting with
+// the words, without copying any of the annotation's image or layer data.
+#[derive(Clone, PartialEq)]
+struct TextSnapshot {
+    text: String,
+    runs: Vec<rich_text::TextRun>,
+    format: Formatting,
+    bubble: [u8; 4],
+    shape: crate::callout_style::CalloutStyle,
+}
+impl TextSnapshot {
+    fn new(a: &Annotation) -> Self {
+        Self {
+            text: a.text.clone(),
+            runs: a.text_runs.clone(),
+            format: Formatting::base(a),
+            bubble: a.color,
+            shape: a.callout_style,
+        }
+    }
+    fn restore(&self, a: &mut Annotation) {
+        a.text.clone_from(&self.text);
+        a.text_runs.clone_from(&self.runs);
+        a.text_style = self.format.style.clone();
+        a.font_size = self.format.size;
+        a.color = self.bubble;
+        a.callout_style = self.shape;
+        if a.kind == AnnotationKind::Callout {
+            a.text_color = self.format.color;
+        }
+    }
+}
+
+impl TextDraft {
+    fn update_undo(&mut self, ctx: &egui::Context, id: egui::Id, a: &mut Annotation) {
+        let current = TextSnapshot::new(a);
+        self.undo.feed_state(ctx.input(|i| i.time), &current);
+        if ctx.memory(|m| m.focused().is_some_and(|focus| focus != id)) {
+            return;
+        }
+        let redo = ctx.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                || i.consume_key(Modifiers::COMMAND, Key::Y)
+        });
+        let restore = if redo {
+            self.undo.redo(&current)
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+            self.undo.undo(&current)
+        } else {
+            None
+        };
+        if let Some(snapshot) = restore {
+            snapshot.restore(a);
+            if current.text != a.text
+                && let Some(mut state) = egui::TextEdit::load_state(ctx, id)
+            {
+                let pos = current
+                    .text
+                    .chars()
+                    .zip(a.text.chars())
+                    .take_while(|(x, y)| x == y)
+                    .count();
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::one(egui::text::CCursor::new(pos))));
+                state.store(ctx, id);
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+pub(super) fn selection(ctx: &egui::Context, id: egui::Id) -> std::ops::Range<usize> {
+    egui::TextEdit::load_state(ctx, id)
+        .and_then(|s| s.cursor.char_range())
+        .map_or(0..0, |r| r.as_sorted_char_range())
+}
+
+// egui normally recolors selected glyphs and hides the highlight on focus
+// loss. Keep their real colors visible even while a font search owns focus.
+fn show_text(ui: &mut egui::Ui, widget: egui::TextEdit<'_>) -> egui::text_edit::TextEditOutput {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let output = widget.show(ui);
+    let Some(range) = output.state.cursor.char_range().filter(|r| !r.is_empty()) else {
+        return output;
+    };
+    let galley = &output.galley;
+    if output.response.has_focus() {
+        let plain =
+            normalize_text_galley(ui.fonts_mut(|fonts| fonts.layout_job((*galley.job).clone())));
+        ui.ctx().graphics_mut(|graphics| {
+            let layer = graphics.entry(ui.layer_id());
+            for n in background.0 + 1..layer.next_idx().0 {
+                layer.mutate_shape(egui::layers::ShapeIdx(n), |shape| {
+                    if let egui::Shape::Text(t) = &mut shape.shape
+                        && std::sync::Arc::ptr_eq(&t.galley, galley)
+                    {
+                        t.galley = plain.clone();
+                    }
+                });
+            }
+        });
+    }
+    let [start, end] = range.sorted_cursors().map(|c| galley.layout_from_cursor(c));
+    let mut boxes = Vec::new();
+    for i in start.row..=end.row {
+        let Some(row) = galley.rows.get(i) else {
+            continue;
+        };
+        let left = if i == start.row {
+            row.x_offset(start.column)
+        } else {
+            0.
+        };
+        let right = if i == end.row {
+            row.x_offset(end.column)
+        } else {
+            row.size.x + 2.
+        };
+        let origin = output.galley_pos + row.pos.to_vec2() + egui::vec2(left, 0.);
+        let rect = Rect::from_min_size(origin, egui::vec2(right - left, row.size.y));
+        if rect.is_positive() {
+            boxes.push(egui::Shape::rect_filled(
+                rect,
+                1.,
+                Color32::from_rgba_unmultiplied(63, 136, 230, 64),
+            ));
+        }
+    }
+    ui.painter().set(background, egui::Shape::Vec(boxes));
+    output
+}
+
 impl EditorState {
     pub(super) fn open_text_editor(
         &mut self,
@@ -50,6 +187,11 @@ impl EditorState {
             index,
             before,
             focus: true,
+            dragging_format: false,
+            undo: egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings {
+                max_undos: 32,
+                ..Default::default()
+            }),
             canvas: None,
         });
         self.focus_text = false;
@@ -127,11 +269,12 @@ impl EditorState {
         let Some(mut draft) = self.text_dialog.take() else {
             return;
         };
-        if document
-            .annotations
-            .get(draft.index)
-            .is_some_and(|a| a.text_style.path.is_some())
-        {
+        let Some(current) = document.annotations.get_mut(draft.index) else {
+            return;
+        };
+        let text_id = egui::Id::new(("focused-annotation-text", self.text_editor_generation));
+        draft.update_undo(ctx, text_id, current);
+        if current.text_style.path.is_some() {
             self.path_text_dialog(ctx, draft, document, history);
             return;
         }
@@ -205,7 +348,7 @@ impl EditorState {
             let definitions = fonts.definitions();
             (
                 style.format(font_size, color, definitions),
-                style.with_system_font(definitions),
+                rich_text::with_system_fonts(annotation, definitions),
             )
         });
         if let Some(definitions) = new_fonts {
@@ -222,17 +365,11 @@ impl EditorState {
         let wrap_width = metrics
             .as_ref()
             .map_or(f32::INFINITY, |m| m.wrap_width * density);
-        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _available: f32| {
-            let mut job = egui::text::LayoutJob::default();
-            job.wrap.max_width = wrap_width;
-            job.halign = match style.alignment {
-                Alignment::Left => egui::Align::Min,
-                Alignment::Center => egui::Align::Center,
-                Alignment::Right => egui::Align::Max,
-            };
-            job.append(text.as_str(), 0., format.clone());
-            normalize_text_galley(ui.fonts_mut(|fonts| fonts.layout_job(job)))
-        };
+        // Consume format keys before TextEdit sees Ctrl+U on Windows, where
+        // its default key binding deletes the beginning of the paragraph.
+        let focused = ctx.memory(|memory| memory.has_focus(text_id));
+        let [bold, italic, underline] = [Key::B, Key::I, Key::U]
+            .map(|key| focused && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)));
         let text = egui::Area::new(egui::Id::new("inline-text-editor"))
             .order(egui::Order::Foreground)
             .fixed_pos(position)
@@ -240,15 +377,21 @@ impl EditorState {
             .movable(false)
             .show(ctx, |ui| {
                 ui.set_clip_rect(viewport);
-                ui.visuals_mut().selection.bg_fill =
-                    Color32::from_rgba_unmultiplied(70, 140, 220, 45);
-                ui.visuals_mut().selection.stroke.color = color;
-                let response = ui.add(
-                    egui::TextEdit::multiline(&mut annotation.text)
-                        .id(egui::Id::new((
-                            "focused-annotation-text",
-                            self.text_editor_generation,
-                        )))
+                let output = rich_text::edit(annotation, |buffer, layout| {
+                    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+                        normalize_text_galley(ui.fonts_mut(|fonts| {
+                            let job = layout(
+                                text.as_str(),
+                                font_size,
+                                wrap_width,
+                                color,
+                                fonts.definitions(),
+                            );
+                            fonts.layout_job(job)
+                        }))
+                    };
+                    let widget = egui::TextEdit::multiline(buffer)
+                        .id(text_id)
                         .font(format.font_id.clone())
                         .text_color(color)
                         .frame(false)
@@ -256,8 +399,10 @@ impl EditorState {
                         .desired_rows(1)
                         .desired_width(width)
                         .char_limit(16_384)
-                        .layouter(&mut layouter),
-                );
+                        .layouter(&mut layouter);
+                    show_text(ui, widget)
+                });
+                let response = output.response;
                 ui.painter().rect_stroke(
                     response.rect.expand(3.),
                     0.,
@@ -285,6 +430,15 @@ impl EditorState {
             .memory(|memory| memory.area_rect(bar_id))
             .filter(|_| popup_was_open && !first_frame)
             .map_or(bar_rect.min, |rect| rect.min);
+        let range = selection(ctx, text_id);
+        let has_selection = !range.is_empty();
+        let original = Formatting::selected(annotation, &range);
+        let mut formatting = original.clone();
+        let mut picked_face = false;
+        let mut picked_color = false;
+        formatting.style.bold ^= bold;
+        formatting.style.italic ^= italic;
+        formatting.style.underline ^= underline;
         let bar = egui::Area::new(bar_id)
             .order(egui::Order::Foreground)
             .fixed_pos(bar_position)
@@ -314,12 +468,20 @@ impl EditorState {
                                 FONT_POPUP_WIDTH,
                                 font_popup_alignment(&font, viewport),
                                 |ui| {
-                                    if font_controls(ui, annotation) {
+                                    let (picked, accepted) =
+                                        font_controls(ui, &mut formatting, has_selection);
+                                    picked_face |= picked;
+                                    if accepted {
                                         text.inner.request_focus();
                                     }
                                 },
                             );
-                            inline_color_button(ui, annotation);
+                            picked_color = inline_color_button(
+                                ui,
+                                annotation,
+                                &mut formatting.color,
+                                has_selection,
+                            );
                             if callout {
                                 let shape = inline_control(ui, "Callout shape", |p, r, ink| {
                                     crate::callout_style::paint_icon(
@@ -357,7 +519,7 @@ impl EditorState {
                                             paint_alignment(p, r, value, ink);
                                         });
                                         if button.clicked() {
-                                            annotation.text_style.alignment = value;
+                                            formatting.style.alignment = value;
                                             ui.close();
                                         }
                                     }
@@ -376,7 +538,7 @@ impl EditorState {
                                     canvas_menu::MenuIcon::App(DialogIcon::Check),
                                     true,
                                 )
-                                .on_hover_text("Command/Ctrl+Enter")
+                                .hover_hint("Command/Ctrl+Enter")
                                 .clicked()
                                 {
                                     apply = true;
@@ -388,7 +550,7 @@ impl EditorState {
                                     canvas_menu::MenuIcon::App(DialogIcon::Close),
                                     true,
                                 )
-                                .on_hover_text("Esc")
+                                .hover_hint("Esc")
                                 .clicked()
                                 {
                                     cancel = true;
@@ -398,18 +560,33 @@ impl EditorState {
                         });
                     });
             });
+        if picked_face || picked_color || original != formatting {
+            if !draft.dragging_format {
+                draft.undo.add_undo(&TextSnapshot::new(annotation));
+            }
+            formatting.apply(annotation, range, &original, picked_color, picked_face);
+            draft.dragging_format = true;
+            ctx.request_repaint();
+        }
+        if draft.dragging_format && !ctx.input(|i| i.pointer.primary_down()) {
+            // Typing immediately after formatting should undo independently.
+            draft.undo.add_undo(&TextSnapshot::new(annotation));
+            draft.dragging_format = false;
+        }
+        if popup_was_open && !egui::Popup::is_any_open(ctx) && !text.inner.has_focus() {
+            text.inner.request_focus();
+        }
         // Formatting popovers own their clicks. A canvas click outside the text
         // commits without starting an accidental selection/drawing gesture.
         let outside = !first_frame
             && !popup_was_open
             && !egui::Popup::is_any_open(ctx)
-            && ctx.input(|i| {
-                i.pointer.primary_pressed()
-                    && i.pointer.interact_pos().is_some_and(|p| {
-                        viewport.contains(p)
-                            && !text.response.rect.expand(5.).contains(p)
-                            && !bar.response.rect.contains(p)
-                    })
+            && ctx.input(|i| i.pointer.primary_pressed())
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+                viewport.contains(p)
+                    && !text.response.rect.expand(5.).contains(p)
+                    && !bar.response.rect.contains(p)
+                    && ctx.layer_id_at(p) == Some(egui::LayerId::background())
             });
         self.text_dialog = Some(draft);
         if apply || cancel || outside {
@@ -462,7 +639,7 @@ fn inline_control(
     paint(ui.painter(), rect, ink);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .hover_hint(label)
 }
 fn paint_alignment(p: &egui::Painter, rect: Rect, alignment: Alignment, ink: Color32) {
     for (row, width) in [17., 11., 17., 11.].into_iter().enumerate() {
@@ -532,15 +709,17 @@ fn inline_popup(
         });
 }
 
-fn inline_color_button(ui: &mut egui::Ui, annotation: &mut Annotation) {
+fn inline_color_button(
+    ui: &mut egui::Ui,
+    annotation: &mut Annotation,
+    ink: &mut [u8; 4],
+    selected: bool,
+) -> bool {
     let callout = annotation.kind == AnnotationKind::Callout;
-    let target_id = ui.id().with("callout-text-color");
-    let mut text = callout && ui.data(|data| data.get_temp(target_id).unwrap_or(false));
-    let [r, g, b, a] = if text {
-        annotation.text_color
-    } else {
-        annotation.color
-    };
+    let target_id = ui.id().with(("callout-text-color", selected));
+    let mut text = !callout || ui.data(|data| data.get_temp(target_id).unwrap_or(selected));
+    let mut picked = false;
+    let [r, g, b, a] = if text { *ink } else { annotation.color };
     let swatch = Color32::from_rgba_unmultiplied(r, g, b, a);
     let label = if callout {
         "Callout colors"
@@ -576,20 +755,18 @@ fn inline_color_button(ui: &mut egui::Ui, annotation: &mut Annotation) {
             {
                 ui.data_mut(|data| data.insert_temp(target_id, text));
             }
-            color_controls(
-                ui,
-                if text {
-                    &mut annotation.text_color
-                } else {
-                    &mut annotation.color
-                },
-            );
+            if text {
+                picked = color_controls(ui, ink);
+            } else {
+                color_controls(ui, &mut annotation.color);
+            }
         },
     );
+    picked
 }
 
-fn color_controls(ui: &mut egui::Ui, color: &mut [u8; 4]) {
-    object_properties::palette(ui, color);
+fn color_controls(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
+    let picked = object_properties::palette(ui, color);
     ui.separator();
     ui.collapsing("Custom color", |ui| {
         ui.spacing_mut().slider_width = 132.;
@@ -606,23 +783,28 @@ fn color_controls(ui: &mut egui::Ui, color: &mut [u8; 4]) {
             *color = swatch.to_srgba_unmultiplied();
         }
     });
+    picked
 }
 
-fn font_controls(ui: &mut egui::Ui, annotation: &mut Annotation) -> bool {
-    ui.weak("Typeface");
-    let accepted = annotation.text_style.font_face_picker(ui);
+fn font_controls(ui: &mut egui::Ui, format: &mut Formatting, selected: bool) -> (bool, bool) {
+    ui.weak(if selected {
+        "Selected text"
+    } else {
+        "Typeface"
+    });
+    let choice = format.style.font_face_picker(ui);
 
-    let size = &mut annotation.font_size;
+    let size = &mut format.size;
     let max = crate::document::MAX_FONT_SIZE;
     ui.horizontal(|ui| {
-        annotation.text_style.emphasis_buttons(ui);
+        format.style.emphasis_buttons(ui);
         ui.add_space(8.);
         if ui
             .add_enabled(
                 *size > 1.,
                 egui::Button::new("−").min_size(egui::vec2(24., 24.)),
             )
-            .on_hover_text("Decrease font size")
+            .hover_hint("Decrease font size")
             .clicked()
         {
             *size = (*size - 1.).max(1.);
@@ -636,19 +818,19 @@ fn font_controls(ui: &mut egui::Ui, annotation: &mut Annotation) -> bool {
                 .suffix(" px")
                 .update_while_editing(false),
         )
-        .on_hover_text("Font size in image pixels. Canvas zoom changes its size on screen. Click to type or drag to adjust.");
+        .hover_hint("Font size in image pixels. Canvas zoom changes its size on screen. Click to type or drag to adjust.");
         if ui
             .add_enabled(
                 *size < max,
                 egui::Button::new("+").min_size(egui::vec2(24., 24.)),
             )
-            .on_hover_text("Increase font size")
+            .hover_hint("Increase font size")
             .clicked()
         {
             *size = (*size + 1.).min(max);
         }
     });
-    accepted
+    choice
 }
 
 #[cfg(test)]
@@ -722,7 +904,10 @@ mod tests {
                                 };
                                 inline_popup(ui, &anchor, width, alignment, |ui| {
                                     if font {
-                                        font_controls(ui, &mut annotation);
+                                        let old = Formatting::base(&annotation);
+                                        let mut f = old.clone();
+                                        let (picked, _) = font_controls(ui, &mut f, false);
+                                        f.apply(&mut annotation, 0..0, &old, false, picked);
                                     } else {
                                         color_controls(ui, &mut annotation.color);
                                     }
@@ -1208,5 +1393,158 @@ mod tests {
         assert!(h.undo(&mut d));
         assert_eq!(d.edit_state(), before);
         assert!(!h.can_undo());
+    }
+    #[test]
+    fn drag_a_phrase_then_use_bold_and_color_without_styling_neighbors() {
+        let ctx = egui::Context::default();
+        crate::appearance::apply(&ctx);
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let mut editor = EditorState::default();
+        let mut d = document();
+        let mut a = editor.new_annotation(AnnotationKind::Text, Point { x: 20., y: 20. });
+        a.text = "İlk güzel son".into();
+        a.color = [14, 43, 72, 255];
+        let base = a.clone();
+        d.annotations.push(a);
+        let mut history = EditHistory::new(d.edit_state());
+        editor.open_text_editor(0, d.edit_state(), &d);
+        let id = egui::Id::new(("focused-annotation-text", editor.text_editor_generation));
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.));
+        editor.text_dialog.as_mut().unwrap().canvas = Some((egui::pos2(100., 260.), 1., bounds));
+        let mut now = 0.;
+        let mut draw = |d: &mut Document, events| {
+            now += 0.12;
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(bounds),
+                time: Some(now),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| editor.text_editor_window(ctx, d, &mut history))
+        };
+        let click = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        let key = |key, modifiers| {
+            vec![egui::Event::Key {
+                key,
+                modifiers,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+            }]
+        };
+        let _ = draw(&mut d, vec![]);
+        let output = draw(&mut d, vec![]);
+        let pos = |i| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == base.text => Some(
+                        t.pos
+                            + t.galley
+                                .pos_from_cursor(egui::text::CCursor::new(i))
+                                .center()
+                                .to_vec2(),
+                    ),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let _ = draw(&mut d, click(pos(4), true));
+        let _ = draw(&mut d, vec![egui::Event::PointerMoved(pos(9))]);
+        let _ = draw(&mut d, click(pos(9), false));
+        assert_eq!(selection(&ctx, id), 4..9);
+        let control = |i: f32| {
+            let bar = ctx
+                .memory(|m| m.area_rect(egui::Id::new("inline-text-properties")))
+                .unwrap();
+            egui::pos2(bar.left() + 17. + i * 30., bar.center().y)
+        };
+        let font = control(0.);
+        let _ = draw(&mut d, click(font, true));
+        let _ = draw(&mut d, click(font, false));
+        let pop = draw(&mut d, vec![]);
+        let bold = pop
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "B" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("font popup");
+        let _ = draw(&mut d, click(bold, true));
+        let _ = draw(&mut d, click(bold, false));
+        assert_eq!(selection(&ctx, id), 4..9);
+        assert_eq!(d.annotations[0].text_runs.len(), 1);
+        assert_eq!(d.annotations[0].text_runs[0].bold, Some(true));
+        let _ = draw(&mut d, key(Key::Escape, Modifiers::NONE));
+        let _ = draw(&mut d, vec![]);
+        let color = control(1.);
+        let _ = draw(&mut d, click(color, true));
+        let _ = draw(&mut d, click(color, false));
+        let pop = draw(&mut d, vec![]);
+        let red = pop
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if c.fill == Color32::from_rgb(230, 66, 55) => {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .expect("red palette swatch");
+        let _ = draw(&mut d, click(red, true));
+        let _ = draw(&mut d, click(red, false));
+        let _ = draw(&mut d, key(Key::Escape, Modifiers::NONE));
+        let _ = draw(&mut d, vec![]);
+        assert_eq!(selection(&ctx, id), 4..9);
+        let expected = rich_text::TextRun {
+            start: 4,
+            end: 9,
+            bold: Some(true),
+            color: Some([230, 66, 55, 255]),
+            ..Default::default()
+        };
+        assert_eq!(d.annotations[0].text_runs, vec![expected.clone()]);
+        assert_eq!(d.annotations[0].color, base.color);
+        assert!(!d.annotations[0].text_style.bold);
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        for pressed in [true, false] {
+            let _ = draw(&mut d, key(Key::U, ctrl));
+            assert_eq!(d.annotations[0].text, base.text);
+            assert_eq!(selection(&ctx, id), 4..9);
+            assert_eq!(
+                d.annotations[0].text_runs[0].underline,
+                pressed.then_some(true)
+            );
+        }
+        let _ = draw(&mut d, vec![egui::Event::Text("İyi".into())]);
+        assert_eq!(d.annotations[0].text, "İlk İyi son");
+        assert_eq!(
+            d.annotations[0].text_runs,
+            vec![rich_text::TextRun {
+                end: 7,
+                ..expected.clone()
+            }]
+        );
+        let _ = draw(&mut d, key(Key::Z, Modifiers::COMMAND));
+        assert_eq!(d.annotations[0].text, base.text);
+        assert_eq!(d.annotations[0].text_runs, vec![expected]);
+        let _ = draw(&mut d, key(Key::Enter, Modifiers::COMMAND));
+        assert!(editor.text_dialog.is_none());
+        assert!(history.undo(&mut d));
+        assert_eq!(d.annotations[0], base);
     }
 }

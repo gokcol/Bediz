@@ -1,5 +1,6 @@
 use super::windows_media::Media;
 use crate::appearance::{self, Icon};
+use crate::tooltip::TooltipExt as _;
 use eframe::egui;
 use std::{path::Path, time::Duration};
 use windows::{
@@ -253,7 +254,7 @@ impl Player {
                             )
                             .show_value(false),
                         )
-                        .on_hover_text("Playback timeline")
+                        .hover_hint("Playback timeline")
                         .changed()
                     {
                         let _ = self.engine.SetCurrentTime(position);

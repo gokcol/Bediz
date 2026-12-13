@@ -56,6 +56,7 @@ mod project_store;
 mod recovery;
 mod render;
 mod repair;
+mod rich_text;
 mod rotation;
 mod runtime;
 mod screen_color;
@@ -74,6 +75,7 @@ mod templates;
 mod text_path;
 mod text_style;
 mod texture_cache;
+mod tooltip;
 mod updates;
 
 #[cfg(test)]

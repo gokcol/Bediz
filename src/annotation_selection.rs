@@ -2,12 +2,23 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const SELECT_ALL_ANNOTATIONS: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::A);
+
+pub(super) fn annotations_hint(response: egui::Response) -> egui::Response {
+    response.hover_hint_ui(|ui| {
+        let keys = ui.ctx().format_shortcut(&SELECT_ALL_ANNOTATIONS);
+        ui.label(format!("Select all annotations · {keys}"));
+    })
+}
+
 impl EditorState {
     pub(super) fn compact_object_actions(
         &mut self,
         ui: &mut egui::Ui,
         document: &mut Document,
         history: &mut EditHistory,
+        grouped: bool,
     ) {
         use inspector_widgets::Glyph;
         use object_properties::quick_glyph;
@@ -16,15 +27,7 @@ impl EditorState {
                 self.duplicate_selection(document, history);
                 ui.close();
             }
-            if quick_glyph(ui, "Select all annotations", Glyph::All).clicked() {
-                self.select_all_annotations(document, history);
-                ui.close();
-            }
-            if self
-                .selected
-                .is_some_and(|i| document.annotations[i].group_id.is_some())
-                && quick_glyph(ui, "Ungroup", Glyph::Group(true)).clicked()
-            {
+            if grouped && quick_glyph(ui, "Ungroup", Glyph::Group(true)).clicked() {
                 self.ungroup_selection(document, history);
                 ui.close();
             }
@@ -125,7 +128,7 @@ impl EditorState {
                     indices.len() >= 2 && self.can_edit_selection(document),
                     egui::Button::new("Group"),
                 )
-                .on_hover_text("Group selected annotations (Command/Ctrl + G)")
+                .hover_hint("Group selected annotations (Command/Ctrl + G)")
                 .clicked()
             {
                 self.group_selection(document, history);
@@ -135,7 +138,7 @@ impl EditorState {
                     grouped && self.can_edit_selection(document),
                     egui::Button::new("Ungroup"),
                 )
-                .on_hover_text("Ungroup (Command/Ctrl + Shift + G)")
+                .hover_hint("Ungroup (Command/Ctrl + Shift + G)")
                 .clicked()
             {
                 self.ungroup_selection(document, history);
@@ -144,18 +147,16 @@ impl EditorState {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!indices.is_empty(), egui::Button::new("Duplicate"))
-                .on_hover_text("Independent copy (Command/Ctrl + D)")
+                .hover_hint("Independent copy (Command/Ctrl + D)")
                 .clicked()
             {
                 self.duplicate_selection(document, history);
             }
-            if ui
-                .add_enabled(
-                    !document.annotations.is_empty(),
-                    egui::Button::new("All annotations"),
-                )
-                .clicked()
-            {
+            let all = ui.add_enabled(
+                !document.annotations.is_empty(),
+                egui::Button::new("All annotations"),
+            );
+            if annotations_hint(all).clicked() {
                 self.select_all_annotations(document, history);
             }
         });
@@ -442,7 +443,7 @@ pub(super) fn resize_selection(
         if let Some(path) = &mut a.text_style.path {
             path.scale(factor);
         }
-        a.font_size = (a.font_size * factor).clamp(1.0, crate::document::MAX_FONT_SIZE);
+        crate::rich_text::scale_sizes(&mut a, factor);
         if a.kind.is_effect() {
             a.effect_size = (a.effect_size as f32 * factor)
                 .round()

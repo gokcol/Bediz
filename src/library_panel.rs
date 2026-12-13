@@ -1,3 +1,4 @@
+use crate::tooltip::TooltipExt as _;
 use crate::{
     appearance,
     library::{self, EntryKind, LibraryEntry, LibraryIndex, LibraryLayout},
@@ -418,7 +419,7 @@ impl LibraryPanel {
                 Stroke::new(1.8, p.highlight()),
             ));
             if toggle
-                .on_hover_text(label)
+                .hover_hint(label)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
@@ -653,7 +654,7 @@ impl LibraryPanel {
                             );
                         }
                         if !peeking {
-                            response.on_hover_text(format!(
+                            response.hover_hint(format!(
                                 "{}\nHold Space for Quick Peek\nCtrl/⌘-click to select · Right-click for actions",
                                 path.display()
                             ));

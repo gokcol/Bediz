@@ -39,7 +39,6 @@ thread_local! {
     static TEXT_CACHE: RefCell<TextCache> = RefCell::new(TextCache::default());
 }
 
-#[derive(Clone, PartialEq, Eq)]
 struct TextKey {
     text: String,
     font_size: u32,
@@ -47,6 +46,8 @@ struct TextKey {
     size: [u32; 2],
     number: u32,
     style: crate::text_style::TextStyle,
+    runs: Vec<crate::rich_text::TextRun>,
+    ink: Option<Color32>,
     callout_style: crate::callout_style::CalloutStyle,
 }
 
@@ -58,6 +59,8 @@ impl TextKey {
             && self.font_size == annotation.font_size.to_bits()
             && self.kind == Self::kind(annotation)
             && self.size == Self::size(annotation)
+            && self.runs == annotation.text_runs
+            && self.ink.is_none_or(|ink| ink == ink_color(annotation))
             && self.number
                 == if annotation.kind == AnnotationKind::Step {
                     annotation.step_number
@@ -70,6 +73,8 @@ impl TextKey {
         Self {
             text: annotation.text.clone(),
             style: annotation.text_style.clone(),
+            runs: annotation.text_runs.clone(),
+            ink: baked_text_ink(annotation),
             callout_style: annotation.callout_style,
             font_size: annotation.font_size.to_bits(),
             kind: Self::kind(annotation),
@@ -105,9 +110,40 @@ struct TextRaster {
     bounds: Rect,
     offset: Vec2,
     size: [usize; 2],
-    // White glyph coverage; color is applied when compositing/painting. Keeping
-    // alpha alone makes changing annotation color cheap and keeps caches small.
-    alpha: Vec<u8>,
+    pixels: TextPixels,
+}
+
+// A single-ink annotation only needs one coverage byte per pixel. Keep that
+// fast path even when the annotation contains multiple fonts or weights.
+#[derive(Debug, PartialEq)]
+enum TextPixels {
+    Mask(Vec<u8>),
+    // Premultiplied RGBA, so interpolating across glyph edges preserves hue.
+    Color(RgbaImage),
+}
+
+impl TextPixels {
+    fn new(annotation: &Annotation, [w, h]: [usize; 2]) -> Self {
+        if baked_text_ink(annotation).is_some() {
+            Self::Color(RgbaImage::new(w as u32, h as u32))
+        } else {
+            Self::Mask(vec![0; w * h])
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Mask(alpha) => alpha.len(),
+            Self::Color(image) => image.as_raw().len(),
+        }
+    }
+
+    fn tint(&self, annotation: &Annotation) -> Color32 {
+        match self {
+            Self::Mask(_) => ink_color(annotation),
+            Self::Color(_) => Color32::WHITE,
+        }
+    }
 }
 
 struct CachedText {
@@ -176,7 +212,12 @@ fn text_raster(annotation: &Annotation) -> Result<Arc<TextRaster>, String> {
             return raster;
         }
         let raster = build_text_raster(annotation).map(Arc::new);
-        let bytes = annotation.text.len() + raster.as_ref().map_or(0, |raster| raster.alpha.len());
+        let bytes = annotation.text.len()
+            + annotation.text_run_bytes()
+            + raster.as_ref().map_or(0, |raster| raster.pixels.bytes());
+        if bytes > MAX_TEXT_CACHE_BYTES {
+            return raster;
+        }
         while cache.bytes + bytes > MAX_TEXT_CACHE_BYTES
             || cache.entries.len() >= MAX_TEXT_CACHE_ENTRIES
         {
@@ -226,6 +267,19 @@ fn text_ink(annotation: &Annotation) -> [u8; 4] {
     }
 }
 
+fn ink_color(annotation: &Annotation) -> Color32 {
+    let [r, g, b, a] = text_ink(annotation);
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+fn baked_text_ink(annotation: &Annotation) -> Option<Color32> {
+    annotation
+        .text_runs
+        .iter()
+        .any(|r| r.color.is_some())
+        .then(|| ink_color(annotation))
+}
+
 fn has_text(annotation: &Annotation) -> bool {
     matches!(
         annotation.kind,
@@ -236,11 +290,11 @@ fn has_text(annotation: &Annotation) -> bool {
 fn text_layout(
     fonts: &mut egui::epaint::text::Fonts,
     annotation: &Annotation,
-) -> Result<(Arc<egui::Galley>, Vec2), String> {
+) -> Result<(Arc<egui::Galley>, Vec2, f32), String> {
     if annotation.kind == AnnotationKind::Text {
         let galley = styled_layout(fonts, annotation, annotation.font_size, f32::INFINITY);
         let shift = -galley.rect.min.to_vec2();
-        return Ok((galley, shift));
+        return Ok((galley, shift, annotation.font_size));
     }
     let original_body = Rect::from_two_pos(pos(annotation.start), pos(annotation.end));
     let body = if annotation.kind == AnnotationKind::Callout {
@@ -268,6 +322,7 @@ fn text_layout(
                 Color32::WHITE,
             ),
             Vec2::ZERO,
+            1.,
         ));
     }
     let text = if step {
@@ -295,7 +350,8 @@ fn text_layout(
         let bounds = galley.rect.union(galley.mesh_bounds);
         bounds.width() <= available.x && bounds.height() <= available.y
     };
-    let mut galley = layout(fonts, desired.max(1.0));
+    let mut fitted_size = desired.max(1.0);
+    let mut galley = layout(fonts, fitted_size);
     if !fits(&galley) {
         let mut low = 1.0;
         let mut high = desired.max(1.0);
@@ -318,11 +374,12 @@ fn text_layout(
                 high = mid;
             }
         }
+        fitted_size = low;
     }
     let bounds = galley.rect.union(galley.mesh_bounds);
     let shift =
         (body.size() - bounds.size()) * 0.5 - bounds.min.to_vec2() + (body.min - original_body.min);
-    Ok((galley, shift))
+    Ok((galley, shift, fitted_size))
 }
 
 /// Metrics from the same layout used by saved and exported annotation text.
@@ -336,22 +393,19 @@ pub(crate) fn editable_text_layout(annotation: &Annotation) -> Result<EditableTe
     FONTS.with_borrow_mut(|fonts| {
         prepare_annotation_font(fonts, annotation);
         fonts.begin_pass(TEXT_ATLAS_SIDE, TEXT_ALPHA);
-        let (galley, shift) = text_layout(fonts, annotation)?;
+        let (galley, shift, font_size) = text_layout(fonts, annotation)?;
         Ok(EditableTextLayout {
             origin: text_anchor(annotation) + shift + galley.rect.min.to_vec2(),
             size: galley.size(),
-            font_size: galley
-                .job
-                .sections
-                .first()
-                .map_or(annotation.font_size, |s| s.format.font_id.size),
+            font_size,
             wrap_width: galley.job.wrap.max_width,
         })
     })
 }
 
 fn prepare_annotation_font(fonts: &mut egui::epaint::text::Fonts, annotation: &Annotation) {
-    if let Some(definitions) = annotation.text_style.with_system_font(fonts.definitions()) {
+    if let Some(definitions) = crate::rich_text::with_system_fonts(annotation, fonts.definitions())
+    {
         *fonts = egui::epaint::text::Fonts::new(TEXT_ATLAS_SIDE, TEXT_ALPHA, definitions);
     }
 }
@@ -362,18 +416,13 @@ fn styled_layout(
     size: f32,
     width: f32,
 ) -> Arc<egui::Galley> {
-    let style = &annotation.text_style;
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width;
-    job.halign = match style.alignment {
-        crate::text_style::Alignment::Left => egui::Align::Min,
-        crate::text_style::Alignment::Center => egui::Align::Center,
-        crate::text_style::Alignment::Right => egui::Align::Max,
-    };
-    job.append(
+    let job = crate::rich_text::layout_job(
+        annotation,
         &annotation.text,
-        0.,
-        style.format(size, Color32::WHITE, fonts.definitions()),
+        size,
+        width,
+        baked_text_ink(annotation).unwrap_or(Color32::WHITE),
+        fonts.definitions(),
     );
     fonts.with_pixels_per_point(1.0).layout_job(job)
 }
@@ -910,7 +959,7 @@ fn annotation_shapes(
                 // Both preview and export use this canonical pixel raster. Host
                 // DPI, editor zoom, and UI theme cannot alter text placement.
                 match text_raster(annotation) {
-                    Ok(raster) if !raster.alpha.is_empty() => {
+                    Ok(raster) if raster.pixels.bytes() != 0 => {
                         let rect = Rect::from_min_size(
                             text_anchor(annotation) + raster.offset,
                             egui::vec2(raster.size[0] as f32, raster.size[1] as f32),
@@ -924,12 +973,7 @@ fn annotation_shapes(
                                     texture.id(),
                                     rect,
                                     Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                    Color32::from_rgba_unmultiplied(
-                                        text_ink(annotation)[0],
-                                        text_ink(annotation)[1],
-                                        text_ink(annotation)[2],
-                                        text_ink(annotation)[3],
-                                    ),
+                                    raster.pixels.tint(annotation),
                                 ));
                             }
                             Err(()) => {
@@ -1668,7 +1712,7 @@ fn paint_text_transformed(
 ) -> Result<(), String> {
     text_path_render::paint_path(overlay, annotation, transform);
     let raster = text_raster(annotation)?;
-    if raster.alpha.is_empty() {
+    if raster.pixels.bytes() == 0 {
         return Ok(());
     }
     let rect = Rect::from_min_size(
@@ -1699,13 +1743,7 @@ fn paint_text_transformed(
             let mut point = tiny_skia::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
             inverse.map_point(&mut point);
             let sample = egui::pos2(point.x, point.y) - rect.min - Vec2::splat(0.5);
-            blend_text_pixel(
-                overlay,
-                x,
-                y,
-                text_ink(annotation),
-                raster_alpha(&raster, sample),
-            );
+            blend_text_pixel(overlay, x, y, raster.sample(sample, text_ink(annotation)));
         }
     }
     Ok(())
@@ -2072,12 +2110,91 @@ fn ink_preview_texture(
     Ok(texture)
 }
 
+impl TextPixels {
+    fn raster_mesh(
+        &mut self,
+        size: [usize; 2],
+        shift: Vec2,
+        mesh: &egui::epaint::Mesh,
+        atlas: &egui::ColorImage,
+    ) {
+        for triangle in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [
+                mesh.vertices[triangle[0] as usize],
+                mesh.vertices[triangle[1] as usize],
+                mesh.vertices[triangle[2] as usize],
+            ];
+            let [pa, pb, pc] = [a.pos + shift, b.pos + shift, c.pos + shift];
+            let bounds = Rect::from_points(&[pa, pb, pc]);
+            let ab = pb - pa;
+            let ac = pc - pa;
+            let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
+            let det = cross(ab, ac);
+            if det.abs() < 0.00001 {
+                continue;
+            }
+            for y in (bounds.min.y.floor().max(0.) as usize)
+                ..(bounds.max.y.ceil().max(0.) as usize).min(size[1])
+            {
+                for x in (bounds.min.x.floor().max(0.) as usize)
+                    ..(bounds.max.x.ceil().max(0.) as usize).min(size[0])
+                {
+                    let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5) - pa;
+                    let u = cross(p, ac) / det;
+                    let v = cross(ab, p) / det;
+                    if u < -0.0001 || v < -0.0001 || u + v > 1.0001 {
+                        continue;
+                    }
+
+                    let coverage = if a.uv == Pos2::ZERO && b.uv == Pos2::ZERO && c.uv == Pos2::ZERO
+                    {
+                        255
+                    } else {
+                        let sample =
+                            a.uv + (b.uv - a.uv) * u + (c.uv - a.uv) * v - Vec2::splat(0.5);
+                        (sample_alpha(atlas, sample) * 255.).round() as u8
+                    };
+                    // Glyph vertices share a color. Underline triangles can
+                    // include transparent vertices along their outer edges.
+                    let ink = if a.color == b.color && a.color == c.color {
+                        a.color
+                    } else {
+                        let mix = |i: usize| {
+                            let base = f32::from(a.color[i]);
+                            (base
+                                + (f32::from(b.color[i]) - base) * u
+                                + (f32::from(c.color[i]) - base) * v)
+                                .round() as u8
+                        };
+                        Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3))
+                    }
+                    .gamma_multiply_u8(coverage);
+                    // Both triangles of a glyph can cover their shared edge.
+                    // Count that coverage only once.
+                    match self {
+                        Self::Mask(alpha) => {
+                            let pixel = &mut alpha[y * size[0] + x];
+                            *pixel = (*pixel).max(ink.a());
+                        }
+                        Self::Color(image) => {
+                            let pixel = image.get_pixel_mut(x as u32, y as u32);
+                            if ink.a() >= pixel[3] {
+                                *pixel = image::Rgba(ink.to_array());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn build_text_raster(annotation: &Annotation) -> Result<TextRaster, String> {
     FONTS.with_borrow_mut(|fonts| {
         prepare_annotation_font(fonts, annotation);
         fonts.begin_pass(TEXT_ATLAS_SIDE, TEXT_ALPHA);
         if annotation.kind == AnnotationKind::Text && annotation.text_style.path.is_some() { return text_path_render::raster(fonts, annotation); }
-        let (galley, shift) = text_layout(fonts, annotation)?;
+        let (galley, shift, _) = text_layout(fonts, annotation)?;
         // egui reuses occupied atlas slots if a single layout overflows. Detect
         // it before reading any texels, rather than exporting corrupted glyphs.
         if fonts.font_atlas_fill_ratio() >= 1.0 {
@@ -2085,7 +2202,7 @@ fn build_text_raster(annotation: &Annotation) -> Result<TextRaster, String> {
         }
         let bounds = galley.rect.union(galley.mesh_bounds).translate(shift);
         if !galley.mesh_bounds.is_positive() {
-            return Ok(TextRaster { bounds, offset: Vec2::ZERO, size: [0, 0], alpha: Vec::new() });
+            return Ok(TextRaster { bounds, offset: Vec2::ZERO, size: [0, 0], pixels: TextPixels::Mask(Vec::new()) });
         }
         let offset = galley.mesh_bounds.min.floor().to_vec2();
         let extent = galley.mesh_bounds.max.ceil().to_vec2() - offset;
@@ -2094,39 +2211,20 @@ fn build_text_raster(annotation: &Annotation) -> Result<TextRaster, String> {
             || size[0].saturating_mul(size[1]) > MAX_TEXT_RASTER_PIXELS {
             return Err("This text annotation is too large to render. Reduce its font size or split it into shorter annotations.".into());
         }
-        let mut alpha = vec![0_u8; size[0] * size[1]];
+        let mut pixels = TextPixels::new(annotation, size);
         let atlas = fonts.texture_atlas().image();
+        let simple = galley.job.sections.iter().all(|section| {
+            !section.format.italics && section.format.underline.is_empty()
+        });
         for row in &galley.rows {
-            if annotation.text_style.italic || annotation.text_style.underline {
-                let mesh = &row.visuals.mesh;
-                let shift = row.pos.to_vec2() - offset;
-                for triangle in mesh.indices.chunks_exact(3) {
-                    let a = mesh.vertices[triangle[0] as usize];
-                    let b = mesh.vertices[triangle[1] as usize];
-                    let c = mesh.vertices[triangle[2] as usize];
-                    let pa = a.pos + shift; let pb = b.pos + shift; let pc = c.pos + shift;
-                    let bounds = Rect::from_points(&[pa,pb,pc]);
-                    let ab = pb-pa; let ac = pc-pa;
-                    let cross = |u: Vec2, v: Vec2| u.x*v.y-u.y*v.x;
-                    let det = cross(ab,ac);
-                    if det.abs() < 0.00001 { continue; }
-                    for y in (bounds.min.y.floor().max(0.) as usize)..(bounds.max.y.ceil().max(0.) as usize).min(size[1]) {
-                        for x in (bounds.min.x.floor().max(0.) as usize)..(bounds.max.x.ceil().max(0.) as usize).min(size[0]) {
-                            let p = egui::pos2(x as f32+0.5,y as f32+0.5)-pa;
-                            let u = cross(p,ac)/det; let v = cross(ab,p)/det;
-                            if u < -0.0001 || v < -0.0001 || u+v > 1.0001 { continue; }
-                            let sample = a.uv + (b.uv-a.uv)*u + (c.uv-a.uv)*v - Vec2::splat(0.5);
-                            let coverage = if a.uv == Pos2::ZERO && b.uv == Pos2::ZERO && c.uv == Pos2::ZERO { 255 } else { (sample_alpha(atlas,sample)*255.).round() as u8 };
-                            alpha[y*size[0]+x] = alpha[y*size[0]+x].max(coverage);
-                        }
-                    }
-                }
+            let shift = row.pos.to_vec2() - offset;
+            let (true, TextPixels::Mask(alpha)) = (simple, &mut pixels) else {
+                pixels.raster_mesh(size, shift, &row.visuals.mesh, atlas);
                 continue;
-            }
+            };
             let vertices = &row.visuals.mesh.vertices[row.visuals.glyph_vertex_range.clone()];
             // Plain egui glyphs are TL, TR, BL, BR quads with texel-space UVs.
             for quad in vertices.chunks_exact(4) {
-                let shift = row.pos.to_vec2() - offset;
                 let rect = Rect::from_min_max(quad[0].pos + shift, quad[3].pos + shift);
                 let uv = Rect::from_min_max(quad[0].uv, quad[3].uv);
                 let left = rect.min.x.floor().max(0.0) as usize;
@@ -2146,7 +2244,7 @@ fn build_text_raster(annotation: &Annotation) -> Result<TextRaster, String> {
                 }
             }
         }
-        Ok(TextRaster { bounds, offset: offset + shift, size, alpha })
+        Ok(TextRaster { bounds, offset: offset + shift, size, pixels })
     })
 }
 
@@ -2175,23 +2273,15 @@ fn preview_texture(
         return Ok(texture);
     }
     let limit = ctx.input(|input| input.max_texture_side).max(1);
-    let (size, alpha) = if raster.size[0].max(raster.size[1]) > limit {
+    let size = if raster.size[0].max(raster.size[1]) > limit {
         let scale = limit as f32 / raster.size[0].max(raster.size[1]) as f32;
-        let width = ((raster.size[0] as f32 * scale).floor() as u32).max(1);
-        let height = ((raster.size[1] as f32 * scale).floor() as u32).max(1);
-        let image = image::GrayImage::from_raw(
-            raster.size[0] as u32,
-            raster.size[1] as u32,
-            raster.alpha.clone(),
-        )
-        .expect("text raster dimensions match its alpha buffer");
-        let image =
-            image::imageops::resize(&image, width, height, image::imageops::FilterType::Triangle);
-        ([width as usize, height as usize], image.into_raw())
+        raster
+            .size
+            .map(|side| ((side as f32 * scale).floor() as usize).max(1))
     } else {
-        (raster.size, raster.alpha.clone())
+        raster.size
     };
-    let bytes = alpha.len() * 4 + annotation.text.len();
+    let bytes = size[0] * size[1] * 4 + annotation.text.len() + annotation.text_run_bytes();
     while cache.bytes + bytes > MAX_PREVIEW_CACHE_BYTES
         || cache.entries.len() >= MAX_TEXT_CACHE_ENTRIES
     {
@@ -2203,10 +2293,42 @@ fn preview_texture(
         let entry = cache.entries.remove(index).expect("cache position exists");
         cache.bytes -= entry.bytes;
     }
-    let image = egui::ColorImage::new(
-        size,
-        alpha.into_iter().map(Color32::from_white_alpha).collect(),
-    );
+    use image::imageops::{FilterType, resize};
+    let [width, height] = size.map(|s| s as u32);
+    let image = match &raster.pixels {
+        TextPixels::Mask(alpha) => {
+            let resized;
+            let data = if size == raster.size {
+                alpha.as_slice()
+            } else {
+                let source = image::ImageBuffer::<image::Luma<u8>, _>::from_raw(
+                    raster.size[0] as u32,
+                    raster.size[1] as u32,
+                    alpha.as_slice(),
+                )
+                .expect("text raster dimensions match its alpha buffer");
+                resized = resize(&source, width, height, FilterType::Triangle);
+                resized.as_raw()
+            };
+            egui::ColorImage::new(
+                size,
+                data.iter()
+                    .copied()
+                    .map(Color32::from_white_alpha)
+                    .collect(),
+            )
+        }
+        TextPixels::Color(image) => {
+            let resized;
+            let data = if size == raster.size {
+                image
+            } else {
+                resized = resize(image, width, height, FilterType::Triangle);
+                &resized
+            };
+            egui::ColorImage::from_rgba_premultiplied(size, data.as_raw())
+        }
+    };
     let texture = ctx.load_texture("annotation text", image, egui::TextureOptions::LINEAR);
     cache.bytes += bytes;
     cache.entries.push_front(PreviewText {
@@ -2236,40 +2358,57 @@ fn paint_text(overlay: &mut Pixmap, annotation: &Annotation) -> Result<(), Strin
                 continue;
             }
             let sample = p - rect.min - Vec2::splat(0.5);
-            let coverage = raster_alpha(&raster, sample);
-            blend_text_pixel(overlay, x, y, text_ink(annotation), coverage);
+            blend_text_pixel(overlay, x, y, raster.sample(sample, text_ink(annotation)));
         }
     }
     Ok(())
 }
 
-fn raster_alpha(raster: &TextRaster, point: Vec2) -> f32 {
-    let x = point.x.floor() as i32;
-    let y = point.y.floor() as i32;
-    let fx = point.x - point.x.floor();
-    let fy = point.y - point.y.floor();
-    let get = |x: i32, y: i32| {
-        if x < 0 || y < 0 || x as usize >= raster.size[0] || y as usize >= raster.size[1] {
-            0.0
-        } else {
-            f32::from(raster.alpha[y as usize * raster.size[0] + x as usize]) / 255.0
+impl TextRaster {
+    fn sample(&self, point: Vec2, mut ink: [u8; 4]) -> [u8; 4] {
+        match &self.pixels {
+            TextPixels::Mask(mask) => {
+                let coverage = sample_coverage(self.size, point, |i| mask[i]);
+                ink[3] = (f32::from(ink[3]) * coverage).round() as u8;
+                ink
+            }
+            TextPixels::Color(image) => {
+                let x = point.x.floor() as i32;
+                let y = point.y.floor() as i32;
+                let fx = point.x - point.x.floor();
+                let fy = point.y - point.y.floor();
+                let get = |x: i32, y: i32| {
+                    if x < 0 || y < 0 || x as usize >= self.size[0] || y as usize >= self.size[1] {
+                        return Color32::TRANSPARENT;
+                    }
+                    let [r, g, b, a] = image.get_pixel(x as u32, y as u32).0;
+                    Color32::from_rgba_premultiplied(r, g, b, a)
+                };
+                if fx == 0. && fy == 0. {
+                    return get(x, y).to_srgba_unmultiplied();
+                }
+                let top = get(x, y).lerp_to_gamma(get(x + 1, y), fx);
+                let bottom = get(x, y + 1).lerp_to_gamma(get(x + 1, y + 1), fx);
+                top.lerp_to_gamma(bottom, fy).to_srgba_unmultiplied()
+            }
         }
-    };
-    let top = get(x, y) * (1.0 - fx) + get(x + 1, y) * fx;
-    let bottom = get(x, y + 1) * (1.0 - fx) + get(x + 1, y + 1) * fx;
-    top * (1.0 - fy) + bottom * fy
+    }
 }
 
 fn sample_alpha(atlas: &egui::ColorImage, point: Pos2) -> f32 {
+    sample_coverage(atlas.size, point.to_vec2(), |i| atlas.pixels[i].a())
+}
+
+fn sample_coverage(size: [usize; 2], point: Vec2, alpha: impl Fn(usize) -> u8) -> f32 {
     let x = point.x.floor() as i32;
     let y = point.y.floor() as i32;
     let fx = point.x - point.x.floor();
     let fy = point.y - point.y.floor();
     let get = |x: i32, y: i32| {
-        if x < 0 || y < 0 || x as usize >= atlas.size[0] || y as usize >= atlas.size[1] {
+        if x < 0 || y < 0 || x as usize >= size[0] || y as usize >= size[1] {
             0.0
         } else {
-            f32::from(atlas.pixels[y as usize * atlas.size[0] + x as usize].a()) / 255.0
+            f32::from(alpha(y as usize * size[0] + x as usize)) / 255.0
         }
     };
     let top = get(x, y) * (1.0 - fx) + get(x + 1, y) * fx;
@@ -2277,8 +2416,8 @@ fn sample_alpha(atlas: &egui::ColorImage, point: Pos2) -> f32 {
     top * (1.0 - fy) + bottom * fy
 }
 
-fn blend_text_pixel(overlay: &mut Pixmap, x: u32, y: u32, color: [u8; 4], coverage: f32) {
-    let alpha = (f32::from(color[3]) * coverage).round() as u8;
+fn blend_text_pixel(overlay: &mut Pixmap, x: u32, y: u32, color: [u8; 4]) {
+    let alpha = color[3];
     if alpha == 0 {
         return;
     }
@@ -2373,6 +2512,7 @@ mod tests {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            text_runs: Vec::new(),
             text_style: Default::default(),
             callout_style: Default::default(),
             pixel_mask: None,
@@ -2930,13 +3070,148 @@ mod tests {
         for (x, y, pixel) in output.enumerate_pixels() {
             let point = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
             let expected = if rectangle.contains(point) {
-                (raster_alpha(&raster, point - rectangle.min - Vec2::splat(0.5)) * 255.0).round()
-                    as u8
+                raster.sample(point - rectangle.min - Vec2::splat(0.5), [255; 4])[3]
             } else {
                 0
             };
             assert_eq!(pixel[3], expected);
         }
+    }
+
+    #[test]
+    fn rich_text_keeps_its_colors_in_preview_export_and_thumbnails() {
+        let mut text = annotation(AnnotationKind::Text, [10., 10.], [10., 10.]);
+        text.text = "İki  Blue".into();
+        text.color = [0, 0, 255, 255];
+        text.text_runs.push(crate::rich_text::TextRun {
+            start: 0,
+            end: 3,
+            color: Some([255, 0, 0, 160]),
+            size: Some(44.),
+            face: Some(crate::text_style::FontFace::Lato),
+            bold: Some(true),
+            italic: Some(true),
+            underline: Some(true),
+        });
+        let mut doc = document(vec![text]);
+        doc.image = Arc::new(RgbaImage::new(300, 200));
+        let text = &doc.annotations[0];
+        let raster = text_raster(text).unwrap();
+        let TextPixels::Color(color) = &raster.pixels else {
+            panic!("Different ink colors require an RGBA texture");
+        };
+        let ctx = egui::Context::default();
+        let frame = ctx.run(egui::RawInput::default(), |ctx| {
+            paint_document_annotations(
+                &ctx.layer_painter(egui::LayerId::background()),
+                &doc,
+                Pos2::ZERO,
+                1.,
+            );
+        });
+        let mesh = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .unwrap();
+        assert!(mesh.vertices.iter().all(|v| v.color == Color32::WHITE));
+        let (_, delta) = frame
+            .textures_delta
+            .set
+            .iter()
+            .find(|(id, _)| *id == mesh.texture_id)
+            .unwrap();
+        let egui::ImageData::Color(texture) = &delta.image;
+        assert!(
+            texture
+                .pixels
+                .iter()
+                .zip(color.pixels())
+                .all(|(p, q)| p.to_array() == q.0)
+        );
+
+        for image in [flatten(&doc).unwrap(), thumbnail(&doc, 150, 100).unwrap()] {
+            let red = image
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p[0] > 220 && p[3] > 50)
+                .map(|(x, _, p)| {
+                    assert!(p[3] <= 160);
+                    x
+                })
+                .max()
+                .expect("selected word in red");
+            let blue = image
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p[2] > 220 && p[3] > 50)
+                .map(|(x, _, _)| x)
+                .min()
+                .expect("remaining word in blue");
+            assert!(red < blue);
+        }
+    }
+
+    #[test]
+    fn rich_text_cache_and_bounds_track_style_edits_and_reuse_masks() {
+        let mut text = annotation(AnnotationKind::Text, [10., 10.], [10., 10.]);
+        text.text = "ABC xyz".into();
+        let before = annotation_bounds(&text);
+        text.text_runs.push(crate::rich_text::TextRun {
+            start: 0,
+            end: 3,
+            size: Some(52.),
+            bold: Some(true),
+            ..Default::default()
+        });
+        let larger = annotation_bounds(&text);
+        assert!(larger.width() > before.width() && larger.height() > before.height());
+        assert_eq!(
+            editable_text_layout(&text).unwrap().font_size,
+            text.font_size
+        );
+        let single_ink = text_raster(&text).unwrap();
+        assert!(matches!(single_ink.pixels, TextPixels::Mask(_)));
+        text.color = [10, 200, 60, 255];
+        assert!(Arc::ptr_eq(&single_ink, &text_raster(&text).unwrap()));
+        text.text_runs[0].color = Some([0, 50, 190, 255]);
+        let mixed = text_raster(&text).unwrap();
+        text.color = [210, 50, 0, 255];
+        let new_base = text_raster(&text).unwrap();
+        assert_ne!(mixed.pixels, new_base.pixels);
+        text.text_runs[0].color = Some([10, 200, 60, 255]);
+        assert_ne!(new_base.pixels, text_raster(&text).unwrap().pixels);
+    }
+
+    #[test]
+    fn rich_text_callout_scales_all_runs_relative_to_the_fitted_base_size() {
+        let mut a = annotation(AnnotationKind::Callout, [10., 20.], [170., 80.]);
+        a.text = "Title example".into();
+        a.text_color = [0, 0, 255, 255];
+        a.text_runs.push(crate::rich_text::TextRun {
+            start: 0,
+            end: 5,
+            size: Some(72.),
+            color: Some([255, 0, 0, 255]),
+            ..Default::default()
+        });
+        let metrics = editable_text_layout(&a).unwrap();
+        assert!(metrics.font_size < a.font_size);
+        let body = crate::callout_style::text_body(&a);
+        assert!(body.contains_rect(Rect::from_min_size(metrics.origin, metrics.size)));
+        FONTS.with_borrow_mut(|fonts| {
+            let (galley, _, _) = text_layout(fonts, &a).unwrap();
+            assert_eq!(
+                galley.job.sections[1].format.font_id.size,
+                metrics.font_size
+            );
+            assert!(
+                (galley.job.sections[0].format.font_id.size - metrics.font_size * 3.).abs() < 0.01
+            );
+            assert_eq!(galley.job.sections[0].format.color, Color32::RED);
+            assert_eq!(galley.job.sections[1].format.color, Color32::BLUE);
+        });
     }
 
     #[test]

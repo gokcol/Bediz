@@ -1,6 +1,7 @@
 //! Calico welcome and compact native shortcut guide.
 use crate::appearance::{self, Icon, Palette, TileTone};
 use crate::dialogs;
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 
 pub const VERSION: u8 = 2;
@@ -141,7 +142,7 @@ fn welcome_header(ui: &mut egui::Ui, width: f32, palette: Palette) -> egui::Inne
                 close.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close dialog")
                 });
-                close.on_hover_text("Close").clicked()
+                close.hover_hint("Close").clicked()
             })
             .inner
         })
@@ -322,6 +323,7 @@ fn shortcuts(ui: &mut egui::Ui) {
                         format!("{key} + A"),
                         "Select all in the focused image or collection",
                     ),
+                    (format!("{key} + Shift + A"), "Select all annotations"),
                     (format!("{key} + Z / Shift + Z"), "Undo / redo"),
                     (
                         "Delete / Backspace".into(),

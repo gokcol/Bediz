@@ -1,12 +1,19 @@
 use super::*;
 use crate::appearance::{self, Icon as DialogIcon, TileTone, WorkspaceStyle};
 use crate::dialogs::{self, Dialog};
+use crate::storage::EditorDock;
+
+#[path = "editor_dock.rs"]
+pub(super) mod dock;
 
 const SELECT_HINT: &str =
     "Click an object · Shift-click to add · Drag a region from the image or its margin";
 
-fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, hint: &str) {
+fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, hint: &str, selected: bool) {
     ui.label(hint);
+    if selected && !matches!(tool, Tool::Area | Tool::Stamp) {
+        ui.label("Click again to return to Select.");
+    }
     if tool.draws_annotation() {
         ui.label("Click existing artwork to select it.");
         ui.weak(if tool.places_on_click() {
@@ -53,13 +60,17 @@ fn tool_face(
     label: &str,
     selected: bool,
     day_ink: Color32,
+    in_dock: bool,
 ) -> (Pos2, Color32) {
     let style = appearance::workspace(ui.ctx());
     let p = appearance::palette(ui.ctx());
-    let solid = selected && style == WorkspaceStyle::NightStudio;
+    let solid = !in_dock && selected && style == WorkspaceStyle::NightStudio;
     let painter = ui.painter();
     if selected || response.hovered() || response.is_pointer_button_down_on() {
-        let fill = if solid {
+        let fill = if in_dock {
+            p.surface
+                .lerp_to_gamma(day_ink, if selected { 0.16 } else { 0.09 })
+        } else if solid {
             p.highlight()
         } else if selected {
             p.cream
@@ -67,6 +78,14 @@ fn tool_face(
             p.surface.lerp_to_gamma(p.highlight(), 0.10)
         };
         painter.rect_filled(rect, 8, fill);
+        if in_dock && selected {
+            painter.rect_stroke(
+                rect,
+                8,
+                Stroke::new(1., day_ink.gamma_multiply(0.26)),
+                StrokeKind::Inside,
+            );
+        }
     }
     if response.has_focus() {
         painter.rect_stroke(
@@ -80,7 +99,7 @@ fn tool_face(
     if response.is_pointer_button_down_on() {
         center.y += 0.75;
     }
-    if style == WorkspaceStyle::Daylight {
+    if !in_dock && style == WorkspaceStyle::Daylight {
         let color = if selected { p.highlight() } else { p.muted };
         let mut job = egui::text::LayoutJob::simple_singleline(
             label.into(),
@@ -93,7 +112,9 @@ fn tool_face(
         painter.galley(center + Vec2::new(0., 12.) - text.size() * 0.5, text, color);
         center.y -= 8.;
     }
-    let ink = if solid {
+    let ink = if in_dock {
+        day_ink
+    } else if solid {
         p.on_highlight()
     } else if selected {
         p.highlight()
@@ -112,6 +133,7 @@ fn tool_button(
     label: &str,
     selected: bool,
     size: Vec2,
+    in_dock: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
@@ -130,8 +152,15 @@ fn tool_button(
             label,
             selected,
             toolbar_ink(ui.ctx(), tool),
+            in_dock,
         );
-        paint_tool_icon_sized(ui.painter(), center, tool, ink, 19.);
+        paint_tool_icon_sized(
+            ui.painter(),
+            center,
+            tool,
+            ink,
+            if in_dock { 21. } else { 19. },
+        );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -192,7 +221,7 @@ fn tool_menu_row(ui: &mut egui::Ui, tool: Tool, label: &str, hint: &str, selecte
         appearance::palette(ui.ctx()).ink,
     );
     response
-        .on_hover_ui(|ui| show_tool_hint(ui, tool, hint))
+        .hover_hint_ui(|ui| show_tool_hint(ui, tool, hint, selected))
         .clicked()
 }
 
@@ -383,12 +412,36 @@ impl EditorState {
         std::mem::take(&mut self.toolbar_changed)
             .then(|| (self.toolbar_pins.clone(), self.toolbar_order.clone()))
     }
+    // Only explicit toolbar clicks toggle a tool. Commands such as applying
+    // a sampled color must still be able to activate a tool unconditionally.
+    fn click_toolbar_tool(
+        &mut self,
+        tool: Tool,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        // Stamps also serves as the shortcut to reopen a hidden gallery.
+        let reopen_gallery = tool == Tool::Stamp
+            && (!self.inspector.preferences.expanded
+                || !self.inspector.is(InspectorPanel::Styles)
+                || self.style_kind(document) != Some(AnnotationKind::Stamp));
+        let target = if tool == self.tool && !reopen_gallery {
+            Tool::Area
+        } else {
+            tool
+        };
+        self.choose_tool(target, document, history);
+    }
+
     pub(super) fn choose_tool(
         &mut self,
         tool: Tool,
         document: &mut Document,
         history: &mut EditHistory,
     ) {
+        if tool == Tool::Stamp && self.tool != Tool::Stamp {
+            self.stamps.start_placement();
+        }
         if tool == Tool::Area && matches!(self.tool, Tool::Area | Tool::Select) {
             self.focus_canvas = true;
             return;
@@ -430,6 +483,7 @@ impl EditorState {
         self.deselect_pixels();
         self.activate_tool(tool);
         if matches!(tool, Tool::Area | Tool::Select) {
+            self.focus_text = false;
             self.focus_canvas = true;
         }
         if matches!(tool, Tool::Crop | Tool::Stamp | Tool::CutOut | Tool::Blur) {
@@ -446,18 +500,26 @@ impl EditorState {
         }
     }
 
-    /// Give pointer events to either the tools or the canvas, even when
-    /// selecting pixels from outside the image. The floating strip has its own
-    /// space below the image and never obscures an annotation.
+    /// Classic panels reserve space before the inspector. Docks are painted
+    /// inside the remaining workspace, with their own hit-test layer.
     pub fn workspace_tools(
         &mut self,
         ui: &mut egui::Ui,
         document: &mut Document,
         history: &mut EditHistory,
+        mode: EditorDock,
+        position: dock::Placement,
     ) {
+        self.dock.prepare(mode, position, ui.is_enabled());
+        if mode != EditorDock::Classic {
+            return;
+        }
         let style = appearance::workspace(ui.ctx());
         let p = appearance::palette(ui.ctx());
-        let enabled = !self.has_modal();
+        // While typing, the active drawing tool can finish the edit. Other
+        // dialogs and background jobs still lock the entire toolbar.
+        let enabled =
+            !self.blocks_capture() && (self.text_dialog.is_none() || self.tool.draws_annotation());
         let keep = !self.has_dialog();
         let count = self.toolbar_pins.len() + 2;
         let mut draw = |ui: &mut egui::Ui| {
@@ -527,14 +589,24 @@ impl EditorState {
         document: &mut Document,
         history: &mut EditHistory,
     ) {
+        self.toolbar_contents(ui, document, history, None);
+    }
+
+    fn toolbar_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        history: &mut EditHistory,
+        dock: Option<dock::Layout>,
+    ) {
         let tools = self.tools();
         let style = appearance::workspace(ui.ctx());
-        let vertical = style == WorkspaceStyle::Linen;
-        let labeled = style == WorkspaceStyle::Daylight;
+        let vertical = dock.map_or(style == WorkspaceStyle::Linen, |d| d.vertical());
+        let labeled = dock.is_none() && style == WorkspaceStyle::Daylight;
         let size = if labeled {
             Vec2::new(60., 44.)
         } else {
-            Vec2::splat(38.)
+            Vec2::splat(dock.map_or(38., |d| d.side))
         };
         let (extent, side, gap) = if vertical {
             (ui.available_height(), size.y, ui.spacing().item_spacing.y)
@@ -545,8 +617,8 @@ impl EditorState {
         // hidden pin, even after resizing the window or changing interface size.
         let step = side + gap;
         let capacity = ((extent + gap) / step).floor() as usize;
-        let capacity = capacity.saturating_sub(2);
-        let visible: Vec<_> = self
+        let capacity = dock.map_or(capacity.saturating_sub(2), |d| d.pins);
+        let mut visible: Vec<_> = self
             .toolbar_pins
             .iter()
             .filter_map(|p| tools.iter().find(|(_, l, _)| l == p))
@@ -557,42 +629,52 @@ impl EditorState {
             let strip = step * (visible.len() + 1) as f32;
             ui.add_space(((extent - strip) * 0.5 - inspector_panel::TOGGLE_WIDTH).clamp(0., 160.));
         }
+        let editing = self.text_dialog.is_some();
+        let active = self.tool;
+        let selected = |tool| tool == active || (tool == Tool::Area && active == Tool::Select);
+        // Keep a tool chosen from More in reach, including Text while editing.
+        // This only changes the last visible slot, never the saved pin order.
+        if dock.is_some()
+            && !visible.iter().any(|(t, _, _)| selected(*t))
+            && let Some(&entry) = tools.iter().find(|(t, _, _)| selected(*t))
+            && let Some(last) = visible.last_mut()
+        {
+            *last = entry;
+        }
         for &(tool, label, hint) in &visible {
-            if tool_button(
-                ui,
-                tool,
-                label,
-                tool == self.tool || (tool == Tool::Area && self.tool == Tool::Select),
-                size,
-            )
-            .on_hover_ui(|ui| {
-                if !labeled {
-                    ui.strong(label);
-                }
-                show_tool_hint(ui, tool, hint);
-            })
-            .clicked()
+            if ui
+                .add_enabled(!editing || selected(tool), |ui: &mut egui::Ui| {
+                    tool_button(ui, tool, label, selected(tool), size, dock.is_some())
+                })
+                .hover_hint_ui(|ui| {
+                    if !labeled {
+                        ui.strong(label);
+                    }
+                    show_tool_hint(ui, tool, hint, selected(tool));
+                })
+                .clicked()
             {
-                self.choose_tool(tool, document, history);
+                self.click_toolbar_tool(tool, document, history);
             }
         }
-        let hidden_active = !visible
-            .iter()
-            .any(|(t, _, _)| *t == self.tool || (*t == Tool::Area && self.tool == Tool::Select));
+        let hidden_active = !visible.iter().any(|(t, _, _)| selected(*t));
+        if editing && !hidden_active {
+            ui.disable();
+        }
         let (rect, overflow) = ui.allocate_exact_size(size, Sense::click());
         overflow.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More tools")
         });
         let popup_open =
             egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&overflow));
-        let selected = hidden_active || popup_open;
         let (center, ink) = tool_face(
             ui,
             &overflow,
             rect,
             "More",
-            selected,
+            hidden_active || popup_open,
             appearance::palette(ui.ctx()).muted,
+            dock.is_some(),
         );
         for offset in [-6., 0., 6.] {
             ui.painter()
@@ -600,12 +682,19 @@ impl EditorState {
         }
         let overflow = overflow
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("More tools · Customize toolbar");
-        let align = match style {
-            WorkspaceStyle::Daylight => egui::emath::RectAlign::BOTTOM_END,
-            WorkspaceStyle::NightStudio => egui::emath::RectAlign::TOP_END,
-            WorkspaceStyle::Linen => egui::emath::RectAlign::RIGHT_END,
-        };
+            .hover_hint(if editing {
+                "Finish editing and return to Select"
+            } else {
+                "More tools · Customize toolbar"
+            });
+        let align = dock.map_or_else(
+            || match style {
+                WorkspaceStyle::Daylight => egui::emath::RectAlign::BOTTOM_END,
+                WorkspaceStyle::NightStudio => egui::emath::RectAlign::TOP_END,
+                WorkspaceStyle::Linen => egui::emath::RectAlign::RIGHT_END,
+            },
+            |d| d.popup_align(),
+        );
         egui::Popup::menu(&overflow).align(align).show(|ui| {
             ui.set_width(206.);
             ui.spacing_mut().item_spacing.y = 1.;
@@ -613,7 +702,7 @@ impl EditorState {
                 .id_salt("additional-tools")
                 .max_height((ui.ctx().content_rect().height() - 108.).clamp(100., 680.))
                 .show(ui, |ui| {
-                    if !self.locked_reference {
+                    if !self.locked_reference && !editing {
                         let target = if self.can_rotate_region() {
                             rotation_ui::Target::Region
                         } else {
@@ -622,21 +711,20 @@ impl EditorState {
                         self.rotation_menu_item(ui, document, target);
                     }
                     for &(tool, label, hint) in &tools {
-                        if visible.iter().any(|(t, _, _)| *t == tool) {
+                        if (editing && !selected(tool))
+                            || visible.iter().any(|(t, _, _)| *t == tool)
+                        {
                             continue;
                         }
-                        if tool_menu_row(
-                            ui,
-                            tool,
-                            label,
-                            hint,
-                            tool == self.tool || (tool == Tool::Area && self.tool == Tool::Select),
-                        ) {
-                            self.choose_tool(tool, document, history);
+                        if tool_menu_row(ui, tool, label, hint, selected(tool)) {
+                            self.click_toolbar_tool(tool, document, history);
                             ui.close();
                         }
                     }
                 });
+            if editing {
+                return;
+            }
             ui.separator();
             if ui
                 .button(egui::RichText::new("Customize toolbar…").size(13.))
@@ -646,13 +734,25 @@ impl EditorState {
                 ui.close();
             }
         });
+        if editing && hidden_active {
+            ui.disable();
+        }
+        let property_size = if dock.is_some() {
+            size
+        } else {
+            Vec2::new(inspector_panel::TOGGLE_WIDTH, 38.)
+        };
         let properties = if labeled {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                inspector_panel::toggle_button(ui, self.inspector.preferences.expanded)
+                inspector_panel::toggle_button(
+                    ui,
+                    self.inspector.preferences.expanded,
+                    property_size,
+                )
             })
             .inner
         } else {
-            inspector_panel::toggle_button(ui, self.inspector.preferences.expanded)
+            inspector_panel::toggle_button(ui, self.inspector.preferences.expanded, property_size)
         };
         if properties.clicked() {
             self.finish_properties(document, history);
@@ -770,6 +870,35 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclicking_a_toolbar_tool_returns_to_select_without_an_edit() {
+        let mut editor = EditorState::default();
+        let mut document = Document {
+            image: std::sync::Arc::new(image::RgbaImage::new(96, 64)),
+            annotations: vec![],
+            geometry: Default::default(),
+        };
+        let initial = document.edit_state();
+        let mut history = EditHistory::new(initial.clone());
+        for (tool, label, _) in editor.tools() {
+            if tool == Tool::Area {
+                continue;
+            }
+            editor.click_toolbar_tool(tool, &mut document, &mut history);
+            assert_eq!(editor.tool, tool, "{label}");
+            editor.click_toolbar_tool(tool, &mut document, &mut history);
+            assert_eq!(editor.tool, Tool::Area, "{label}");
+            assert!(editor.crop.is_none());
+            assert_eq!(initial, document.edit_state());
+            assert!(!history.can_undo());
+        }
+        editor.select_all_image(&mut document, &mut history);
+        let selection = editor.area.unwrap();
+        editor.click_toolbar_tool(Tool::Area, &mut document, &mut history);
+        assert_eq!(editor.area, Some(selection));
+    }
+
     #[test]
     fn compact_toolbar_migration_preserves_order_and_later_customization() {
         let mut editor = EditorState::default();

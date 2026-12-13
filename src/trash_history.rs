@@ -121,7 +121,7 @@ impl MyImageApp {
             return;
         }
         if appearance::action_button(ui, "Undo delete", Icon::Back, enabled, true)
-            .on_hover_text("Restore to the original folder. The system Trash keeps its copy.")
+            .hover_hint("Restore to the original folder. The system Trash keeps its copy.")
             .clicked()
         {
             self.restore_trash(ui.ctx());

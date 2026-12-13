@@ -422,7 +422,7 @@ impl MyImageApp {
                 }
                 if reference.request.editing {
                     ui.monospace(clock(reference.request.available))
-                        .on_hover_text("Uses the layer's current timeline duration.");
+                        .hover_hint("Uses the layer's current timeline duration.");
                 } else {
                     ui.add_enabled(
                         can_send,
@@ -432,7 +432,7 @@ impl MyImageApp {
                             .fixed_decimals(3)
                             .suffix(" s"),
                     )
-                    .on_hover_text("How long the annotations appear in the video");
+                    .hover_hint("How long the annotations appear in the video");
                 }
                 ui.label("Duration");
             });
@@ -445,9 +445,13 @@ impl MyImageApp {
         }
         ui.separator();
         ui.add_enabled_ui(!busy && !reference.confirm_cancel, |ui| {
-            reference
-                .editor
-                .workspace_tools(ui, &mut reference.document, &mut reference.history);
+            reference.editor.workspace_tools(
+                ui,
+                &mut reference.document,
+                &mut reference.history,
+                self.settings.editor_dock,
+                self.settings.editor_dock_position,
+            );
             reference.editor.ui(
                 ui,
                 &mut reference.document,
@@ -455,6 +459,7 @@ impl MyImageApp {
                 &reference.texture,
                 &mut reference.preview,
             );
+            self.settings.editor_dock_position = reference.editor.dock_position();
         });
         if reference.confirm_cancel {
             let modal =

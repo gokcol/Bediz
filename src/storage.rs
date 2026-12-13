@@ -5,6 +5,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Independent of the workspace palette and the user's pinned tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorDock {
+    #[default]
+    Magnetic,
+    Floating,
+    Focus,
+    Classic,
+}
+
+impl EditorDock {
+    pub const ALL: [Self; 4] = [Self::Magnetic, Self::Floating, Self::Focus, Self::Classic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Magnetic => "Magnetic Dock",
+            Self::Floating => "Floating Dock",
+            Self::Focus => "Focus Dock",
+            Self::Classic => "Classic",
+        }
+    }
+}
+
 /// Scale the complete UI so explicitly sized labels and their hit targets stay aligned.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +119,7 @@ pub struct Settings {
     pub guide_version: u8,
     pub ui_text_size: UiTextSize,
     pub workspace_style: crate::appearance::WorkspaceStyle,
+    pub editor_dock: EditorDock,
     pub gui_finish: crate::appearance::GuiFinish,
     pub capture_theme: crate::capture_panel::CaptureTheme,
     pub icon_style: crate::icon_style::IconStyle,
@@ -125,6 +150,7 @@ pub struct Settings {
     pub editor_tool_order: Vec<String>,
     pub editor_tools: crate::editor::ToolPreferences,
     pub editor_inspector: crate::editor::InspectorPreferences,
+    pub editor_dock_position: crate::editor::DockPlacement,
     pub editor_shrink_to_fit: bool,
     pub image_save: ImageSavePreferences,
     #[serde(default)]
@@ -141,6 +167,7 @@ impl Default for Settings {
             guide_version: 0,
             ui_text_size: UiTextSize::default(),
             workspace_style: Default::default(),
+            editor_dock: Default::default(),
             gui_finish: Default::default(),
             capture_theme: Default::default(),
             icon_style: Default::default(),
@@ -170,6 +197,7 @@ impl Default for Settings {
             editor_tool_order: Vec::new(),
             editor_tools: Default::default(),
             editor_inspector: Default::default(),
+            editor_dock_position: Default::default(),
             editor_shrink_to_fit: true,
             image_save: Default::default(),
             toolbar_layout_version: crate::editor::TOOLBAR_LAYOUT_VERSION,
@@ -274,6 +302,26 @@ mod tests {
     use super::*;
     use chrono::{Local, TimeZone};
     use std::sync::Arc;
+
+    #[test]
+    fn editor_dock_defaults_to_magnetic_and_preserves_previous_layout_and_tools() {
+        use crate::appearance::WorkspaceStyle;
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"workspace_style":"linen","editor_toolbar":["Arrow","Text"],"editor_tool_order":["Blur","Arrow","Text"]}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.editor_dock, EditorDock::Magnetic);
+        assert_eq!(Settings::default().editor_dock, EditorDock::Magnetic);
+        for dock in EditorDock::ALL {
+            settings.editor_dock = dock;
+            let restored: Settings =
+                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(restored.editor_dock, dock);
+            assert_eq!(restored.workspace_style, WorkspaceStyle::Linen);
+            assert_eq!(restored.editor_toolbar, ["Arrow", "Text"]);
+            assert_eq!(restored.editor_tool_order, ["Blur", "Arrow", "Text"]);
+        }
+    }
 
     #[test]
     fn workspace_defaults_to_daylight_and_preserves_existing_settings() {

@@ -332,7 +332,7 @@ impl MovePicker {
                             )
                             .truncate(),
                         )
-                        .on_hover_text(path.display().to_string());
+                        .hover_hint(path.display().to_string());
                     });
                 }
             },
@@ -418,7 +418,7 @@ fn header(
     appearance::icon(ui.painter(), close.center(), Icon::Close, palette.ink, 14.);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Cancel move")
+        .hover_hint("Cancel move")
         .clicked()
 }
 
@@ -572,7 +572,7 @@ fn card(
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_ui(|ui| {
+        .hover_hint_ui(|ui| {
             ui.strong(title);
             if let Some(summary) = library.album_summary(path)
                 && !summary.description.is_empty()
@@ -654,7 +654,7 @@ fn review(ui: &mut Ui, library: &mut LibraryPanel, paths: &[PathBuf], destinatio
             );
         }
     }
-    preview.on_hover_text(format!("{target}\n{}", destination.display()));
+    preview.hover_hint(format!("{target}\n{}", destination.display()));
     // Long or similar names need a readable destination even at compact widths.
     if ui
         .painter()

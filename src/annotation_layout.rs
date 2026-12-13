@@ -211,8 +211,7 @@ impl EditorState {
         document: &mut Document,
         history: &mut EditHistory,
     ) {
-        crate::appearance::checkbox(ui, &mut self.snapping, "Snap to guides")
-            .on_hover_text(SNAP_HINT);
+        crate::appearance::checkbox(ui, &mut self.snapping, "Snap to guides").hover_hint(SNAP_HINT);
         let units = layout_units(document, &self.selected_indices(document));
         if units.len() < 2 || !self.can_edit_selection(document) {
             return;
@@ -224,7 +223,7 @@ impl EditorState {
             for (axis, labels) in [(0, ["Left", "Center", "Right"]), (1, ["Top", "Middle", "Bottom"])] {
                 ui.horizontal(|ui| {
                     for (anchor, label) in labels.into_iter().enumerate() {
-                        if ui.add_sized([column, 28.0], egui::Button::new(label)).on_hover_text(format!("Align {label} within the selection")).clicked() {
+                        if ui.add_sized([column, 28.0], egui::Button::new(label)).hover_hint(format!("Align {label} within the selection")).clicked() {
                             self.apply_layout(LayoutAction::Align { axis, anchor }, document, history);
                         }
                     }
@@ -233,7 +232,7 @@ impl EditorState {
             ui.add_enabled_ui(units.len() >= 3, |ui| {
                 for (axis, label) in [(0, "Space horizontally"), (1, "Space vertically")] {
                     if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(label))
-                        .on_hover_text("Equal gaps; the first and last objects stay in place. Requires three objects or groups.")
+                        .hover_hint("Equal gaps; the first and last objects stay in place. Requires three objects or groups.")
                         .clicked() {
                         self.apply_layout(LayoutAction::Distribute { axis }, document, history);
                     }

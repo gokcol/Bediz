@@ -149,10 +149,10 @@ fn layer_scope_row(
         }
         response
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(label)
+            .hover_hint(label)
     })
     .inner
-    .on_disabled_hover_text("Choose a visible, unlocked image or object layer")
+    .disabled_hint("Choose a visible, unlocked image or object layer")
 }
 
 impl RegionScope {
@@ -359,7 +359,7 @@ impl EditorState {
                             false,
                             false,
                         )
-                        .on_hover_text("Choose the layers affected by the region");
+                        .hover_hint("Choose the layers affected by the region");
                         egui::Popup::menu(&button)
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show(|ui| self.region_scope_menu(ui, document, region));

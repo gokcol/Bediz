@@ -1,3 +1,4 @@
+use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 #[path = "workspace_style.rs"]
@@ -423,7 +424,7 @@ pub fn value_slider<N: egui::emath::Numeric>(
                         .max_decimals(1)
                         .suffix(suffix),
                 )
-                .on_hover_text(format!("{label}: drag to adjust; click for an exact value"))
+                .hover_hint(format!("{label}: drag to adjust; click for an exact value"))
             })
             .inner;
         if field.changed() {
@@ -1825,7 +1826,7 @@ fn segmented_track<T: PartialEq + Copy>(
         let response = if hint.is_empty() {
             response
         } else {
-            response.on_hover_text(*hint)
+            response.hover_hint(*hint)
         };
         if response.clicked() && !selected {
             *value = *choice;
@@ -1986,7 +1987,7 @@ pub fn icon_button(ui: &mut egui::Ui, label: &str, kind: Icon) -> egui::Response
         palette(ui.ctx()).ink,
         14.,
     );
-    response.on_hover_text(label)
+    response.hover_hint(label)
 }
 
 pub(crate) fn info_button(
@@ -2011,7 +2012,7 @@ pub(crate) fn info_button(
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .hover_hint(label)
 }
 
 pub(crate) fn info_badge(ui: &mut egui::Ui, kind: Icon, tone: TileTone, size: f32) {
@@ -2041,7 +2042,7 @@ pub fn document_icon_button(ui: &mut egui::Ui, label: &str, kind: Icon) -> egui:
             18.,
         );
     }
-    response.on_hover_text(label)
+    response.hover_hint(label)
 }
 
 fn document_tone(kind: Icon) -> Option<TileTone> {

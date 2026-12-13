@@ -18,6 +18,7 @@
 //! Version 27 adds bundled typefaces for annotations.
 //! Version 28 remembers system typefaces by family name.
 //! Version 29 stores arbitrary canvas and selection rotations.
+//! Version 30 stores character-level formatting in text and callout annotations.
 
 use crate::geometry::ImageGeometry;
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
@@ -31,7 +32,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"MYIMAGE\0";
-const VERSION: u32 = 29;
+const VERSION: u32 = 30;
 const HEADER_BYTES: u64 = 24;
 pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_METADATA_BYTES: usize = 48 * 1024 * 1024;
@@ -257,6 +258,8 @@ pub struct Annotation {
         skip_serializing_if = "crate::text_style::TextStyle::is_default"
     )]
     pub text_style: crate::text_style::TextStyle,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) text_runs: Vec<crate::rich_text::TextRun>,
     #[serde(
         default,
         skip_serializing_if = "crate::callout_style::CalloutStyle::is_default"
@@ -285,6 +288,17 @@ impl Annotation {
     }
     pub(crate) fn supports_region_edits(&self) -> bool {
         !self.kind.needs_composite()
+    }
+    pub(crate) fn text_run_bytes(&self) -> usize {
+        self.text_runs.capacity() * std::mem::size_of::<crate::rich_text::TextRun>()
+            + self
+                .text_runs
+                .iter()
+                .map(|run| match &run.face {
+                    Some(crate::text_style::FontFace::System(name)) => name.capacity(),
+                    _ => 0,
+                })
+                .sum::<usize>()
     }
 }
 
@@ -613,7 +627,7 @@ pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String>
     if annotation.text.len() > MAX_TEXT_BYTES {
         return Err("The annotation text exceeds the supported project limits.".into());
     }
-    Ok(())
+    crate::rich_text::validate_runs(annotation)
 }
 
 /// Atomically replaces a project only after its complete contents are flushed.
@@ -713,8 +727,10 @@ fn write_contents(
     json: &[u8],
 ) -> Result<(), String> {
     // Older builds can still read projects that use only existing edits.
-    let version = if uses_rotation(document.geometry, &document.annotations) {
+    let version = if document.annotations.iter().any(|a| !a.text_runs.is_empty()) {
         VERSION
+    } else if uses_rotation(document.geometry, &document.annotations) {
+        29
     } else if document.annotations.iter().any(|a| {
         matches!(
             a.text_style.face,
@@ -849,6 +865,9 @@ pub(crate) fn read_project_from(
         serde_json::from_slice(&json)
             .map_err(|error| format!("Cannot read project metadata: {error}"))?
     };
+    if version < 30 && metadata.annotations.iter().any(|a| !a.text_runs.is_empty()) {
+        return Err("Mixed text formatting requires Bediz project version 30.".into());
+    }
     if version < 29 && uses_rotation(metadata.geometry, &metadata.annotations) {
         return Err("Free rotation requires Bediz project version 29.".into());
     }
@@ -1177,6 +1196,7 @@ pub(crate) fn annotation_state_bytes(annotations: &Vec<Annotation>) -> usize {
             .iter()
             .map(|annotation| {
                 annotation.text.capacity()
+                    + annotation.text_run_bytes()
                     + annotation.layer.name.capacity()
                     + annotation.group_layer.name.capacity()
                     + annotation.layer.region_edits.capacity()
@@ -1240,6 +1260,7 @@ mod tests {
                 fill_region: None,
                 fill_edge: 0,
                 text_style: Default::default(),
+                text_runs: Vec::new(),
                 callout_style: Default::default(),
                 pixel_mask: None,
                 arrow: Default::default(),
@@ -1313,6 +1334,90 @@ mod tests {
         let mut bytes = encoded.into_inner();
         bytes[8..12].copy_from_slice(&version.to_le_bytes());
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn mixed_text_round_trips_and_only_requires_version_30_while_in_use() {
+        use crate::{rich_text::TextRun, text_style::FontFace};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mixed.myimage");
+        let mut document = sample_document();
+        document.geometry = document.geometry.with_angle(12_000);
+        let plain = document.edit_state();
+        let plain_bytes = annotation_state_bytes(&document.annotations);
+        let mut history = EditHistory::new(plain.clone());
+        let text = &mut document.annotations[0];
+        // The last character follows two multibyte letters in “Türkçe”.
+        text.text_runs = vec![
+            TextRun {
+                start: 14,
+                end: 20,
+                color: Some([32, 55, 202, 240]),
+                size: Some(27.5),
+                face: Some(FontFace::Lato),
+                bold: Some(true),
+                ..Default::default()
+            },
+            TextRun {
+                start: 21,
+                end: 22,
+                face: Some(FontFace::System("Arial".into())),
+                italic: Some(true),
+                underline: Some(true),
+                ..Default::default()
+            },
+        ];
+        let mut callout = text.clone();
+        assert!(
+            annotation_state_bytes(&document.annotations)
+                >= plain_bytes + 2 * std::mem::size_of::<TextRun>() + "Arial".len()
+        );
+        callout.kind = AnnotationKind::Callout;
+        callout.tail = Some(Point { x: 1., y: 5. });
+        document.annotations.push(callout);
+        history.commit(plain.clone(), &document);
+        save_project(&document, &path).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[8..12], &30_u32.to_le_bytes());
+        assert_eq!(
+            load_project(&path).unwrap().edit_state(),
+            document.edit_state()
+        );
+        bytes[8..12].copy_from_slice(&29_u32.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(load_project(&path).unwrap_err().contains("version 30"));
+
+        assert!(history.undo(&mut document));
+        save_project(&document, &path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[8..12], &29_u32.to_le_bytes());
+        assert!(!String::from_utf8_lossy(&bytes).contains("text_runs"));
+        assert_eq!(load_project(&path).unwrap().edit_state(), plain);
+    }
+
+    #[test]
+    fn invalid_character_ranges_are_rejected_before_saving_or_loading() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("invalid-runs.myimage");
+        let mut document = sample_document();
+        save_project(&document, &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let text = &mut document.annotations[0];
+        text.text = "İz".into();
+        text.text_runs.push(crate::rich_text::TextRun {
+            start: 1,
+            end: 3, // Within the byte count, but beyond the character count.
+            bold: Some(true),
+            ..Default::default()
+        });
+        assert!(save_project(&document, &path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let metadata = serde_json::json!({
+            "width": 6, "height": 4, "annotations": document.annotations,
+            "geometry": document.geometry,
+        });
+        write_metadata_fixture(&path, 30, &metadata);
+        assert!(load_project(&path).is_err());
     }
 
     #[test]
