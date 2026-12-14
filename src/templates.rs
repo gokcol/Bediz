@@ -74,6 +74,7 @@ pub struct Spec {
 }
 pub struct CreatePanel {
     kind: Kind,
+    last_card_click: Option<f64>,
     title: String,
     size: [u32; 2],
     background: [u8; 4],
@@ -82,8 +83,9 @@ impl Default for CreatePanel {
     fn default() -> Self {
         Self {
             kind: Kind::TwoSteps,
+            last_card_click: None,
             title: "How to get started".into(),
-            size: [1200, 800],
+            size: Kind::Blank.size(),
             background: [255; 4],
         }
     }
@@ -91,9 +93,18 @@ impl Default for CreatePanel {
 impl CreatePanel {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Spec> {
         let mut create = None;
+        // egui counts quick clicks across controls. Only pair clicks on the same card.
+        let now = ui.input(|i| i.time);
+        let repeated = ui.input(|i| i.pointer.any_click())
+            && self.last_card_click.take().is_some_and(|last| {
+                now - last < ui.ctx().options(|o| o.input_options.max_double_click_delay)
+            });
+        let mut double_clicked = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Create an image");
-            ui.weak("Start with a blank canvas or an editable visual guide.");
+            ui.weak(
+                "Click a template to adjust its settings. Double-click to create it right away.",
+            );
             ui.add_space(12.);
             let columns = ((ui.available_width() / 210.).floor() as usize).clamp(2, 4);
             egui::Grid::new("template-gallery")
@@ -166,6 +177,10 @@ impl CreatePanel {
                             crate::appearance::palette(ui.ctx()).ink,
                         );
                         if response.clicked() {
+                            if response.clicked_by(egui::PointerButton::Primary) {
+                                double_clicked = repeated && self.kind == kind;
+                                self.last_card_click = (!double_clicked).then_some(now);
+                            }
                             self.kind = kind;
                         }
                         if index % columns == columns - 1 {
@@ -206,15 +221,14 @@ impl CreatePanel {
                     "{w} × {h} px · Replace each image placeholder and edit the captions in Editor."
                 ));
             }
-            if crate::appearance::action_button(
+            let create_button = crate::appearance::action_button(
                 ui,
                 "Create image",
                 crate::appearance::Icon::Create,
                 true,
                 true,
-            )
-            .clicked()
-            {
+            );
+            if double_clicked || create_button.clicked() {
                 create = Some(Spec {
                     kind: self.kind,
                     title: self.title.trim().into(),
@@ -343,4 +357,92 @@ pub fn build(spec: &Spec) -> Result<Document, String> {
     }
     crate::document::validate_document(&doc)?;
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(ctx: &egui::Context, panel: &mut CreatePanel, label: &str) -> Option<Spec> {
+        let mut created = None;
+        let mut frame = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1000., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if let Some(spec) = panel.ui(ui) {
+                            assert!(created.replace(spec).is_none(), "created twice");
+                        }
+                    });
+                },
+            )
+        };
+        // Allow the grid to measure its columns before hitting the rendered label.
+        frame(vec![]);
+        let pos = frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        created
+    }
+
+    #[test]
+    fn double_click_creates_each_template_with_its_defaults() {
+        let ctx = egui::Context::default();
+        let mut panel = CreatePanel::default();
+        for kind in KINDS {
+            assert!(click(&ctx, &mut panel, kind.name()).is_none());
+            assert_eq!(panel.kind, kind);
+            let spec = click(&ctx, &mut panel, kind.name()).unwrap();
+            assert_eq!(spec.kind, kind);
+            assert_eq!(spec.size, kind.size());
+            assert_eq!(spec.background, [255; 4]);
+            assert_eq!(spec.title, "How to get started");
+        }
+    }
+
+    #[test]
+    fn switching_cards_only_selects_and_double_click_keeps_edited_values() {
+        let ctx = egui::Context::default();
+        let mut panel = CreatePanel {
+            title: "  Sketch  ".into(),
+            size: [640, 480],
+            background: [20, 40, 60, 120],
+            ..Default::default()
+        };
+        assert!(click(&ctx, &mut panel, Kind::Landscape.name()).is_none());
+        assert!(click(&ctx, &mut panel, Kind::Blank.name()).is_none());
+        let spec = click(&ctx, &mut panel, Kind::Blank.name()).unwrap();
+        assert_eq!(spec.kind, Kind::Blank);
+        assert_eq!(spec.title, "Sketch");
+        assert_eq!(spec.size, panel.size);
+        assert_eq!(spec.background, panel.background);
+        let button = click(&ctx, &mut panel, "Create image").unwrap();
+        assert_eq!(button.size, spec.size);
+        assert_eq!(button.background, spec.background);
+    }
 }

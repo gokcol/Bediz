@@ -1,8 +1,9 @@
 {
   "version": "4.5.0",
-  "build": 236,
+  "build": 237,
   "store_version": "4.5.0.0",
   "changes": [
+    "In Home → Create, double-click any template to create an image with the current settings. Click once to customize it first.",
     "Try Magnetic Dock, the new default. Drag the six-dot grip to any canvas edge or use the magnet to pick a side.",
     "Choose Floating Dock, Focus Dock or Classic under Calico → Settings → Workspace. Your pinned tools keep their order across layouts and themes.",
     "In Focus Dock, hover over or tap the bottom tab to bring the tools back. You can also use the new docks while annotating a video frame.",
