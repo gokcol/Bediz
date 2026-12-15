@@ -1,9 +1,11 @@
 //! On-demand, local search. Only visible flattened pixels reach OCR.
 //! The worker returns matches and small fingerprints, never a full text index.
 use super::*;
+#[path = "discovery/cards.rs"]
+mod cards;
 use crate::{
     album,
-    library::{self, EntryKind},
+    library::{self, EntryKind, GalleryView},
 };
 use image::RgbaImage;
 use std::{
@@ -11,11 +13,13 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Item {
     path: PathBuf,
     entry: Option<u64>,
     label: String,
+    date: Option<chrono::NaiveDate>,
+    modified: Option<std::time::SystemTime>,
 }
 
 impl Item {
@@ -113,13 +117,95 @@ fn fold(s: &str) -> String {
 }
 enum Progress {
     Total(usize),
-    Scanned(Result<Option<Hit>, String>),
+    Scanned(Result<Option<Box<Hit>>, String>),
     Error(String),
 }
+struct Snippet {
+    before: String,
+    term: String,
+    after: String,
+}
+impl Snippet {
+    // Keep a short context only. Never slice the original OCR text at
+    // offsets from the folded string, which may have a different byte count.
+    fn find(text: &str, query: &str) -> Option<Self> {
+        if query.is_empty() {
+            return None;
+        }
+        let text = fold(text);
+        let (prefix, suffix) = text.split_once(query)?;
+        let start = prefix.char_indices().rev().nth(13).map_or(0, |(i, _)| i);
+        let end = suffix
+            .char_indices()
+            .nth(62)
+            .map_or(suffix.len(), |(i, _)| i);
+        Some(Self {
+            before: format!("{}{}", if start > 0 { "…" } else { "" }, &prefix[start..]),
+            term: query.to_owned(),
+            after: format!(
+                "{}{}",
+                &suffix[..end],
+                if end < suffix.len() { "…" } else { "" }
+            ),
+        })
+    }
+}
 struct Hit {
+    snippet: Option<Snippet>,
     item: Item,
     paired: Option<(Item, bool)>,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Order {
+    #[default]
+    Newest,
+    Oldest,
+    Name,
+    ReverseName,
+    Location,
+}
+
+impl Order {
+    fn label(self, albums: bool) -> &'static str {
+        match self {
+            Self::Newest => "Newest first",
+            Self::Oldest => "Oldest first",
+            Self::Name => "Name A–Z",
+            Self::ReverseName => "Name Z–A",
+            Self::Location if albums => "Album",
+            Self::Location => "Folder",
+        }
+    }
+
+    fn apply(self, hits: &mut [Hit]) {
+        use std::cmp::Reverse;
+        // Sort by the first capture shown. Keep each duplicate pair together.
+        match self {
+            Self::Newest | Self::Oldest => hits.sort_by(|a, b| {
+                let key = |item: &Item| (item.date, item.modified, item.entry);
+                let (a, b) = (&a.item, &b.item);
+                a.date
+                    .is_none()
+                    .cmp(&b.date.is_none())
+                    .then_with(|| {
+                        let order = key(a).cmp(&key(b));
+                        if self == Self::Newest {
+                            order.reverse()
+                        } else {
+                            order
+                        }
+                    })
+                    .then_with(|| a.label.cmp(&b.label))
+            }),
+            Self::Name => hits.sort_by_cached_key(|h| fold(h.item.title())),
+            Self::ReverseName => hits.sort_by_cached_key(|h| Reverse(fold(h.item.title()))),
+            Self::Location => {
+                hits.sort_by_cached_key(|h| (fold(h.item.origin()), fold(h.item.title())))
+            }
+        }
+    }
+}
+
 fn items(
     root: PathBuf,
     albums: bool,
@@ -139,7 +225,9 @@ fn items(
         for e in index.entries {
             match e.kind {
                 EntryKind::Album if albums => paths.push(e.path),
-                EntryKind::Image | EntryKind::Project if !albums => {
+                // Library shows editable projects. Imported PNGs and exports
+                // may include content hidden or cropped out of a project.
+                EntryKind::Project if !albums => {
                     let label = e
                         .path
                         .strip_prefix(&root)
@@ -149,6 +237,8 @@ fn items(
                     result.push(Item {
                         path: e.path,
                         entry: None,
+                        date: Some(e.date),
+                        modified: e.modified,
                         label,
                     });
                 }
@@ -167,6 +257,8 @@ fn items(
                     result.push(Item {
                         path: path.clone(),
                         entry: Some(entry.id),
+                        date: entry.capture_date(),
+                        modified: None,
                         label,
                     });
                 }
@@ -278,7 +370,12 @@ pub(super) struct Search {
     scanned: usize,
     skipped: usize,
     error: Option<String>,
-    summary: String,
+    stopped: bool,
+    focus: bool,
+    generation: u64,
+    order: Order,
+    view: GalleryView,
+    previews: Option<cards::Previews>,
 }
 impl Drop for Search {
     fn drop(&mut self) {
@@ -290,23 +387,30 @@ impl Search {
         *self = Self::default();
         self.open = true;
         self.duplicates = duplicates;
+        self.focus = !duplicates;
     }
-    fn start(&mut self, root: PathBuf, albums: bool, current: Option<PathBuf>) {
-        let (tx, rx) = mpsc::sync_channel(24);
-        self.pending = Some(rx);
+    fn sort_results(&mut self) {
+        self.order.apply(&mut self.hits);
+        self.generation = self.generation.wrapping_add(1);
+    }
+    fn clear_results(&mut self) {
         self.hits.clear();
+        self.previews = None;
         self.comparison = None;
         self.total = None;
         self.scanned = 0;
         self.skipped = 0;
         self.error = None;
+        self.stopped = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+    fn start(&mut self, root: PathBuf, albums: bool, current: Option<PathBuf>) {
+        let (tx, rx) = mpsc::sync_channel(24);
+        self.pending = Some(rx);
+        self.clear_results();
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         let query = (!self.duplicates).then(|| fold(&self.query));
-        self.summary = query.as_ref().map_or_else(
-            || "Duplicate review".into(),
-            |q| format!("Text matches for “{q}”"),
-        );
         std::thread::spawn(move || {
             let entries = match items(root, albums, current, &tx, &cancel) {
                 Ok(list) => list,
@@ -326,19 +430,25 @@ impl Search {
                 let result = item.pixels().and_then(|pixels| {
                     if let Some(query) = &query {
                         let text = crate::ocr::recognize_cancellable(pixels, cancel.clone())?;
-                        Ok(fold(&text)
-                            .contains(query)
-                            .then_some(Hit { item, paired: None }))
+                        Ok(Snippet::find(&text, query).map(|snippet| Hit {
+                            item,
+                            paired: None,
+                            snippet: Some(snippet),
+                        }))
                     } else {
                         Ok(seen
                             .add(item.clone(), Fingerprint::new(&pixels))
                             .map(|pair| Hit {
                                 item,
                                 paired: Some(pair),
+                                snippet: None,
                             }))
                     }
                 });
-                if tx.send(Progress::Scanned(result)).is_err() {
+                if tx
+                    .send(Progress::Scanned(result.map(|hit| hit.map(Box::new))))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -359,7 +469,7 @@ impl Search {
                 Ok(Progress::Scanned(result)) => {
                     self.scanned += 1;
                     match result {
-                        Ok(Some(hit)) => self.hits.push(hit),
+                        Ok(Some(hit)) => self.hits.push(*hit),
                         Ok(None) => {}
                         Err(e) => {
                             self.skipped += 1;
@@ -370,6 +480,7 @@ impl Search {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
+                    self.sort_results();
                     return;
                 }
             }
@@ -395,82 +506,216 @@ impl MyImageApp {
         } else if albums {
             "All albums"
         } else {
-            "Library images and projects"
+            "Library projects"
         };
         let mut open = true;
-        let dialog = Dialog::new("Find in captures", scope, Icon::Search, 540.).modal_closable(ctx, egui::Id::new("find-captures"), &mut open, |ui| {
-            if let Some(pair) = &mut state.comparison {
-                if dialogs::secondary(ui, "Back to matches", Icon::List).clicked() {
-                    state.comparison = None;
-                } else {
-                    pair.show(ui, &mut pick);
-                    ui.weak("Choose an image to open it. Both originals are unchanged.");
-                }
-                return;
-            }
-            let busy = state.pending.is_some();
-            let mut go = false;
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut state.duplicates, false, "Search inside");
-                    ui.selectable_value(&mut state.duplicates, true, "Find duplicates");
-                });
-                if state.duplicates {
-                    ui.weak("Compare rendered images locally. Review possible matches before removing anything. No files are changed.");
-                } else {
-                    ui.weak("Read visible text on this device. OCR results are discarded on close.");
-                    let input = ui.add(egui::TextEdit::singleline(&mut state.query).hint_text("Words in a screenshot…").desired_width(f32::INFINITY));
-                    go = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                }
-            });
-            ui.horizontal(|ui| {
-                if busy {
-                    ui.spinner();
-                    if dialogs::secondary(ui, "Stop", Icon::Stop).clicked() {
-                        state.cancel.store(true, Ordering::Relaxed);
-                        state.pending = None;
-                        state.summary.push_str(" · stopped");
+        let dialog = Dialog::new("Find in captures", scope, Icon::Search, 632.).modal_closable(
+            ctx,
+            egui::Id::new("find-captures"),
+            &mut open,
+            |ui| {
+                if let Some(pair) = &mut state.comparison {
+                    if dialogs::secondary(ui, "Back to matches", Icon::Back).clicked() {
+                        state.comparison = None;
+                    } else {
+                        pair.show(ui, &mut pick);
+                        ui.weak("Choose an image to open it. Both originals are unchanged.");
                     }
-                } else {
-                    let enabled = state.duplicates || !state.query.trim().is_empty();
-                    if enabled && (dialogs::primary(ui, if state.duplicates { "Compare" } else { "Search" }, Icon::Search).clicked() || go) {
-                        state.start(self.settings.output_dir.clone(), albums, current);
-                    }
+                    return;
                 }
-                if let Some(total) = state.total {
-                    ui.label(format!("{} / {total} checked · {} matches", state.scanned, state.hits.len()));
-                }
-            });
-            if let Some(error) = &state.error {
-                ui.small(format!("{} skipped · {error}", state.skipped));
-            }
-            if !state.summary.is_empty() {
-                ui.separator();
-                ui.strong(&state.summary);
-            }
-            let row_height = if state.hits.first().is_some_and(|h| h.paired.is_some()) { 88. } else { 34. };
-            egui::ScrollArea::vertical().max_height(278.).show_rows(ui, row_height, state.hits.len(), |ui, rows| {
-                for i in rows {
-                    let hit = &state.hits[i];
-                    ui.push_id(i, |ui| {
-                        if let Some((other, exact)) = &hit.paired {
-                            ui.horizontal(|ui| {
-                                ui.small(if *exact { "Matching pixels" } else { "Similar · check visually" });
-                                if ui.small_button("Compare side by side").clicked() {
-                                    state.comparison = Some(Comparison::load([other.clone(), hit.item.clone()]));
-                                }
-                            });
-                            if ui.add(egui::Button::new(&other.label).truncate()).clicked() {
-                                pick = Some(other.clone());
-                            }
-                        }
-                        if ui.add(egui::Button::new(&hit.item.label).truncate()).clicked() {
-                            pick = Some(hit.item.clone());
+                let busy = state.pending.is_some();
+                let mut go = false;
+                let mut stop = false;
+                let p = appearance::palette(ui.ctx());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if appearance::segmented(
+                            ui,
+                            "search-method",
+                            &mut state.duplicates,
+                            &[
+                                (
+                                    false,
+                                    "Search inside",
+                                    Some(Icon::Scan),
+                                    "Find words in a screenshot",
+                                ),
+                                (
+                                    true,
+                                    "Find duplicates",
+                                    Some(Icon::Copy),
+                                    "Review matching and similar images",
+                                ),
+                            ],
+                        ) {
+                            state.clear_results();
                         }
                     });
+                    if ui.available_size_before_wrap().x > 130. {
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::new(126., 24.), egui::Sense::hover());
+                        appearance::icon(
+                            ui.painter(),
+                            r.left_center() + Vec2::new(12., 0.),
+                            Icon::Shield,
+                            p.highlight(),
+                            15.,
+                        );
+                        ui.painter().text(
+                            r.left_center() + Vec2::new(25., 0.),
+                            egui::Align2::LEFT_CENTER,
+                            "On this device",
+                            egui::FontId::proportional(12.),
+                            p.muted,
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if state.duplicates {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Compare visible pixels. No files will be removed.",
+                                )
+                                .color(p.muted)
+                                .size(13.),
+                            )
+                            .wrap(),
+                        );
+                    } else {
+                        let width = (ui.available_width() - 138.).max(96.);
+                        let input = ui.add_enabled(
+                            !busy,
+                            egui::TextEdit::singleline(&mut state.query)
+                                .char_limit(160)
+                                .hint_text("Words in a screenshot…")
+                                .desired_width(width)
+                                .margin(egui::Margin::symmetric(10, 8)),
+                        );
+                        if std::mem::take(&mut state.focus) {
+                            input.request_focus();
+                        }
+                        if input.changed() {
+                            state.clear_results();
+                        }
+                        go = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    }
+                    if busy {
+                        stop = dialogs::secondary(ui, "Stop", Icon::Stop).clicked();
+                    } else {
+                        let enabled = state.duplicates || !state.query.trim().is_empty();
+                        ui.add_enabled_ui(enabled, |ui| {
+                            if dialogs::primary(
+                                ui,
+                                if state.duplicates {
+                                    "Compare"
+                                } else {
+                                    "Search"
+                                },
+                                if state.duplicates {
+                                    Icon::Copy
+                                } else {
+                                    Icon::Search
+                                },
+                            )
+                            .clicked()
+                                || go
+                            {
+                                state.start(self.settings.output_dir.clone(), albums, current);
+                            }
+                        });
+                    }
+                });
+                if stop {
+                    state.cancel.store(true, Ordering::Relaxed);
+                    state.pending = None;
+                    state.stopped = true;
+                    state.sort_results();
                 }
-            });
-        });
+                let busy = state.pending.is_some();
+                if let Some(total) = state.total {
+                    let count = state.hits.len();
+                    let unit = match (state.duplicates, count == 1) {
+                        (true, true) => "pair",
+                        (true, false) => "pairs",
+                        (false, true) => "match",
+                        (false, false) => "matches",
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{count} {unit}"))
+                                .font(appearance::heading(ctx, 13.))
+                                .color(p.ink),
+                        );
+                        if busy {
+                            ui.spinner();
+                        }
+                        ui.small(format!(
+                            "{} / {total} checked{}",
+                            state.scanned,
+                            if state.stopped { " · stopped" } else { "" }
+                        ));
+                        if busy && total > 0 && ui.available_size_before_wrap().x >= 196. {
+                            ui.add(
+                                egui::ProgressBar::new(state.scanned as f32 / total as f32)
+                                    .desired_width(112.)
+                                    .desired_height(5.)
+                                    .fill(p.highlight()),
+                            );
+                        }
+                        if !state.hits.is_empty() {
+                            cards::controls(ui, state, albums);
+                        }
+                    });
+                    if !busy && !state.stopped && state.hits.is_empty() && state.skipped == 0 {
+                        cards::empty(ui, state.duplicates);
+                    }
+                } else if busy {
+                    ui.spinner();
+                }
+                if let Some(error) = &state.error {
+                    ui.small(format!("{} skipped · {error}", state.skipped));
+                }
+                if !state.hits.is_empty() {
+                    if state.view == GalleryView::Grid {
+                        state
+                            .previews
+                            .get_or_insert_with(|| cards::Previews::new(ctx))
+                            .poll(ctx);
+                    } else {
+                        state.previews = None;
+                    }
+                    let row_height = if state.view == GalleryView::Grid {
+                        94.
+                    } else {
+                        48.
+                    };
+                    let height = (ctx.content_rect().height() - 272.).clamp(105., 394.);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("capture-results", state.generation))
+                        .max_height(height)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, row_height, state.hits.len(), |ui, rows| {
+                            ui.set_width((ui.available_width() - 10.).max(150.));
+                            for i in rows {
+                                if let Some(action) = cards::row(
+                                    ui,
+                                    state.previews.as_mut(),
+                                    &state.hits[i],
+                                    row_height,
+                                ) {
+                                    match action {
+                                        cards::Action::Open(item) => pick = Some(item),
+                                        cards::Action::Compare(pair) => {
+                                            state.comparison = Some(Comparison::load(pair))
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                }
+            },
+        );
         if !open || dialog.should_close() || pick.is_some() {
             *state = Search::default();
         }
@@ -502,6 +747,7 @@ mod tests {
                 annotations: vec![],
                 geometry: Default::default(),
             };
+            document::save_project(&doc, &folder.join(format!("{title}.myimage"))).unwrap();
             album::append(&path, &doc, title, None).unwrap();
         }
         for (albums, current) in [(false, None), (true, None), (true, Some(path.clone()))] {
@@ -538,6 +784,83 @@ mod tests {
     }
 
     #[test]
+    fn result_controls_fit_the_dialog_in_both_views() {
+        let ctx = egui::Context::default();
+        for width in [320., 390., 604.] {
+            for view in [GalleryView::Grid, GalleryView::List] {
+                let mut state = Search::default();
+                state.begin(false);
+                state.view = view;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 400.))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            let row = ui.horizontal_wrapped(|ui| {
+                                ui.label("127 matches");
+                                ui.small("204 / 204 checked");
+                                cards::controls(ui, &mut state, false);
+                            });
+                            assert!(
+                                row.response.rect.width() <= width + 1.,
+                                "{:?}",
+                                row.response.rect
+                            );
+                        });
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn result_order_uses_capture_metadata_and_keeps_pairs_together() {
+        let item = |name: &str, id: u64, day: u32| Item {
+            path: "demo.bedizalbum".into(),
+            label: name.to_string(),
+            entry: Some(id),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 12, day),
+            modified: None,
+        };
+        let other = item("A / Second", 4, 9);
+        let mut hits = [
+            item("Z / apple", 1, 10),
+            item("B / Coconut", 2, 11),
+            item("C / Banana", 3, 0),
+        ]
+        .map(|item| Hit {
+            paired: (item.entry == Some(2)).then_some((other.clone(), true)),
+            item,
+            snippet: None,
+        });
+        assert_eq!(Search::default().view, GalleryView::Grid);
+        for (order, expected) in [
+            (Order::Newest, [2, 1, 3]),
+            (Order::Oldest, [1, 2, 3]),
+            (Order::Name, [1, 3, 2]),
+            (Order::ReverseName, [2, 3, 1]),
+            (Order::Location, [2, 3, 1]),
+        ] {
+            order.apply(&mut hits);
+            assert_eq!(hits.each_ref().map(|h| h.item.entry.unwrap()), expected);
+            let paired = hits.iter().find(|h| h.item.entry == Some(2)).unwrap();
+            assert_eq!(paired.paired.as_ref().unwrap().0, other);
+        }
+    }
+
+    #[test]
+    fn snippet_handles_turkish_and_truncates_long_context() {
+        let sample = format!("{} İSTANBUL \n Test {}", "ş".repeat(250), "猫".repeat(200));
+        let hit = Snippet::find(&sample, "istanbul test").unwrap();
+        assert!(hit.before.starts_with('…') && hit.after.ends_with('…'));
+        assert!(hit.before.chars().count() <= 15 && hit.after.chars().count() <= 63);
+        assert_eq!(hit.term, "istanbul test");
+        assert!(Snippet::find("abc", "xyz").is_none());
+    }
+
+    #[test]
     fn identical_renderings_and_minor_edits_are_distinct_from_unrelated_captures() {
         let mut m = Matches::default();
         let mut a = RgbaImage::from_pixel(100, 100, image::Rgba([70, 40, 10, 255]));
@@ -545,6 +868,8 @@ mod tests {
             path: "test".into(),
             entry: None,
             label: "image".into(),
+            date: None,
+            modified: None,
         };
         let fp = Fingerprint::new(&a);
         assert!(m.add(item.clone(), fp).is_none());

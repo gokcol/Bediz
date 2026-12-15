@@ -1,11 +1,12 @@
 {
   "version": "5.0.0",
-  "build": 238,
+  "build": 239,
   "store_version": "5.0.0.0",
   "changes": [
     "Start Step Recorder from Home or Capture. Choose a display and record clicks into a Walkthrough album. Edit each numbered marker, add captions and export a PDF.",
     "Each step saves the whole display. Pause with the capture shortcut before showing private information. Rapid clicks may be skipped.",
-    "Search visible text in Library images and projects, all albums or one album. Review duplicate and similar captures locally without changing files.",
+    "Search visible text in Library projects, all albums or one album. See highlighted matches beside thumbnails or switch to a compact list.",
+    "Sort matches by date, name, folder or album without rescanning. Compare duplicate and similar captures side by side.",
     "Save up to 24 annotation styles from the Editor star and reuse recent colors across tools.",
     "Drag images or projects from Recents onto the canvas as image layers. Under Settings → Tools, control canvas expansion, preview transparent areas against a color and assign tool shortcuts.",
     "Choose a Save As preset for email, presentations, documents or the web.",

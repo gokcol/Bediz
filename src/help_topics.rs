@@ -787,11 +787,15 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Search inside",
-                "Enter words visible in a saved screenshot and choose Search. Bediz reads the rendered image locally. Text recognition can miss small or obscured words.",
+                "Enter words visible in a capture and choose Search. Bediz reads Library projects or album entries on this device and highlights matches beside each thumbnail. Text recognition can miss small or obscured words.",
             ),
             step(
                 "Find duplicates",
                 "Choose Find duplicates, then Compare. Matching pixels may still belong to different editable projects. Similar results are suggestions.",
+            ),
+            step(
+                "Browse matches",
+                "Switch between thumbnails and a compact list. Once the scan finishes, sort by date, name, folder or album. Select a pair to compare both captures side by side.",
             ),
             step(
                 "Review",
