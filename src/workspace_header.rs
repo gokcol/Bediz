@@ -65,6 +65,69 @@ impl MyImageApp {
                                     if capture_button(ui).clicked() {
                                         self.view = View::Capture;
                                     }
+                                    if ui.available_width() > 35. {
+                                        let hint = if cfg!(target_os = "macos") {
+                                            "Commands · Cmd+K"
+                                        } else {
+                                            "Commands · Ctrl+K"
+                                        };
+                                        if appearance::icon_button(ui, hint, Icon::Search).clicked()
+                                        {
+                                            self.commands.begin();
+                                        }
+                                    }
+                                    if ui.available_width() > 42. {
+                                        match previous {
+                                            View::Editor => {
+                                                if let Some(doc) = &mut self.document {
+                                                    let star = appearance::icon_button(
+                                                        ui,
+                                                        "Annotation favorites",
+                                                        Icon::Favorite,
+                                                    );
+                                                    egui::Popup::menu(&star).show(|ui| {
+                                                        self.editor.favorites_ui(
+                                                            ui,
+                                                            doc,
+                                                            &mut self.history,
+                                                        )
+                                                    });
+                                                }
+                                            }
+                                            View::Library | View::Album | View::Albums => {
+                                                if appearance::icon_button(
+                                                    ui,
+                                                    "Search inside captures and find duplicates",
+                                                    Icon::Scan,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.discovery.begin(false);
+                                                }
+                                            }
+                                            View::Home | View::Capture => {
+                                                let button = if ui.available_width() > 152. {
+                                                    appearance::action_button(
+                                                        ui,
+                                                        "Step Recorder",
+                                                        Icon::List,
+                                                        true,
+                                                        false,
+                                                    )
+                                                } else {
+                                                    appearance::icon_button(
+                                                        ui,
+                                                        "Step Recorder",
+                                                        Icon::List,
+                                                    )
+                                                };
+                                                if button.clicked() {
+                                                    self.steps.setup = true;
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                     if ui.available_width() > 170.
                                         && (matches!(
                                             previous,

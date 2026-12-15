@@ -6,7 +6,15 @@ Capture screenshots, record video, and annotate images or paused video frames on
 
 [Get Bediz from Microsoft Store](https://apps.microsoft.com/detail/9PL3HWB23J38). Record a display or up to four windows in one MP4, then play it back and annotate individual frames in Bediz.
 
-## New in Bediz 4.5
+## New in Bediz 5.0
+
+- **Record a walkthrough.** Choose **Step Recorder** from Home or Capture. Choose a display, close private windows and start the three-second countdown. Each primary click on that display saves a full screenshot to a local Walkthrough album. Pause with the capture shortcut or the floating controls. Choose **Done** to review editable markers, add captions and export a PDF. Check for missed rapid clicks and sensitive information before sharing.
+- **Find captures by their contents.** Choose the scan icon in Library, Albums or an open album. Search visible text with local OCR, or compare rendered images for duplicates and similar shots. Scans are on demand. Opening a match does not delete anything.
+- **Reuse artwork.** Save up to 24 styles with the star in Editor. Drag a picture or a project's visible image from Recents onto the canvas as a new layer. Color palettes share recent colors for the session.
+- **Set up the canvas.** In **Settings → Tools**, toggle automatic expansion, pick a preview color for transparency and assign letters to tools. The backdrop leaves exported transparency intact.
+- **Find a command** with **Command+K** on Mac or **Ctrl+K** on Windows. Search for a tool while editing or choose Save As for email, presentation, PDF and web presets.
+
+## Bediz 4.5
 
 - **Four editor toolbars.** Magnetic Dock starts on the left. Drag the grip to another edge or use the magnet. Choose Floating Dock, Focus Dock or Classic in **Calico → Settings → Workspace**. Your pinned tools keep their order.
 - **Mixed text formatting.** Highlight a few words in a text box or callout to change just their typeface, size, color or emphasis. Projects saved with mixed formatting require build 231 or later.

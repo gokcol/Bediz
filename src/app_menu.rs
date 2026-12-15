@@ -303,7 +303,7 @@ pub(super) enum SettingsTab {
 impl SettingsTab {
     const ALL: [Self; 4] = [Self::Workspace, Self::Tools, Self::Capture, Self::Library];
 
-    fn for_view(view: View) -> Self {
+    pub(super) fn for_view(view: View) -> Self {
         match view {
             View::Library | View::Albums | View::Album | View::NewAlbum => Self::Library,
             View::Capture | View::VideoStart => Self::Capture,
@@ -389,7 +389,11 @@ impl MyImageApp {
                         ui.add_space(4.);
                         workspace_picker(ui, &mut workspace, &mut finish, editor_dock);
                     }
-                    SettingsTab::Tools => tool_settings(ui, &mut icon_style, &mut pointer_style),
+                    SettingsTab::Tools => {
+                        tool_settings(ui, &mut icon_style, &mut pointer_style);
+                        ui.separator();
+                        self.editor.tool_settings_ui(ui);
+                    }
                     SettingsTab::Capture => {
                         capture_settings(ui, &mut capture_theme);
                         ui.separator();

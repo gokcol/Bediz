@@ -207,6 +207,8 @@ struct CachedPreview {
     used: u64,
 }
 
+pub(crate) struct RecentDrag(pub PathBuf);
+
 pub struct LibraryPanel {
     root: Option<PathBuf>,
     preferences: library::BrowserPreferences,
@@ -493,7 +495,15 @@ impl LibraryPanel {
                     }
                     for path in &order {
                         let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(100., 64.), egui::Sense::click());
+                            ui.allocate_exact_size(Vec2::new(100., 64.), if matches!(library::entry_kind(path),Some(library::EntryKind::Image | library::EntryKind::Project)) {
+                                egui::Sense::click_and_drag()
+                            } else { egui::Sense::click() });
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            egui::DragAndDrop::set_payload(ui.ctx(), RecentDrag(path.clone()));
+                        }
+                        if response.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
                         if self.recent_scroll_to.as_ref() == Some(path) && ui.is_enabled() {
                             ui.scroll_to_rect(rect, None);
                             response.request_focus();

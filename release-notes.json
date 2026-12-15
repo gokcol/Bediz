@@ -1,22 +1,20 @@
 {
-  "version": "4.5.0",
-  "build": 237,
-  "store_version": "4.5.0.0",
+  "version": "5.0.0",
+  "build": 238,
+  "store_version": "5.0.0.0",
   "changes": [
-    "In Home → Create, double-click any template to create an image with the current settings. Click once to customize it first.",
-    "Try Magnetic Dock, the new default. Drag the six-dot grip to any canvas edge or use the magnet to pick a side.",
-    "Choose Floating Dock, Focus Dock or Classic under Calico → Settings → Workspace. Your pinned tools keep their order across layouts and themes.",
-    "In Focus Dock, hover over or tap the bottom tab to bring the tools back. You can also use the new docks while annotating a video frame.",
-    "Highlight words in a text box or callout to change their font, size, color, bold, italic or underline. With no words selected, formatting applies to the whole box.",
-    "Click the active drawing tool again to return to Select. Text and Callout keep what you typed. Click a selected stamp again to stop placing it.",
-    "Tooltips are smaller and the floating Object actions menu now focuses on the selected objects.",
-    "Projects with mixed text formatting require Bediz build 231 or later to reopen."
+    "Start Step Recorder from Home or Capture. Choose a display and record clicks into a Walkthrough album. Edit each numbered marker, add captions and export a PDF.",
+    "Each step saves the whole display. Pause with the capture shortcut before showing private information. Rapid clicks may be skipped.",
+    "Search visible text in Library images and projects, all albums or one album. Review duplicate and similar captures locally without changing files.",
+    "Save up to 24 annotation styles from the Editor star and reuse recent colors across tools.",
+    "Drag images or projects from Recents onto the canvas as image layers. Under Settings → Tools, control canvas expansion, preview transparent areas against a color and assign tool shortcuts.",
+    "Choose a Save As preset for email, presentations, documents or the web.",
+    "Double-click a template in Home → Create to use its current settings."
   ],
   "macos": [
-    "Press Command+Shift+A to select every annotation. Command+A selects the image when the canvas has focus."
+    "Press Command+K to search for commands and editor tools."
   ],
   "windows": [
-    "Press Ctrl+Shift+A to select every annotation. Ctrl+A selects the image when the canvas has focus.",
-    "Record a display or up to four windows in one MP4. Play it back in Bediz and pause on any frame to add timed annotations."
+    "Press Ctrl+K to search for commands and editor tools."
   ]
 }

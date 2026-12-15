@@ -489,6 +489,14 @@ fn fit_image(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     }
 }
 
+pub(crate) fn visible_pixels(path: &Path) -> Result<RgbaImage, String> {
+    match entry_kind(path) {
+        Some(EntryKind::Project) => render::flatten(&document::load_project(path)?),
+        Some(EntryKind::Image) => decode_image(path),
+        _ => Err("Choose an image or a Bediz project.".into()),
+    }
+}
+
 fn decode_image(path: &Path) -> Result<RgbaImage, String> {
     let file =
         fs::File::open(path).map_err(|error| format!("Cannot open {}: {error}", path.display()))?;

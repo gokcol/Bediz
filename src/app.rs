@@ -18,12 +18,18 @@ mod capture_launcher;
 mod capture_output;
 #[path = "capture_session.rs"]
 mod capture_session;
+#[path = "commands.rs"]
+mod commands;
+#[path = "discovery.rs"]
+mod discovery;
 #[path = "video/frame_annotation.rs"]
 mod frame_annotation;
 #[path = "help_ui.rs"]
 mod help_ui;
 #[path = "screen_text.rs"]
 mod screen_text;
+#[path = "step_recorder.rs"]
+mod step_recorder;
 #[path = "updates_ui.rs"]
 mod updates_ui;
 #[path = "video_session.rs"]
@@ -199,6 +205,9 @@ enum View {
 }
 
 pub struct MyImageApp {
+    commands: commands::Palette,
+    discovery: discovery::Search,
+    steps: step_recorder::Steps,
     external_open_inbox: Option<crate::external_open::Inbox>,
     external_open_request: Option<crate::external_open::Request>,
     about_open: bool,
@@ -368,6 +377,9 @@ impl MyImageApp {
         );
         editor.set_toolbar_order(settings.editor_tool_order.clone());
         Self {
+            commands: Default::default(),
+            discovery: Default::default(),
+            steps: Default::default(),
             external_open_inbox: None,
             external_open_request: None,
             about_open: false,
@@ -668,6 +680,16 @@ impl MyImageApp {
     }
 
     fn begin_capture(&mut self, ctx: &egui::Context) {
+        if self.steps.active() {
+            self.steps.pause();
+            ctx.request_repaint();
+            return;
+        }
+        self.steps.setup = false;
+        self.commands.open = false;
+        if self.discovery.open {
+            self.discovery = Default::default();
+        }
         if self.quitting || self.quit_after_work {
             return;
         }
@@ -1368,6 +1390,18 @@ impl MyImageApp {
     fn handle_events(&mut self, ctx: &egui::Context) {
         self.poll_save_destination(ctx);
         while let Ok(event) = self.desktop_rx.try_recv() {
+            if self.steps.active() {
+                match event {
+                    DesktopEvent::Capture | DesktopEvent::ToggleScrollPause => self.steps.pause(),
+                    DesktopEvent::Quit => self.request_quit(ctx),
+                    DesktopEvent::CancelCapture | DesktopEvent::FinishScrollCapture => {
+                        self.steps.stop()
+                    }
+                    _ => {}
+                }
+                ctx.request_repaint();
+                continue;
+            }
             match event {
                 DesktopEvent::Capture => self.begin_capture(ctx),
                 DesktopEvent::CancelCapture => self.cancel_capture(ctx),
@@ -1907,6 +1941,12 @@ impl MyImageApp {
     }
 
     fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.steps.active() {
+            self.steps.quit_when_done = true;
+            self.steps.stop();
+            ctx.request_repaint();
+            return;
+        }
         if !self.captures_awaiting_save.is_empty() {
             self.status =
                 "Finish the current task to save your pending capture before quitting".into();
@@ -2430,7 +2470,11 @@ impl MyImageApp {
     }
 
     fn workspace_unobscured(&self) -> bool {
-        self.capture_hotkey_editor.is_none()
+        !self.discovery.open
+            && !self.commands.open
+            && !self.steps.setup
+            && !self.steps.active()
+            && self.capture_hotkey_editor.is_none()
             && !self.guide_open
             && !self.help.open
             && !self.about_open
@@ -2859,6 +2903,14 @@ impl MyImageApp {
             }
         }
         self.handle_events(ctx);
+        if self.steps.active() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.steps.stop();
+            }
+            self.step_ui(ctx);
+            return;
+        }
         self.resume_capture_requests(ctx);
         self.poll_external_open(ctx);
         let recording_active = self.recording_active();
@@ -2946,6 +2998,7 @@ impl MyImageApp {
         {
             self.open_help(ctx);
         }
+        self.command_input(ctx);
         self.prepare_updates(ctx);
         if self.video_workspace_active()
             && !self.editing_video_frame()
@@ -2963,6 +3016,7 @@ impl MyImageApp {
             self.save_windows_video();
         }
         if !self.busy
+            && self.workspace_unobscured()
             && !self.video_workspace_active()
             && self.capture_hotkey_editor.is_none()
             && !self.guide_open
@@ -2996,6 +3050,9 @@ impl MyImageApp {
         }
         self.dropped_files(ctx);
         self.workspace_panels(ctx);
+        self.commands_ui(ctx);
+        self.discovery_ui(ctx);
+        self.step_setup_ui(ctx);
         self.album_move_shortcut(ctx);
         if let Some(document) = &self.document {
             let has_privacy = document

@@ -470,7 +470,7 @@ impl EditorState {
         document: &mut Document,
         indices: &[usize],
     ) -> Result<bool, String> {
-        if self.locked_reference {
+        if self.locked_reference || !self.tool_preferences.auto_expand {
             Ok(false)
         } else {
             crate::canvas::extend_for_annotations(document, indices)
@@ -1854,6 +1854,25 @@ impl EditorState {
                 }
 
                 let mut stamp_dropped = false;
+                if ui.is_enabled()
+                    && !canvas_resizing
+                    && let Some(position) = ui.input(|i| i.pointer.interact_pos())
+                    && rect.intersect(ui.clip_rect()).contains(position)
+                    && egui::DragAndDrop::has_payload_of_type::<crate::library_panel::RecentDrag>(
+                        ui.ctx(),
+                    )
+                    && let Some(recent) =
+                        response.dnd_release_payload::<crate::library_panel::RecentDrag>()
+                {
+                    self.drop_recent(
+                        ui.ctx(),
+                        recent.0.clone(),
+                        object_point(position, rect, scale, document),
+                        document,
+                    );
+                    response.request_focus();
+                    stamp_dropped = true;
+                }
                 if (ui.is_enabled() && !canvas_resizing)
                     && let Some(position) = ui.input(|i| i.pointer.interact_pos())
                     && hit_rect.intersect(ui.clip_rect()).contains(position)
@@ -2109,7 +2128,11 @@ impl EditorState {
                     };
                     match image {
                         Ok(Some(texture)) => {
-                            paint_checkerboard_at(&painter, paint_rect, rect.min);
+                            if let Some([r, g, b]) = self.tool_preferences.backdrop {
+                                painter.rect_filled(paint_rect, 0, Color32::from_rgb(r, g, b));
+                            } else {
+                                paint_checkerboard_at(&painter, paint_rect, rect.min);
+                            }
                             render::paint_image_geometry(
                                 &painter,
                                 texture.id(),
@@ -2141,7 +2164,11 @@ impl EditorState {
                 } else {
                     // Undoing the last composited edit can leave a large drag texture alive.
                     preview.clear();
-                    paint_checkerboard_at(&painter, paint_rect, rect.min);
+                    if let Some([r, g, b]) = self.tool_preferences.backdrop {
+                        painter.rect_filled(paint_rect, 0, Color32::from_rgb(r, g, b));
+                    } else {
+                        paint_checkerboard_at(&painter, paint_rect, rect.min);
+                    }
                     render::paint_image_geometry(
                         &painter,
                         texture.id(),

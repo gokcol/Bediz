@@ -452,6 +452,8 @@ impl EditorState {
             if self.fill_picker_active() {
                 ui.small("Click the image to pick a color · Esc to cancel");
             }
+            let changed_color=color!=self.fill_tool.color;
+            object_properties::recent_colors(ui,&mut color,changed_color);
             let mut opacity = color[3] as f32 / 2.55;
             if object_properties::slider(ui, &mut opacity, 0.0..=100.0, "Opacity", "%") {
                 color[3] = (opacity * 2.55).round() as u8;

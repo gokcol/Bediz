@@ -103,7 +103,24 @@ impl SaveAsPanel {
             420.,
         )
         .modal(ctx, egui::Id::new("save_as_options"), |ui| {
-            ui.weak(format!("{} × {} pixels", size[0], size[1]));
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(format!("{} × {} pixels", size[0], size[1]));
+                egui::ComboBox::from_id_salt("export-presets").selected_text("Export presets").show_ui(ui,|ui|{
+                    for (name, format, scale, quality) in [
+                        ("Email · JPG · 50%",ExportFormat::Jpeg,OutputSize::Half,78),
+                        ("Presentation · PNG · 100%",ExportFormat::Png,OutputSize::Original,90),
+                        ("Document · PDF · 100%",ExportFormat::Pdf,OutputSize::Original,90),
+                        ("Web · JPG · 75%",ExportFormat::Jpeg,OutputSize::ThreeQuarters,85),
+                    ] {
+                        if ui.selectable_label(false,name).clicked(){
+                            self.format=SaveFormat::Image(format);
+                            self.options=ExportOptions{format,output_size:scale,jpeg_quality:quality,crisp_text:scale!=OutputSize::Original,..Default::default()};
+                            self.error=None;
+                            self.pixel_preview.close();
+                        }
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 ui.label("File format");
                 let formats = egui::ComboBox::from_id_salt("save_as_format")

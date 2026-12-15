@@ -1,13 +1,24 @@
 # Bediz privacy policy
 
-Effective date: 17 November 2026
+Updated 15 December 2026
 
-Bediz is a desktop screen-capture and image editor by Orhan Gökçöl, previously
-named SkyImage and MyImage. Bediz is the Mac and Windows display name from
-version 3.1.0 build 124. This policy applies to version 3.x, its GitHub
-distribution and its Microsoft Store edition, including copies using either
-previous name. The name change does not change data processing or storage
-locations.
+Bediz is a desktop capture and annotation app by Orhan Gökçöl for macOS and
+Windows. These notes cover the GitHub and Microsoft Store editions.
+
+## Step Recorder and search in Bediz 5.0
+
+Step Recorder starts only when you choose a display and start recording.
+It samples the primary mouse button and pointer location. Each recorded click
+saves the entire selected display and editable markers in a local album.
+It does not log keystrokes. Screenshots can include messages, notifications
+and anything typed on screen. Pause before showing private content. Done
+ends the session and keeps saved steps in the Albums folder.
+
+Search inside and duplicate review process stored images and rendered projects
+on your computer when you start a scan. The scan does not create a permanent
+text index or send images or matches to a service. Review matches yourself
+before removing any files. Annotation favorites store style information in
+your local preferences.
 
 ## On-device processing
 

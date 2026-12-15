@@ -57,6 +57,46 @@ const COLORS: [(&str, [u8; 3]); 8] = [
     ("White", [255; 3]),
 ];
 
+pub(super) fn recent_colors(ui: &mut egui::Ui, color: &mut [u8; 4], changed: bool) -> bool {
+    let id = egui::Id::new("bediz-recent-colors");
+    let mut colors = ui
+        .ctx()
+        .data(|d| d.get_temp::<Vec<[u8; 3]>>(id))
+        .unwrap_or_default();
+    let mut picked = false;
+    if !colors.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            ui.small("Recent");
+            for &[r, g, b] in &colors {
+                let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.), Sense::click());
+                ui.painter().rect(
+                    rect.shrink(2.),
+                    5,
+                    Color32::from_rgb(r, g, b),
+                    Stroke::new(1., crate::appearance::palette(ui.ctx()).border),
+                    StrokeKind::Inside,
+                );
+                if response
+                    .hover_hint(format!("#{r:02X}{g:02X}{b:02X}"))
+                    .clicked()
+                {
+                    color[..3].copy_from_slice(&[r, g, b]);
+                    picked = true;
+                }
+            }
+        });
+    }
+    if (changed || picked) && color[3] != 0 {
+        let rgb = [color[0], color[1], color[2]];
+        colors.retain(|c| *c != rgb);
+        colors.insert(0, rgb);
+        colors.truncate(7);
+        ui.ctx().data_mut(|d| d.insert_temp(id, colors));
+    }
+    picked
+}
+
 pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -111,7 +151,7 @@ pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
                 .changed();
         }
     });
-    changed
+    recent_colors(ui, color, changed) || changed
 }
 
 pub(super) fn slider<N: egui::emath::Numeric>(

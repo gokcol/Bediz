@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPreferences {
+    pub(super) auto_expand: bool,
+    pub(super) backdrop: Option<[u8; 3]>,
+    favorites: Vec<RememberedAppearance>,
+    keys: std::collections::BTreeMap<String, String>,
     appearances: Vec<RememberedAppearance>,
     custom_styles: Vec<CustomStyles>,
     shape: AnnotationKind,
@@ -15,6 +19,10 @@ pub struct ToolPreferences {
 impl Default for ToolPreferences {
     fn default() -> Self {
         Self {
+            auto_expand: true,
+            backdrop: None,
+            favorites: Vec::new(),
+            keys: Default::default(),
             appearances: Vec::new(),
             custom_styles: Vec::new(),
             shape: AnnotationKind::Rectangle,
@@ -249,6 +257,12 @@ impl Appearance {
 
 impl ToolPreferences {
     fn normalized(mut self) -> Self {
+        self.favorites.truncate(24);
+        self.favorites.retain_mut(|entry| {
+            entry.appearance.arrow.curve = None;
+            entry.appearance.arrow.connection = None;
+            can_favorite(entry.kind) && entry.appearance.valid()
+        });
         let mut entries = Vec::<RememberedAppearance>::new();
         for mut entry in self.appearances {
             entry.appearance.arrow.curve = None;
@@ -468,10 +482,282 @@ impl EditorState {
     }
 }
 
+fn can_favorite(kind: AnnotationKind) -> bool {
+    !kind.is_area_edit()
+        && !matches!(
+            kind,
+            AnnotationKind::Fill | AnnotationKind::Stamp | AnnotationKind::LocalAdjust
+        )
+}
+
+impl EditorState {
+    pub(crate) fn tool_settings_ui(&mut self, ui: &mut egui::Ui) {
+        let tools = self.tools();
+        let prefs = &mut self.tool_preferences;
+        let changed = &mut self.tool_preferences_changed;
+        *changed |= ui
+            .checkbox(
+                &mut prefs.auto_expand,
+                "Auto-expand canvas when placing artwork",
+            )
+            .changed();
+        ui.horizontal(|ui| {
+            ui.label("Transparent areas");
+            let mut solid = prefs.backdrop.is_some();
+            if ui.checkbox(&mut solid, "Preview color").changed() {
+                prefs.backdrop = solid.then_some([235, 239, 246]);
+                *changed = true;
+            }
+            if let Some(color) = &mut prefs.backdrop {
+                *changed |= ui.color_edit_button_srgb(color).changed();
+            }
+        });
+        ui.small("Preview only. Exported transparency stays intact.");
+        ui.collapsing("Tool shortcuts", |ui| {
+            ui.small(
+                "Choose a letter for each tool. Reassigning a letter removes its previous binding.",
+            );
+            egui::Grid::new("bediz-tool-keys")
+                .striped(true)
+                .show(ui, |ui| {
+                    for (_, label, _) in tools {
+                        ui.label(label);
+                        let old = prefs.keys.get(label).cloned().unwrap_or_default();
+                        let mut choice = old.clone();
+                        egui::ComboBox::from_id_salt(label)
+                            .width(76.)
+                            .selected_text(if old.is_empty() { "Off" } else { &old })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut choice, String::new(), "Off");
+                                for key in 'A'..='Z' {
+                                    let key = key.to_string();
+                                    let hint = prefs
+                                        .keys
+                                        .iter()
+                                        .find(|(_, v)| **v == key)
+                                        .map(|(k, _)| format!("{key} · {k}"))
+                                        .unwrap_or_else(|| key.clone());
+                                    ui.selectable_value(&mut choice, key, hint);
+                                }
+                            });
+                        if old != choice {
+                            prefs.keys.retain(|k, v| k != label && *v != choice);
+                            if !choice.is_empty() {
+                                prefs.keys.insert(label.to_string(), choice);
+                            }
+                            *changed = true;
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    pub(crate) fn tool_labels(&self) -> Vec<(&'static str, String)> {
+        self.tools()
+            .into_iter()
+            .map(|(_, label, _)| {
+                (
+                    label,
+                    self.tool_preferences
+                        .keys
+                        .get(label)
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn run_tool(
+        &mut self,
+        label: &str,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        if let Some((tool, _, _)) = self.tools().into_iter().find(|(_, name, _)| *name == label) {
+            self.choose_tool(tool, document, history);
+        }
+    }
+
+    pub(crate) fn tool_keys(
+        &mut self,
+        ctx: &egui::Context,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        let focus = ctx.memory(|m| m.focused());
+        if focus.is_some_and(|id| !self.canvas_focus_ids.is_some_and(|ids| ids.contains(&id)))
+            || self.has_modal()
+            || self.gesture.is_some()
+            || self.tool_preferences.keys.is_empty()
+        {
+            return;
+        }
+        let command = self.tool_preferences.keys.iter().find_map(|(name, key)| {
+            let key = egui::Key::from_name(key)?;
+            ctx.input_mut(|i| i.modifiers.is_none() && i.consume_key(Modifiers::NONE, key))
+                .then(|| name.clone())
+        });
+        if let Some(name) = command {
+            self.run_tool(&name, document, history);
+        }
+    }
+
+    pub(crate) fn favorites_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        ui.set_min_width(220.);
+        ui.strong("Annotation favorites");
+        if let Some(kind) = self.style_kind(document).filter(|k| can_favorite(*k)) {
+            let current = RememberedAppearance {
+                kind,
+                appearance: Appearance::from_editor(self),
+            };
+            let favorites = &mut self.tool_preferences.favorites;
+            if !favorites.contains(&current) && current.appearance.valid() {
+                if ui
+                    .add_enabled(
+                        favorites.len() < 24,
+                        egui::Button::new(format!("Save {} style", quick_styles::kind_name(kind))),
+                    )
+                    .hover_hint("Keep up to 24 tool styles")
+                    .clicked()
+                {
+                    favorites.insert(0, current);
+                    self.tool_preferences_changed = true;
+                }
+            } else {
+                ui.weak("Current style saved");
+            }
+        } else {
+            ui.weak("Choose a drawing tool or object to save its style.");
+        }
+        ui.separator();
+        let mut pick = None;
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .max_height(298.)
+            .show(ui, |ui| {
+                for (i, entry) in self.tool_preferences.favorites.iter().enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.horizontal(|ui| {
+                            let [r, g, b, _] = entry.appearance.color;
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(24.), Sense::hover());
+                            let tool = self
+                                .tools()
+                                .into_iter()
+                                .find(|(t, _, _)| t.kind() == Some(entry.kind))
+                                .map(|t| t.0)
+                                .unwrap_or_else(|| shape_tool(entry.kind));
+                            paint_tool_icon(
+                                ui.painter(),
+                                rect.center(),
+                                tool,
+                                Color32::from_rgb(r, g, b),
+                            );
+                            let style = &entry.appearance;
+                            let value = match entry.kind {
+                                AnnotationKind::Text | AnnotationKind::Callout => style.font_size,
+                                AnnotationKind::Step => style.step_diameter,
+                                _ if entry.kind.is_effect() => style.effect_size as f32,
+                                _ => style.stroke_width,
+                            };
+                            if ui
+                                .add_sized(
+                                    [150., 26.],
+                                    egui::Button::new(format!(
+                                        "{} · {value} px",
+                                        quick_styles::kind_name(entry.kind)
+                                    ))
+                                    .frame(false),
+                                )
+                                .hover_hint("Draw with this style")
+                                .clicked()
+                            {
+                                pick = Some((tool, entry.clone()));
+                                ui.close();
+                            }
+                            if crate::appearance::icon_button(
+                                ui,
+                                "Remove favorite",
+                                DialogIcon::Close,
+                            )
+                            .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                        })
+                    });
+                }
+            });
+        if let Some(i) = remove {
+            self.tool_preferences.favorites.remove(i);
+            self.tool_preferences_changed = true;
+        }
+        if let Some((tool, entry)) = pick {
+            self.finish_gesture(document, history);
+            self.deselect_pixels();
+            self.select(None, document);
+            if entry.kind.is_shape() {
+                self.shape_kind = entry.kind;
+                self.shapes_3d = entry.kind.is_3d();
+                self.remember_shape_choice();
+            }
+            self.choose_tool(tool, document, history);
+            entry.appearance.apply(self);
+            self.remember_appearance(entry.kind);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::arrow_style::{Endpoint, Pattern};
+
+    #[test]
+    fn favorite_and_shortcut_survive_reload_and_canvas_focus() {
+        let mut editor = EditorState::default();
+        let mut d = document();
+        let mut history = EditHistory::new(d.edit_state());
+        editor.text = "private text".into();
+        let mut prefs: ToolPreferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.auto_expand);
+        prefs.favorites.push(RememberedAppearance {
+            kind: AnnotationKind::Text,
+            appearance: Appearance::from_editor(&editor),
+        });
+        prefs.keys.insert("Arrow".into(), "Q".into());
+        let serialized = serde_json::to_string(&prefs).unwrap();
+        assert!(!serialized.contains("private text"));
+        editor.set_tool_preferences(serde_json::from_str(&serialized).unwrap());
+        assert_eq!(editor.tool_preferences.favorites.len(), 1);
+        let ctx = egui::Context::default();
+        let canvas = egui::Id::new("canvas");
+        editor.canvas_focus_ids = Some([canvas, canvas]);
+        for (focus, expected) in [(egui::Id::new("field"), false), (canvas, true)] {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Q,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                ctx.memory_mut(|m| m.request_focus(focus));
+                editor.tool_keys(ctx, &mut d, &mut history);
+            });
+            assert_eq!(editor.tool == Tool::Arrow, expected);
+        }
+    }
 
     fn document() -> Document {
         Document {

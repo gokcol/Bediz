@@ -343,6 +343,35 @@ impl EditorState {
             ctx.request_repaint();
         });
     }
+    pub(super) fn drop_recent(
+        &mut self,
+        ctx: &egui::Context,
+        path: std::path::PathBuf,
+        at: Point,
+        document: &Document,
+    ) {
+        if self.clipboard_job.is_some() {
+            return;
+        }
+        let snapshot = document.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.clipboard_job = Some(ClipboardJob {
+            receiver: rx,
+            copy_started: None,
+        });
+        self.clipboard_status = Some("Adding image layer…".into());
+        std::thread::spawn(move || {
+            let result = crate::library::visible_pixels(&path).and_then(|pixels| {
+                let (source, bounds) = crate::image_clipboard::pasted_raster(pixels, &snapshot)?;
+                let rect = Rect::from_center_size(Pos2::new(at.x, at.y), bounds.size());
+                Ok(ClipboardResult::Pasted(source, rect, Box::new(snapshot)))
+            });
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
     fn paste_clipboard(&mut self, ctx: &egui::Context, document: &Document, text: String) {
         if self.clipboard_job.is_some() {
             return;
@@ -1295,6 +1324,33 @@ mod tests {
             Some("Copied to clipboard · 120 × 200 px")
         );
         assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn recent_drop_can_extend_the_canvas_and_undo_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.png");
+        image::RgbaImage::from_pixel(80, 60, image::Rgba([55, 66, 77, 255]))
+            .save(&path)
+            .unwrap();
+        for enabled in [true, false] {
+            let mut e = EditorState::default();
+            e.tool_preferences.auto_expand = enabled;
+            let mut d = blank();
+            let before = d.edit_state();
+            let mut h = EditHistory::new(before.clone());
+            e.drop_recent(
+                &egui::Context::default(),
+                path.clone(),
+                Point { x: 799., y: 300. },
+                &d,
+            );
+            finish_clipboard(&mut e, &mut d, &mut h);
+            assert_eq!(d.annotations.len(), 1, "{:?}", e.image_error);
+            assert_eq!(d.geometry != Default::default(), enabled);
+            assert!(h.undo(&mut d));
+            assert_eq!(d.edit_state(), before);
+        }
     }
 
     fn blank() -> Document {

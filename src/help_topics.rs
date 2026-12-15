@@ -236,6 +236,54 @@ pub(super) const LESSONS: &[Lesson] = &[
         show_shortcut: false,
     },
     Lesson {
+        chapter: Capture,
+        title: "Record a walkthrough",
+        overview: "Step Recorder turns primary clicks on one display into editable screenshots.",
+        steps: &[
+            step(
+                "Set up",
+                "Choose Step Recorder in Home or Capture. Name the album, select a display and hide private information. Start recording gives you three seconds to switch apps.",
+            ),
+            step(
+                "Walk through the task",
+                "Click once per step. Wait for the count to advance. Pause and Resume from the floating bar or with your capture shortcut. Rapid clicks may be skipped.",
+            ),
+            step(
+                "Finish and review",
+                "Choose Done. Open each step in the Walkthrough album to adjust the numbered marker and highlight. Add titles, check the order and export the album as PDF.",
+            ),
+        ],
+        tip: Some(
+            "Each step includes the entire chosen display. Pause before entering personal details and check every step before sharing.",
+        ),
+        show_shortcut: true,
+    },
+    Lesson {
+        chapter: Annotate,
+        title: "Reuse styles and images",
+        overview: "Keep frequently used styles and build a composition from several captures.",
+        steps: &[
+            step(
+                "Save a favorite",
+                "Choose a tool or select an object. Open the Editor star and save its style. Pick a saved style to draw again. Use the X beside a favorite to remove it.",
+            ),
+            step(
+                "Add a layer",
+                "Drag an image or project from Recents onto the canvas. A project arrives as one image of the visible layers. Undo removes the new layer and any canvas growth together.",
+            ),
+            step(
+                "Set your defaults",
+                "In Settings → Tools, control automatic expansion and preview transparent areas against a color. Assign a single letter under Tool shortcuts. Use Command+K on Mac or Ctrl+K on Windows to search commands.",
+            ),
+            step(
+                "Export a copy",
+                "Open Save As and choose an export preset. Check the format and dimensions before saving.",
+            ),
+        ],
+        tip: Some("A favorite remembers appearance. It does not save the words in a text box."),
+        show_shortcut: false,
+    },
+    Lesson {
         chapter: Annotate,
         title: "Add arrows, text, and other marks",
         overview: "Turn a screenshot into an explanation with editable artwork.",
@@ -731,6 +779,27 @@ pub(super) const LESSONS: &[Lesson] = &[
             "Quick start & shortcuts in the calico App menu shows the common editor shortcuts.",
         ),
         show_shortcut: true,
+    },
+    Lesson {
+        chapter: Customization,
+        title: "Search inside captures and compare duplicates",
+        overview: "Choose the scan icon in Library, Albums or an open album to search that collection.",
+        steps: &[
+            step(
+                "Search inside",
+                "Enter words visible in a saved screenshot and choose Search. Bediz reads the rendered image locally. Text recognition can miss small or obscured words.",
+            ),
+            step(
+                "Find duplicates",
+                "Choose Find duplicates, then Compare. Matching pixels may still belong to different editable projects. Similar results are suggestions.",
+            ),
+            step(
+                "Review",
+                "Open a result to inspect it. No files are deleted by the scan. Stop a scan at any time or close the dialog to clear the results.",
+            ),
+        ],
+        tip: None,
+        show_shortcut: false,
     },
     Lesson {
         chapter: Customization,

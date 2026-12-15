@@ -504,7 +504,7 @@ fn overlay_geometry(display: &DisplayInfo, desktop_units_per_point: f32) -> (Pos
     )
 }
 
-fn display_pointer_fraction(pointer: Pos2, display: &DisplayInfo) -> Option<Vec2> {
+pub(super) fn display_pointer_fraction(pointer: Pos2, display: &DisplayInfo) -> Option<Vec2> {
     // Quartz uses desktop points and Windows uses physical desktop pixels.
     // Half-open edges assign a cursor on a display seam to exactly one overlay.
     let local = pointer - Pos2::new(display.x as f32, display.y as f32);
@@ -2744,7 +2744,7 @@ impl ScrollSession {
     }
 }
 
-fn show_scroll_viewport(
+pub(super) fn show_scroll_viewport(
     ctx: &egui::Context,
     index: usize,
     rect: Rect,
