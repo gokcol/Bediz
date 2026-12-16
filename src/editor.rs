@@ -18,6 +18,9 @@ mod annotation_presets;
 mod annotation_selection;
 #[path = "area_selection.rs"]
 mod area_selection;
+#[path = "region_shape.rs"]
+mod region_shape;
+use region_shape::RegionShape;
 #[path = "canvas_handles.rs"]
 mod canvas_handles;
 #[path = "canvas_menu.rs"]
@@ -318,7 +321,9 @@ pub struct EditorState {
     tool_preferences: ToolPreferences,
     tool_preferences_changed: bool,
     toolbar_customizer: bool,
-    lasso: bool,
+    region_shape: RegionShape,
+    region_vertices: Vec<Point>,
+    round_radius: u32,
     area_drag: Option<area_selection::AreaDrag>,
     move_pixels: bool,
     area_aspect_ratio: Option<f64>,
@@ -401,7 +406,9 @@ impl Default for EditorState {
             tool_preferences_changed: false,
             toolbar_customizer: false,
 
-            lasso: false,
+            region_shape: RegionShape::Rectangle,
+            region_vertices: Vec::new(),
+            round_radius: 16,
             area_drag: None,
             move_pixels: true,
             area_aspect_ratio: None,
@@ -514,6 +521,7 @@ impl EditorState {
     /// before saving, hiding, exporting, or switching to another workspace.
     pub fn finish_gesture(&mut self, document: &mut Document, history: &mut EditHistory) {
         self.select_press = None;
+        self.region_vertices.clear();
         self.finish_canvas_resize(document, history);
         self.finish_properties(document, history);
         self.finish_text_editor(document, history, true);
@@ -687,7 +695,7 @@ impl EditorState {
             self.open_text_editor(index, document.edit_state(), document);
         }
         self.poll_extra_tools(ui.ctx(), document, history);
-        self.poll_fill(ui.ctx(), document, history);
+        self.poll_fill(ui.ctx(), document, history, preview);
         self.poll_text_extraction(document);
         self.poll_color_sample(ui.ctx(), document, history);
         self.poll_retouch(ui.ctx(), document);
@@ -710,6 +718,12 @@ impl EditorState {
                 && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
                 self.rotation = None;
+            }
+            if !self.region_vertices.is_empty()
+                && ui.is_enabled()
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                self.vertex_shortcuts(ui, document);
             }
             // Image history shortcuts also work after menu, toolbar and property
             // controls take focus. Text editors retain their own local undo.
@@ -1775,7 +1789,13 @@ impl EditorState {
                     } else {
                         image_point(position, rect, scale, document)
                     };
-                    if self.tool == Tool::Crop {
+                    if self.tool == Tool::Area
+                        && self.region_shape.vertex_mode()
+                        && !(self.over_area_handle(point, document)
+                            || self.inside_area(point, document))
+                    {
+                        self.add_region_vertex(point, scale, document);
+                    } else if self.tool == Tool::Crop {
                         if let Some(crop) = &mut self.crop {
                             crop.drag_start = Some(point);
                             crop.rect = crop_between(point, point, document);
@@ -1947,6 +1967,13 @@ impl EditorState {
                     }
                 }
                 if self.area_drag.is_some() && (ui.is_enabled() && !canvas_resizing) {
+                    // A late Shift press can also constrain the current ellipse.
+                    if self.region_shape == RegionShape::Ellipse
+                        && ui.input(|i| i.modifiers.shift)
+                        && let Some(drag) = &mut self.area_drag
+                    {
+                        drag.circle = true;
+                    }
                     for position in ui.input(|i| {
                         i.events
                             .iter()
@@ -2202,6 +2229,15 @@ impl EditorState {
                 } else {
                     self.paint_area(&selection_painter, document, rect.min, scale);
                 }
+                if self.tool == Tool::Area && !self.region_vertices.is_empty() {
+                    self.paint_vertices(
+                        &selection_painter,
+                        rect.min,
+                        scale,
+                        document,
+                        response.hover_pos(),
+                    );
+                }
                 if let Some(crop) = &self.crop {
                     paint_crop(&painter, crop.rect, document, rect, scale);
                 }
@@ -2324,7 +2360,7 @@ impl EditorState {
                             Stroke::new(1.5, Color32::WHITE),
                         ));
                     }
-                    let mut cursor = response
+                    let cursor = response
                         .hover_pos()
                         .map_or(CursorIcon::Default, |position| {
                             let alternate = ui.input(|i| i.modifiers.alt);
@@ -2337,11 +2373,6 @@ impl EditorState {
                                 document,
                             )
                         });
-                    if cursor == CursorIcon::None
-                        && (!ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()))
-                    {
-                        cursor = CursorIcon::Default;
-                    }
                     response.clone().on_hover_cursor(cursor);
                 } else if canvas_input
                     && let Some(position) = ui.input(|i| i.pointer.hover_pos())
@@ -2386,18 +2417,20 @@ impl EditorState {
                     self.paint_canvas_handles(ui, document, paint_rect);
                 }
                 // Paint after the handles so their resize cursors take priority.
+                // A fill or autosave temporarily disables input. Keep the bucket
+                // painted even while egui reports a disabled response as unhovered.
                 if self.tool == Tool::Fill
-                    && ui.ctx().output(|output| output.cursor_icon) == CursorIcon::None
+                    && !self.precision_active()
+                    && !self.has_dialog()
+                    && ui.opacity() == 1.
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && response.contains_pointer()
+                    && (response.hovered() || !ui.input(|i| i.pointer.any_down()))
+                    && let Some(position) = ui.input(|i| i.pointer.hover_pos())
+                    && ui.ctx().output(|o| o.cursor_icon) == CursorIcon::Default
                 {
-                    if response.hovered()
-                        && ui.is_enabled()
-                        && !egui::Popup::is_any_open(ui.ctx())
-                        && let Some(position) = response.hover_pos()
-                    {
-                        self.paint_fill_cursor(ui.ctx(), position);
-                    } else {
-                        ui.ctx().set_cursor_icon(CursorIcon::Default);
-                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::None);
+                    self.paint_fill_cursor(ui.ctx(), position);
                 }
             });
         self.resize_feedback_ui(ui, feedback_bounds);
@@ -2426,11 +2459,8 @@ impl EditorState {
             return self.area_cursor(at, document);
         }
         if self.tool == Tool::Fill {
-            return if self.fill_tool.busy() {
-                CursorIcon::Wait
-            } else {
-                CursorIcon::None
-            };
+            // Hide the system cursor only when we actually paint the bucket.
+            return CursorIcon::Default;
         }
         if self.tool != Tool::Select && !self.draws_objects() {
             return CursorIcon::Crosshair;
@@ -2853,6 +2883,7 @@ impl EditorState {
         }
         self.selected = index;
         if let Some(annotation) = index.and_then(|i| document.annotations.get(i)) {
+            self.region_vertices.clear();
             if !annotation.kind.needs_composite() || annotation.kind.is_studio() {
                 self.area = None;
                 self.area_mask.clear();
@@ -3106,25 +3137,28 @@ fn hits_transformed(
 ) -> bool {
     for edit in annotation.layer.region_edits.iter().rev() {
         let source = edit.bounds(annotation.start);
+        let contains = |p: Pos2| {
+            let uv = (p - source.min) / source.size();
+            source.contains(p)
+                && (edit.mask.is_empty() || crate::studio::polygon_contains(&edit.mask, uv.x, uv.y))
+        };
         if edit.angle != 0 {
             let start = crate::rotation::Rotation::new(edit.angle)
                 .inverse()
                 .around(point(at), source.center());
-            if source.contains(start) {
+            if contains(start) {
                 at = from_pos(start);
-            } else if source.contains(point(at)) {
+            } else if contains(point(at)) {
                 return false;
             }
             continue;
         }
         if let Some([dx, dy]) = edit.offset
-            && source
-                .translate(egui::vec2(dx as f32, dy as f32))
-                .contains(point(at))
+            && contains(point(at) - egui::vec2(dx as f32, dy as f32))
         {
             at.x -= dx as f32;
             at.y -= dy as f32;
-        } else if source.contains(point(at)) {
+        } else if contains(point(at)) {
             return false;
         }
     }
@@ -4702,6 +4736,108 @@ mod tests {
             button: PointerButton::Primary,
             pressed,
             modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn curved_region_inputs_select_pixels_from_the_canvas_margin() {
+        for (shape, shift, width) in [
+            (RegionShape::Circle, false, 40.),
+            (RegionShape::Ellipse, true, 40.),
+            (RegionShape::Ellipse, false, 60.),
+            (RegionShape::Rounded, false, 60.),
+        ] {
+            let context = egui::Context::default();
+            let texture = context.load_texture(
+                "shapes",
+                egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+                Default::default(),
+            );
+            let mut document = Document {
+                image: std::sync::Arc::new(image::RgbaImage::new(100, 100)),
+                annotations: vec![],
+                geometry: Default::default(),
+            };
+            let mut history = EditHistory::new(document.edit_state());
+            let mut editor = EditorState {
+                tool: Tool::Area,
+                fit: false,
+                region_shape: shape,
+                ..Default::default()
+            };
+            let start = egui::pos2(50., 110.);
+            let end = egui::pos2(130., 150.);
+            let mut press = button_event(start, true);
+            if let egui::Event::PointerButton { modifiers, .. } = &mut press {
+                modifiers.shift = shift;
+            }
+            for events in [
+                vec![],
+                vec![egui::Event::PointerMoved(start), press],
+                vec![egui::Event::PointerMoved(end)],
+                vec![button_event(end, false)],
+            ] {
+                canvas_frame(
+                    &mut editor,
+                    &mut document,
+                    &mut history,
+                    &context,
+                    &texture,
+                    events,
+                );
+            }
+            assert_eq!(
+                editor.area,
+                Some(Rect::from_min_size(
+                    egui::pos2(0., 40.),
+                    egui::vec2(width, 40.)
+                ))
+            );
+            assert!(editor.inside_area(Point { x: 20., y: 60. }, &document));
+            assert!(!editor.inside_area(Point { x: 0.1, y: 40.1 }, &document));
+            assert!(!history.can_undo());
+        }
+    }
+
+    #[test]
+    fn point_region_clicks_complete_the_shape_without_adding_annotations() {
+        for shape in [RegionShape::FourCorners, RegionShape::Polygon] {
+            let ctx = egui::Context::default();
+            let tex = ctx.load_texture(
+                "point shape",
+                egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+                Default::default(),
+            );
+            let mut doc = Document {
+                image: std::sync::Arc::new(image::RgbaImage::new(100, 100)),
+                annotations: vec![],
+                geometry: Default::default(),
+            };
+            let mut history = EditHistory::new(doc.edit_state());
+            let mut editor = EditorState {
+                tool: Tool::Area,
+                fit: false,
+                region_shape: shape,
+                ..Default::default()
+            };
+            canvas_frame(&mut editor, &mut doc, &mut history, &ctx, &tex, vec![]);
+            let mut clicks = vec![(80., 80.), (150., 95.), (160., 155.), (90., 155.)];
+            if shape == RegionShape::Polygon {
+                clicks.push((80., 80.));
+            }
+            for (x, y) in clicks {
+                let p = egui::pos2(x, y);
+                for events in [
+                    vec![egui::Event::PointerMoved(p), button_event(p, true)],
+                    vec![button_event(p, false)],
+                ] {
+                    canvas_frame(&mut editor, &mut doc, &mut history, &ctx, &tex, events);
+                }
+            }
+            assert!(editor.region_vertices.is_empty());
+            assert!(editor.inside_area(Point { x: 50., y: 50. }, &doc));
+            assert!(!editor.inside_area(Point { x: 88., y: 12. }, &doc));
+            assert!(doc.annotations.is_empty() && !history.can_undo());
         }
     }
 

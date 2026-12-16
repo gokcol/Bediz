@@ -1262,6 +1262,43 @@ pub fn interactive_preview(document: &Document, max_side: u32) -> Result<RgbaIma
 /// coordinates. Geometry remains a GPU transform, so a crop or rotation cannot
 /// briefly expose unfiltered source pixels. Call on the preview worker.
 pub fn privacy_preview(document: &Document, max_side: u32) -> Result<RgbaImage, String> {
+    preview_pixels(document, max_side, None)
+}
+
+/// One worker-only resampled base per active fill tool. Never expose this
+/// uncomposited buffer to the UI, even if a layer fails to render.
+pub(crate) struct FillBase {
+    original: std::sync::Weak<RgbaImage>,
+    geometry: crate::geometry::ImageGeometry,
+    pixels: RgbaImage,
+}
+
+impl FillBase {
+    pub(crate) fn matches(&self, document: &Document) -> bool {
+        self.original.ptr_eq(&Arc::downgrade(&document.image)) && self.geometry == document.geometry
+    }
+}
+
+pub(crate) fn fill_preview(
+    document: &Document,
+    max_side: u32,
+    base: &mut Option<FillBase>,
+) -> Result<RgbaImage, String> {
+    if base.as_ref().is_some_and(|b| !b.matches(document)) {
+        *base = None;
+    }
+    preview_pixels(
+        document,
+        max_side.min(crate::privacy_preview::MAX_PREVIEW_SIDE),
+        Some(base),
+    )
+}
+
+fn preview_pixels(
+    document: &Document,
+    max_side: u32,
+    base: Option<&mut Option<FillBase>>,
+) -> Result<RgbaImage, String> {
     crate::document::validate_document(document)?;
     if document.geometry.page.is_some() {
         return interactive_preview(document, max_side.min(4096));
@@ -1275,9 +1312,7 @@ pub fn privacy_preview(document: &Document, max_side: u32) -> Result<RgbaImage, 
     let max_side = max_side.min(4096);
     let original = [document.image.width(), document.image.height()];
     let dimensions = fit_dimensions(original, max_side, max_side);
-    let mut output = if dimensions == original {
-        (*document.image).clone()
-    } else {
+    let sample = || {
         sample_view(
             &ThumbnailSource {
                 image: &document.image,
@@ -1286,6 +1321,28 @@ pub fn privacy_preview(document: &Document, max_side: u32) -> Result<RgbaImage, 
             },
             dimensions,
         )
+    };
+    let mut output = if dimensions == original {
+        if let Some(slot) = base {
+            *slot = None;
+        }
+        (*document.image).clone()
+    } else if let Some(slot) = base {
+        if slot
+            .as_ref()
+            .is_some_and(|b| b.pixels.dimensions() != dimensions.into())
+        {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| FillBase {
+            original: Arc::downgrade(&document.image),
+            geometry: document.geometry,
+            pixels: sample(),
+        })
+        .pixels
+        .clone()
+    } else {
+        sample()
     };
     let scale = [
         dimensions[0] as f32 / original[0] as f32,

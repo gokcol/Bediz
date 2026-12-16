@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct AreaDrag {
     origin: Point,
+    pub(super) circle: bool,
     before: EditState,
     rect: Option<Rect>,
     index: Option<usize>,
@@ -118,6 +119,7 @@ impl EditorState {
     }
 
     pub(super) fn deselect_pixels(&mut self) {
+        self.region_vertices.clear();
         self.region_scope = Default::default();
         self.select_press = None;
         self.move_pixels = true;
@@ -279,6 +281,7 @@ impl EditorState {
         self.clipboard_status = None;
         self.area_drag = Some(AreaDrag {
             origin: at,
+            circle: self.region_shape == RegionShape::Circle,
             before: document.edit_state(),
             rect,
             index,
@@ -505,7 +508,7 @@ impl EditorState {
                 self.pixel_mask = drag.pixel_mask.clone();
             } else {
                 self.clear_selection();
-                if self.lasso {
+                if self.region_shape == RegionShape::Lasso {
                     if drag.samples.len() < crate::document::MAX_STROKE_POINTS
                         && drag
                             .samples
@@ -539,6 +542,16 @@ impl EditorState {
                             .collect();
                     }
                 } else {
+                    if self.tool == Tool::Area
+                        && matches!(
+                            self.region_shape,
+                            RegionShape::Rounded | RegionShape::Ellipse | RegionShape::Circle
+                        )
+                    {
+                        self.curved_selection(drag.origin, at, drag.circle, document);
+                        self.area_drag = Some(drag);
+                        return;
+                    }
                     // A drag may begin in the workspace margin. Only create a
                     // pixel selection once its rectangle reaches the image;
                     // crop_between otherwise rounds an outside drag to one pixel.
@@ -598,7 +611,7 @@ impl EditorState {
                 document.annotations.remove(index);
                 self.clear_selection();
             }
-            if !drag.moving && self.lasso && self.area_mask.len() < 3 {
+            if !drag.moving && self.region_shape == RegionShape::Lasso && self.area_mask.len() < 3 {
                 self.area = None;
                 self.area_mask.clear();
             }
@@ -1042,6 +1055,121 @@ fn paint_selection_outline(painter: &egui::Painter, mut points: Vec<Pos2>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ellipse_and_rounded_copy_match_deleted_pixels_and_undo() {
+        for shape in [
+            RegionShape::Ellipse,
+            RegionShape::Circle,
+            RegionShape::Rounded,
+        ] {
+            let mut editor = EditorState {
+                tool: Tool::Area,
+                region_shape: shape,
+                round_radius: 8,
+                ..Default::default()
+            };
+            let mut doc = doc();
+            let old = doc.edit_state();
+            let mut history = EditHistory::new(old.clone());
+            editor.curved_selection(
+                Point { x: 90., y: 65. },
+                Point { x: 10., y: 15. },
+                shape == RegionShape::Circle,
+                &doc,
+            );
+            let area = editor.area.unwrap();
+            let copy =
+                crate::image_clipboard::copy_pixels_masked(&doc, editor.pixel_area(&doc), None)
+                    .unwrap();
+            assert_eq!(
+                copy.dimensions(),
+                (if shape == RegionShape::Circle { 50 } else { 80 }, 50)
+            );
+            assert_eq!(copy.get_pixel(0, 0).0, [0; 4]);
+            assert_eq!(copy.get_pixel(25, 25)[3], 255);
+            if shape == RegionShape::Rounded {
+                assert_eq!(copy.get_pixel(9, 0)[3], 255);
+            } else {
+                assert_eq!(copy.get_pixel(9, 0)[3], 0);
+            }
+            editor.delete_current_selection(&mut doc, &mut history);
+            let flat = render::flatten(&doc).unwrap();
+            for (x, y, pixel) in copy.enumerate_pixels() {
+                let pos = (area.left() as u32 + x, area.top() as u32 + y);
+                let deleted = flat.get_pixel(pos.0, pos.1);
+                let original = doc.image.get_pixel(pos.0, pos.1);
+                assert!(if pixel[3] == 0 {
+                    deleted == original
+                } else {
+                    pixel == original && deleted[3] == 0
+                });
+            }
+            assert!(history.undo(&mut doc));
+            assert_eq!(doc.edit_state(), old);
+        }
+    }
+
+    #[test]
+    fn invalid_fourth_corner_is_retryable_and_polygon_can_finish_on_its_last_vertex() {
+        let doc = doc();
+        let mut editor = EditorState {
+            tool: Tool::Area,
+            region_shape: RegionShape::FourCorners,
+            ..Default::default()
+        };
+        let add =
+            |editor: &mut EditorState, x, y| editor.add_region_vertex(Point { x, y }, 1., &doc);
+        for (x, y) in [(0., 0.), (80., 0.), (80., 80.), (50., 40.)] {
+            add(&mut editor, x, y);
+        }
+        assert!(editor.area.is_none() && editor.image_error.is_some());
+        assert_eq!(editor.region_vertices.len(), 3);
+        add(&mut editor, 0., 80.);
+        assert!(
+            editor.region_vertices.is_empty()
+                && editor.area.is_some()
+                && editor.image_error.is_none()
+        );
+        editor.deselect_pixels();
+        editor.region_shape = RegionShape::Polygon;
+        for (x, y) in [(0., 0.), (80., 0.), (80., 80.), (40., 40.), (0., 80.)] {
+            add(&mut editor, x, y);
+        }
+        assert!(editor.area.is_none());
+        add(&mut editor, 0., 80.);
+        assert!(editor.inside_area(Point { x: 40., y: 20. }, &doc));
+        assert!(!editor.inside_area(Point { x: 40., y: 70. }, &doc));
+    }
+
+    #[test]
+    fn circular_selection_tracks_cropped_flipped_and_resized_pixels() {
+        for turns in 0..4 {
+            let mut doc = doc();
+            doc.geometry.crop = Some(crate::geometry::CropRect {
+                x: 10,
+                y: 15,
+                width: 80,
+                height: 70,
+            });
+            doc.geometry.flip_horizontal = true;
+            doc.geometry.quarter_turns = turns;
+            doc.geometry.resize = Some([160, 140]);
+            let mut editor = EditorState {
+                tool: Tool::Area,
+                region_shape: RegionShape::Circle,
+                ..Default::default()
+            };
+            let original = original_size(&doc);
+            let source = |x, y| doc.geometry.inverse_point(Point { x, y }, original);
+            editor.curved_selection(source(20., 20.), source(100., 100.), true, &doc);
+            assert!(editor.inside_area(source(60., 60.), &doc));
+            assert!(!editor.inside_area(source(24., 24.), &doc));
+            assert!(editor.inside_area(source(98., 60.), &doc));
+            assert!(!editor.inside_area(source(102., 60.), &doc));
+            assert_eq!(editor.area_aspect_ratio, Some(1.));
+        }
+    }
+
     fn doc() -> Document {
         Document {
             image: std::sync::Arc::new(image::RgbaImage::from_fn(100, 100, |x, y| {
@@ -2024,7 +2152,7 @@ mod tests {
         let mut d = doc();
         let mut e = EditorState {
             tool: Tool::Area,
-            lasso: true,
+            region_shape: RegionShape::Lasso,
             ..Default::default()
         };
         let mut h = EditHistory::new(d.edit_state());

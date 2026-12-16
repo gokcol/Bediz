@@ -781,10 +781,24 @@ mod macos {
         rgba.try_reserve_exact(output_size)
             .map_err(|error| format!("Cannot allocate screenshot: {error}"))?;
         for row in data.chunks_exact(stride).take(height as usize) {
-            for bgra in row[..row_bytes].chunks_exact(4) {
-                let alpha = if opaque { 255 } else { bgra[3] };
+            let row = &row[..row_bytes];
+            // Avoid per-pixel alpha tests and division on solid display rows.
+            // Copy only the active bytes; ScreenCaptureKit can pad the stride.
+            if opaque || !premultiplied || row.chunks_exact(4).all(|p| p[3] == 255) {
+                let start = rgba.len();
+                rgba.extend_from_slice(row);
+                for pixel in rgba[start..].chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                    if opaque {
+                        pixel[3] = 255;
+                    }
+                }
+                continue;
+            }
+            for bgra in row.chunks_exact(4) {
+                let alpha = bgra[3];
                 let straight = |component: u8| -> u8 {
-                    if premultiplied && alpha > 0 && alpha < 255 {
+                    if alpha > 0 && alpha < 255 {
                         ((u32::from(component) * 255 + u32::from(alpha) / 2) / u32::from(alpha))
                             .min(255) as u8
                     } else {
@@ -823,6 +837,39 @@ mod macos {
             }
             for layer in [kCGDesktopWindowLevel, kCGDockWindowLevel, 25, 26] {
                 assert!(!is_app_window_layer(layer));
+            }
+        }
+
+        #[test]
+        fn fast_rows_match_straight_alpha_for_every_channel_and_alpha_mode() {
+            let stride = 256 * 4 + 12;
+            let mut input = vec![42u8; stride * 2];
+            for y in 0..2 {
+                for n in 0..256 {
+                    let i = y * stride + 4 * n;
+                    input[i..i + 4].copy_from_slice(&[
+                        n as u8,
+                        57,
+                        89,
+                        if y == 0 { 255 } else { n as u8 },
+                    ]);
+                }
+            }
+            for opaque in [false, true] {
+                for premul in [false, true] {
+                    let output = copy_bgra(&input, 256, 2, stride, premul, opaque).unwrap();
+                    for (x, y, p) in output.enumerate_pixels() {
+                        let a = if opaque || y == 0 { 255 } else { x };
+                        let channel = |v: u32| {
+                            if premul && a > 0 {
+                                ((v * 255 + a / 2) / a).min(255) as u8
+                            } else {
+                                v as u8
+                            }
+                        };
+                        assert_eq!(p.0, [channel(89), channel(57), channel(x), a as u8]);
+                    }
+                }
             }
         }
 

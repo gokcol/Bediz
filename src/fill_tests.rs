@@ -291,3 +291,70 @@ fn fill_review_fixture() {
     d.annotations.push(title);
     document::save_project(&d, &dir.join("fill-review.myimage")).unwrap();
 }
+
+#[test]
+fn scaled_fill_preview_reapplies_edits_and_releases_stale_base() {
+    let mut doc = filled(canvas(), Point { x: 8., y: 8. }, 0, false);
+    let mut cache = None;
+    let check = |doc: &Document, max_side, cache: &mut Option<render::FillBase>| {
+        let expected = render::privacy_preview(doc, max_side).unwrap();
+        let actual = render::fill_preview(doc, max_side, cache).unwrap();
+        assert_eq!(actual, expected);
+        actual
+    };
+    let before = check(&doc, 32, &mut cache);
+    assert!(cache.as_ref().unwrap().matches(&doc));
+    let mut cover = object(AnnotationKind::Rectangle, [1., 1.], [19., 20.]);
+    cover.fill = true;
+    cover.color = [1, 2, 3, 255];
+    doc.annotations.push(cover);
+    assert_ne!(before, check(&doc, 32, &mut cache));
+    doc.annotations.pop();
+    assert_eq!(before, check(&doc, 32, &mut cache));
+    assert_eq!(check(&doc, 24, &mut cache).width(), 24);
+    doc.geometry.angle = 10_000;
+    assert!(!cache.as_ref().unwrap().matches(&doc));
+    check(&doc, 24, &mut cache);
+    doc.image = Arc::new(RgbaImage::from_pixel(40, 30, Rgba([80, 30, 20, 255])));
+    assert!(!cache.as_ref().unwrap().matches(&doc));
+    check(&doc, 24, &mut cache);
+    check(&doc, 80, &mut cache);
+    assert!(cache.is_none());
+}
+
+#[test]
+fn connected_fill_matches_independent_flood_through_masked_branches() {
+    let image = RgbaImage::from_fn(80, 60, |x, y| {
+        if (x == 40 || (x % 5 == 2 && (x + y) % 11 != 0)) && y != 10 {
+            Rgba([0, 0, 0, 255])
+        } else {
+            Rgba([250 + (x % 5) as u8, 255, 255, 255])
+        }
+    });
+    let mut a = object(AnnotationKind::Fill, [0., 0.], [80., 60.]);
+    a.area_mask = vec![
+        Point { x: 0., y: 0. },
+        Point { x: 1., y: 0. },
+        Point { x: 0.5, y: 1. },
+    ];
+    let seed = Point { x: 15., y: 10. };
+    for tolerance in [0, 2, 100] {
+        let global = fill::build(&image, &a, seed, tolerance, true).unwrap();
+        let local = fill::build(&image, &a, seed, tolerance, false).unwrap();
+        let contains = |mask: &fill::FillRegion, x: i32, y: i32| {
+            mask.contains((x as f32 + 0.5) / 80., (y as f32 + 0.5) / 60.)
+        };
+        let mut pending = vec![(15, 10)];
+        let mut expected = std::collections::HashSet::new();
+        while let Some((x, y)) = pending.pop() {
+            if contains(&global, x, y) && expected.insert((x, y)) {
+                pending.extend([(x + 1, y), (x - 1, y), (x, y - 1), (x, y + 1)]);
+            }
+        }
+        for y in 0..60 {
+            for x in 0..80 {
+                assert_eq!(contains(&local, x, y), expected.contains(&(x, y)));
+            }
+        }
+    }
+}

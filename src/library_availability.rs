@@ -4,55 +4,132 @@ use super::*;
 use std::time::{Duration, Instant};
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
-impl LibraryPanel {
-    pub(super) fn check_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf]) {
-        let now = Instant::now();
-        self.schedule_check(ctx, now, self.due_paths(now, paths.iter()));
+#[derive(Clone, Copy)]
+pub(super) enum WatchSet {
+    Recents,
+    Albums,
+    Previews,
+}
+pub(super) type Snapshots = [Vec<PathBuf>; 3];
+
+// Keep at most one snapshot of each active set. Only the worker runs
+// periodically; a timer never needs to draw the editor to check file metadata.
+#[derive(Default)]
+pub(super) struct Watched {
+    version: u64,
+    sets: Snapshots,
+    due: Option<Instant>,
+}
+
+impl Watched {
+    pub(super) fn next(&mut self, requests: &Receiver<Request>) -> Option<Request> {
+        match self.due {
+            None => requests.recv().ok(),
+            Some(due) => match requests.recv_timeout(due.saturating_duration_since(Instant::now()))
+            {
+                Ok(request) => Some(request),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.due = None;
+                    Some(Request::Recheck(self.version))
+                }
+            },
+        }
     }
 
-    pub(super) fn check_cached_paths(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        self.schedule_check(ctx, now, self.due_paths(now, self.previews.keys()));
-    }
-
-    fn due_paths<'a>(
-        &self,
-        now: Instant,
-        paths: impl Iterator<Item = &'a PathBuf>,
+    pub(super) fn replace(
+        &mut self,
+        version: u64,
+        group: WatchSet,
+        paths: Vec<PathBuf>,
     ) -> Vec<PathBuf> {
-        paths
-            .filter(|p| {
-                !self.missing_paths.contains(*p)
-                    && self
-                        .checked_paths
-                        .get(*p)
-                        .is_none_or(|t| now.duration_since(*t) >= CHECK_INTERVAL)
-            })
+        if self.version != version {
+            self.sets = Default::default();
+            self.version = version;
+            self.due = None;
+        }
+        let set = &mut self.sets[group as usize];
+        let old = std::mem::replace(set, paths);
+        let known: HashSet<_> = old.iter().collect();
+        let missing = set
+            .iter()
+            .filter(|p| !known.contains(p) && crate::library_files::is_missing(p))
             .cloned()
-            .collect()
+            .collect::<Vec<_>>();
+        self.reschedule(&missing);
+        missing
     }
 
-    fn schedule_check(&mut self, ctx: &egui::Context, now: Instant, paths: Vec<PathBuf>) {
-        if !paths.is_empty()
-            && let Some(worker) = &self.worker
-            && worker
-                .requests
-                .try_send(Request::CheckPaths(
-                    self.generation.load(Ordering::Relaxed),
-                    paths.clone(),
-                ))
-                .is_ok()
-        {
-            // Bound metadata too, independently of the thumbnail cache.
-            if self.checked_paths.len() > MAX_TEXTURES * 2 {
-                self.checked_paths
-                    .retain(|_, t| now.duration_since(*t) < CHECK_INTERVAL);
-            }
-            for path in paths {
-                self.checked_paths.insert(path, now);
+    pub(super) fn check(&mut self) -> Vec<PathBuf> {
+        let missing = self
+            .sets
+            .iter()
+            .flatten()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter(|p| crate::library_files::is_missing(p))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.due = None;
+        self.reschedule(&missing);
+        missing
+    }
+
+    fn reschedule(&mut self, missing: &[PathBuf]) {
+        if !missing.is_empty() {
+            for set in &mut self.sets {
+                set.retain(|p| !missing.contains(p));
             }
         }
-        ctx.request_repaint_after(CHECK_INTERVAL);
+        if self.sets.iter().all(Vec::is_empty) {
+            self.due = None;
+        } else {
+            self.due
+                .get_or_insert_with(|| Instant::now() + CHECK_INTERVAL);
+        }
+    }
+}
+
+impl LibraryPanel {
+    pub(super) fn check_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf]) {
+        self.schedule_check(ctx, WatchSet::Albums, paths);
+    }
+    pub(super) fn check_cached_paths(&mut self, ctx: &egui::Context) {
+        if self
+            .previews
+            .keys()
+            .eq(self.checked_paths[WatchSet::Previews as usize].iter())
+        {
+            return;
+        }
+        let paths = self.previews.keys().cloned().collect::<Vec<_>>();
+        self.schedule_check(ctx, WatchSet::Previews, &paths);
+    }
+    pub(super) fn schedule_check(
+        &mut self,
+        ctx: &egui::Context,
+        group: WatchSet,
+        paths: &[PathBuf],
+    ) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let previous = &mut self.checked_paths[group as usize];
+        if previous == paths {
+            return;
+        }
+        let request = Request::CheckPaths(
+            self.generation.load(Ordering::Relaxed),
+            group,
+            paths.to_vec(),
+        );
+        match worker.requests.try_send(request) {
+            Ok(()) => paths.clone_into(previous),
+            Err(mpsc::TrySendError::Full(_)) => {
+                ctx.request_repaint_after(Duration::from_millis(100))
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
+        }
     }
 
     pub(super) fn note_missing(&mut self, paths: &[PathBuf]) {
@@ -79,6 +156,44 @@ impl LibraryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unchanged_files_stay_quiet_and_later_removal_wakes_the_ui() {
+        let worker = Worker::start(egui::Context::default(), Arc::new(AtomicU64::new(0))).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("watched.png");
+        std::fs::write(&file, b"test").unwrap();
+        worker
+            .requests
+            .send(Request::CheckPaths(
+                0,
+                WatchSet::Recents,
+                vec![file.clone()],
+            ))
+            .unwrap();
+        worker
+            .requests
+            .send(Request::CheckPaths(
+                0,
+                WatchSet::Previews,
+                vec![file.clone()],
+            ))
+            .unwrap();
+        // FIFO barrier: unchanged files must not send a reply.
+        worker
+            .requests
+            .send(Request::AlbumTitles(0, vec![]))
+            .unwrap();
+        assert!(matches!(
+            worker.replies.recv_timeout(Duration::from_secs(3)),
+            Ok(Reply::AlbumTitles(0, _))
+        ));
+        std::fs::rename(&file, dir.path().join("moved.png")).unwrap();
+        // No UI event or polling request drives this check.
+        let reply = worker
+            .replies
+            .recv_timeout(CHECK_INTERVAL + Duration::from_secs(3));
+        assert!(matches!(reply, Ok(Reply::Missing(0, paths)) if paths == [file]));
+    }
     #[test]
     fn opening_a_scanned_recent_keeps_the_whole_strip_in_order_across_restart() {
         let paths: Vec<PathBuf> = [

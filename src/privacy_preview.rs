@@ -60,7 +60,7 @@ impl Default for PrivacyPreview {
 }
 
 impl PrivacyPreview {
-    /// Install the matching composition prepared by the file-opening worker.
+    /// Install the matching composition prepared by a file-open or fill worker.
     pub fn seed(
         &mut self,
         ctx: &egui::Context,
@@ -79,7 +79,7 @@ impl PrivacyPreview {
         });
         self.refined = true;
         self.ready =
-            Some(ctx.load_texture("opened composition", color, egui::TextureOptions::LINEAR));
+            Some(ctx.load_texture("prepared composition", color, egui::TextureOptions::LINEAR));
     }
 
     /// Release cached pixels, invalidating even a reply still in flight.

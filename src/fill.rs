@@ -259,7 +259,16 @@ pub fn build(
     let sy = seed.y.floor() as u32 - top;
     let color = *image.get_pixel(left + sx, top + sy);
     let mut bits = Bits::new(width as usize * height as usize);
-    for y in top..bottom {
+    // Build matching rows lazily. For a confined area, flood traversal
+    // needs only its connected rows and the first boundary on either side.
+    // Never rebuild a visited row: take_run clears its visited pixels.
+    let mut scanned = Bits::new(height as usize);
+    let mut scan = |row: u32, bits: &mut Bits| {
+        if scanned.get(row as usize) {
+            return;
+        }
+        scanned.set(row as usize, true);
+        let y = top + row;
         for (l, r) in crate::area_pixels::masked_spans(annotation, rect, y, left, right) {
             for x in l..r {
                 if matches(*image.get_pixel(x, y), color, tolerance) {
@@ -270,13 +279,15 @@ pub fn build(
                 }
             }
         }
-    }
+    };
+    scan(sy, &mut bits);
     if !bits.get(sy as usize * width as usize + sx as usize) {
         return Err("Click inside the selected area to fill it.".into());
     }
     let mut runs = Vec::new();
     if global {
         for y in 0..height {
+            scan(y, &mut bits);
             let mut x = 0;
             while x < width {
                 if bits.get(y as usize * width as usize + x as usize) {
@@ -302,6 +313,7 @@ pub fn build(
                 .into_iter()
                 .flatten()
             {
+                scan(ny, &mut bits);
                 let mut x = left;
                 while x < right {
                     if bits.get(ny as usize * width as usize + x as usize) {

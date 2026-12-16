@@ -1,8 +1,11 @@
 {
   "version": "5.0.0",
-  "build": 239,
+  "build": 240,
   "store_version": "5.0.0.0",
   "changes": [
+    "Choose Ellipse, Circle, Rounded, Polygon or 4 corners in Select. Hold Shift while drawing an ellipse to make a circle.",
+    "Use the layer checklist with shaped selections. Projects with shaped edits on individual objects need build 240 or later.",
+    "Repeated fills and duplicate searches skip work on unchanged images. Recents checks for missing files in the background.",
     "Start Step Recorder from Home or Capture. Choose a display and record clicks into a Walkthrough album. Edit each numbered marker, add captions and export a PDF.",
     "Each step saves the whole display. Pause with the capture shortcut before showing private information. Rapid clicks may be skipped.",
     "Search visible text in Library projects, all albums or one album. See highlighted matches beside thumbnails or switch to a compact list.",
@@ -13,6 +16,7 @@
     "Double-click a template in Home → Create to use its current settings."
   ],
   "macos": [
+    "Bediz processes high-resolution screenshots faster.",
     "Press Command+K to search for commands and editor tools."
   ],
   "windows": [

@@ -126,7 +126,7 @@ pub fn apply(image: &mut RgbaImage, edit: &Annotation, scale: [f32; 2]) -> Resul
             [rect(source).center(), rect(destination).center()],
             scale,
             edit.layer.area_angle,
-            Some(edit),
+            RotationMask::Area(edit),
         );
         return Ok(());
     }
@@ -160,6 +160,11 @@ pub fn apply(image: &mut RgbaImage, edit: &Annotation, scale: [f32; 2]) -> Resul
     Ok(())
 }
 
+enum RotationMask<'a> {
+    Area(&'a Annotation),
+    Isolated(&'a LayerRegionEdit),
+}
+
 /// Cut before compositing so a turn around the selection center can overlap its
 /// source. An isolated annotation scratch buffer already stores premultiplied RGBA.
 fn rotate_region(
@@ -168,7 +173,7 @@ fn rotate_region(
     [pivot, center]: [Pos2; 2],
     scale: [f32; 2],
     angle: i32,
-    edit: Option<&Annotation>,
+    edit: RotationMask<'_>,
 ) {
     let [x, y, right, bottom] = clipped(source, image);
     if right <= x || bottom <= y {
@@ -176,10 +181,10 @@ fn rotate_region(
     }
     let mut patch = RgbaImage::new(right - x, bottom - y);
     for py in y..bottom {
-        let spans = edit.map_or_else(
-            || vec![(x, right)],
-            |edit| masked_spans(edit, source, py, x, right),
-        );
+        let spans = match edit {
+            RotationMask::Isolated(layer) => spans(&layer.mask, source, py, x, right),
+            RotationMask::Area(edit) => masked_spans(edit, source, py, x, right),
+        };
         for (left, end) in spans {
             for px in left..end {
                 patch.put_pixel(px - x, py - y, *image.get_pixel(px, py));
@@ -208,18 +213,19 @@ fn rotate_region(
         ],
         image,
     );
+    let isolated = matches!(edit, RotationMask::Isolated(_));
     let inverse = rotation.inverse();
     let origin = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
     for py in top..bottom {
         for px in left..right {
             let offset = (Pos2::new(px as f32 + 0.5, py as f32 + 0.5) - center) / scale;
             let p = pivot + inverse.vector(offset) * scale - origin;
-            let sample = crate::image_effects::sample_rgba(&patch, p.x, p.y, edit.is_none());
+            let sample = crate::image_effects::sample_rgba(&patch, p.x, p.y, isolated);
             if sample[3] == 0 {
                 continue;
             }
             let target = image.get_pixel_mut(px, py);
-            if edit.is_some() {
+            if !isolated {
                 target.blend(&sample);
             } else {
                 let remain = 255 - u16::from(sample[3]);
@@ -281,7 +287,14 @@ pub(crate) fn edit_isolated_layer(image: &mut RgbaImage, annotation: &Annotation
         );
         if edit.angle != 0 {
             let pivot = self::rect(source).center();
-            rotate_region(image, source, [pivot; 2], scale, edit.angle, None);
+            rotate_region(
+                image,
+                source,
+                [pivot; 2],
+                scale,
+                edit.angle,
+                RotationMask::Isolated(edit),
+            );
             continue;
         }
         let [x, y, right, bottom] = clipped(source, image);
@@ -298,19 +311,31 @@ pub(crate) fn edit_isolated_layer(image: &mut RgbaImage, annotation: &Annotation
                     delta,
                 )
             });
+        let rows = |py| spans(&edit.mask, source, py, x, right);
         for py in y..bottom {
-            for px in x..right {
-                image.put_pixel(px, py, Rgba([0; 4]));
+            for (left, end) in rows(py) {
+                for px in left..end {
+                    image.put_pixel(px, py, Rgba([0; 4]));
+                }
             }
         }
         if let Some((pixels, [dx, dy])) = patch {
-            for (px, py, pixel) in pixels.enumerate_pixels() {
-                let tx = i64::from(x + px) + dx;
-                let ty = i64::from(y + py) + dy;
-                if (0..i64::from(image.width())).contains(&tx)
-                    && (0..i64::from(image.height())).contains(&ty)
-                {
-                    image.put_pixel(tx as u32, ty as u32, *pixel);
+            for py in y..bottom {
+                let ty = i64::from(py) + dy;
+                if !(0..i64::from(image.height())).contains(&ty) {
+                    continue;
+                }
+                for (left, end) in rows(py) {
+                    for px in left..end {
+                        let tx = i64::from(px) + dx;
+                        if (0..i64::from(image.width())).contains(&tx) {
+                            image.put_pixel(
+                                tx as u32,
+                                ty as u32,
+                                *pixels.get_pixel(px - x, py - y),
+                            );
+                        }
+                    }
                 }
             }
         }

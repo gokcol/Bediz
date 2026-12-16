@@ -32,7 +32,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"MYIMAGE\0";
-const VERSION: u32 = 30;
+const VERSION: u32 = 31;
 const HEADER_BYTES: u64 = 24;
 pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_METADATA_BYTES: usize = 48 * 1024 * 1024;
@@ -162,10 +162,12 @@ const fn default_text_color() -> [u8; 4] {
 
 pub const MAX_LAYER_NAME_BYTES: usize = 256;
 
-/// Rectangle and optional translation in the layer's local pixel coordinates.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Bounds, normalized outline and optional transform in local pixel coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LayerRegionEdit {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask: Vec<Point>,
     pub source: [i32; 4],
     pub offset: Option<[i32; 2]>,
     #[serde(default, skip_serializing_if = "zero_angle")]
@@ -176,7 +178,7 @@ fn zero_angle(angle: &i32) -> bool {
     *angle == 0
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LayerSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,7 +431,14 @@ pub(crate) fn validate_annotations(annotations: &[Annotation]) -> Result<(), Str
         if text_bytes > MAX_TOTAL_TEXT_BYTES {
             return Err("The annotation text exceeds the supported project limits.".into());
         }
-        stroke_points += annotation.points.len() + annotation.area_mask.len();
+        stroke_points += annotation.points.len()
+            + annotation.area_mask.len()
+            + annotation
+                .layer
+                .region_edits
+                .iter()
+                .map(|edit| edit.mask.len())
+                .sum::<usize>();
         if stroke_points > MAX_TOTAL_STROKE_POINTS {
             return Err(format!(
                 "A project can contain at most {MAX_TOTAL_STROKE_POINTS} freehand points."
@@ -437,6 +446,14 @@ pub(crate) fn validate_annotations(annotations: &[Annotation]) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+fn valid_outline(mask: &[Point]) -> bool {
+    mask.is_empty()
+        || ((3..=MAX_STROKE_POINTS).contains(&mask.len())
+            && mask
+                .iter()
+                .all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)))
 }
 
 pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String> {
@@ -452,7 +469,8 @@ pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String>
         || edits.len() > 256
         || edits.iter().any(|edit| {
             let [x, y, right, bottom] = edit.source;
-            right <= x
+            !valid_outline(&edit.mask)
+                || right <= x
                 || bottom <= y
                 || (edit.angle != 0
                     && (edit.offset.is_some() || !crate::rotation::valid(edit.angle)))
@@ -524,14 +542,7 @@ pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String>
         stamp.validate()?;
     }
     if !annotation.area_mask.is_empty()
-        && (!annotation.kind.needs_composite()
-            || !(3..=MAX_STROKE_POINTS).contains(&annotation.area_mask.len())
-            || annotation.area_mask.iter().any(|p| {
-                !p.x.is_finite()
-                    || !p.y.is_finite()
-                    || !(0.0..=1.0).contains(&p.x)
-                    || !(0.0..=1.0).contains(&p.y)
-            }))
+        && (!annotation.kind.needs_composite() || !valid_outline(&annotation.area_mask))
     {
         return Err("An area lasso has invalid points.".into());
     }
@@ -727,8 +738,10 @@ fn write_contents(
     json: &[u8],
 ) -> Result<(), String> {
     // Older builds can still read projects that use only existing edits.
-    let version = if document.annotations.iter().any(|a| !a.text_runs.is_empty()) {
+    let version = if has_layer_masks(&document.annotations) {
         VERSION
+    } else if document.annotations.iter().any(|a| !a.text_runs.is_empty()) {
+        30
     } else if uses_rotation(document.geometry, &document.annotations) {
         29
     } else if document.annotations.iter().any(|a| {
@@ -795,6 +808,12 @@ fn write_contents(
 
 pub fn load_project(path: &Path) -> Result<Document, String> {
     load_project_with_budget(path, MAX_PROJECT_BYTES)
+}
+
+fn has_layer_masks(annotations: &[Annotation]) -> bool {
+    annotations
+        .iter()
+        .any(|a| a.layer.region_edits.iter().any(|e| !e.mask.is_empty()))
 }
 
 fn uses_rotation(geometry: ImageGeometry, annotations: &[Annotation]) -> bool {
@@ -865,6 +884,9 @@ pub(crate) fn read_project_from(
         serde_json::from_slice(&json)
             .map_err(|error| format!("Cannot read project metadata: {error}"))?
     };
+    if version < 31 && has_layer_masks(&metadata.annotations) {
+        return Err("Shaped layer edits require Bediz project version 31.".into());
+    }
     if version < 30 && metadata.annotations.iter().any(|a| !a.text_runs.is_empty()) {
         return Err("Mixed text formatting requires Bediz project version 30.".into());
     }
@@ -1201,6 +1223,12 @@ pub(crate) fn annotation_state_bytes(annotations: &Vec<Annotation>) -> usize {
                     + annotation.group_layer.name.capacity()
                     + annotation.layer.region_edits.capacity()
                         * std::mem::size_of::<LayerRegionEdit>()
+                    + annotation
+                        .layer
+                        .region_edits
+                        .iter()
+                        .map(|e| e.mask.capacity() * std::mem::size_of::<Point>())
+                        .sum::<usize>()
                     + annotation.stamp.as_ref().map_or(0, |s| s.stored_bytes())
                     + annotation
                         .fill_region

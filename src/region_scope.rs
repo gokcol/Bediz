@@ -1,4 +1,4 @@
-//! Scope for a rectangular pixel selection. Object selection still works on whole objects.
+//! Scope for rectangular and outlined pixel selections. Object selection still works on whole objects.
 use super::annotation_layers::LayerTarget;
 use super::*;
 use crate::document::LayerRegionEdit;
@@ -27,7 +27,7 @@ enum Scope {
 #[derive(Clone, Default)]
 pub(super) struct RegionScope {
     scope: Scope,
-    active: Option<usize>,
+    pub(super) active: Option<usize>,
 }
 
 impl RegionLayer {
@@ -226,11 +226,7 @@ impl EditorState {
         &self,
         document: &Document,
     ) -> Result<Option<Vec<RegionLayer>>, String> {
-        if self.area.is_none()
-            || self.selected.is_some()
-            || !self.area_mask.is_empty()
-            || self.pixel_mask.is_some()
-        {
+        if self.area.is_none() || self.selected.is_some() || self.pixel_mask.is_some() {
             return Ok(None);
         }
         self.region_scope.layers(document)
@@ -264,6 +260,7 @@ impl EditorState {
                     let mut edit = self.new_annotation(kind, from_pos(dest.min));
                     edit.end = from_pos(dest.max);
                     edit.area_source = moves.then(|| [from_pos(source.min), from_pos(source.max)]);
+                    edit.area_mask.clone_from(&self.area_mask);
                     edit.layer.base_only = true;
                     edit.layer.name = name.into();
                     edit.layer.area_angle = angle;
@@ -277,9 +274,16 @@ impl EditorState {
                         continue;
                     }
                     // All checked layers turn about the same selection center.
-                    let source = if angle == 0 { intersection } else { source };
+                    // A mask is normalized to the whole selection, even when
+                    // the target only intersects one side of the outline.
+                    let source = if angle == 0 && self.area_mask.is_empty() {
+                        intersection
+                    } else {
+                        source
+                    };
                     let origin = annotation.start;
                     annotation.layer.region_edits.push(LayerRegionEdit {
+                        mask: self.area_mask.clone(),
                         source: [
                             (source.left() - origin.x.round()).floor() as i32,
                             (source.top() - origin.y.round()).floor() as i32,
@@ -309,7 +313,6 @@ impl EditorState {
             || self.tool != Tool::Area
             || self.area_drag.is_some()
             || self.gesture.is_some()
-            || !self.area_mask.is_empty()
             || self.pixel_mask.is_some()
             || self.selected.is_some()
             || self.has_dialog()
@@ -502,6 +505,129 @@ mod tests {
             ],
             geometry: Default::default(),
         }
+    }
+
+    #[test]
+    fn circular_layer_move_keeps_corners_and_round_trips_the_mask() {
+        let mut editor = EditorState {
+            tool: Tool::Area,
+            region_shape: RegionShape::Circle,
+            ..Default::default()
+        };
+        let mut document = fixture(&editor);
+        let prior = document.edit_state();
+        let mut history = EditHistory::new(prior.clone());
+        editor.curved_selection(
+            Point { x: 10., y: 10. },
+            Point { x: 30., y: 30. },
+            true,
+            &document,
+        );
+        editor.region_scope.scope = Scope::Checked(vec![RegionLayer::Object(0)]);
+        editor.begin_area_drag(Point { x: 19., y: 20. }, &mut document);
+        editor.update_area_drag(Point { x: 54., y: 20. }, &mut document);
+        editor.finish_area_drag(&mut document, &mut history);
+        let pixels = render::flatten(&document).unwrap();
+        for (x, y, color) in [
+            (12, 12, [220, 20, 20, 255]),
+            (16, 20, [255; 4]),
+            (23, 20, [20, 20, 220, 255]),
+            (51, 20, [220, 20, 20, 255]),
+            (47, 12, [255; 4]),
+        ] {
+            assert_eq!(pixels.get_pixel(x, y).0, color, "pixel {x} {y}");
+        }
+        for (x, y, hit) in [
+            (12., 12., Some(0)),
+            (16., 20., None),
+            (51., 20., Some(0)),
+            (47., 12., None),
+        ] {
+            assert_eq!(
+                hit_document_annotation(&document, Point { x, y }, 4.),
+                hit,
+                "hit {x} {y}"
+            );
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("circle.myimage");
+        crate::document::save_project(&document, &file).unwrap();
+        let reopened = crate::document::load_project(&file).unwrap();
+        assert_eq!(reopened.edit_state(), document.edit_state());
+        assert_eq!(render::flatten(&reopened).unwrap(), pixels);
+        let mut bytes = std::fs::read(&file).unwrap();
+        assert_eq!(&bytes[8..12], &31u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&30u32.to_le_bytes());
+        std::fs::write(&file, bytes).unwrap();
+        assert!(
+            crate::document::load_project(&file)
+                .unwrap_err()
+                .contains("version 31")
+        );
+        assert!(history.undo(&mut document));
+        assert_eq!(document.edit_state(), prior);
+    }
+
+    #[test]
+    fn rotating_an_ellipse_on_the_active_object_keeps_the_corners() {
+        let mut editor = EditorState {
+            tool: Tool::Select,
+            ..Default::default()
+        };
+        let mut document = fixture(&editor);
+        let mut history = EditHistory::new(document.edit_state());
+        editor.select(Some(0), &document);
+        editor.choose_tool(Tool::Area, &mut document, &mut history);
+        editor.prepare_region();
+        editor.region_shape = RegionShape::Ellipse;
+        editor.curved_selection(
+            Point { x: 10., y: 10. },
+            Point { x: 40., y: 30. },
+            false,
+            &document,
+        );
+        editor.region_scope.scope = Scope::Active;
+        let layers = editor.scoped_layers(&document).unwrap().unwrap();
+        assert_eq!(layers, vec![RegionLayer::Object(0)]);
+        editor
+            .edit_region_layers(
+                &mut document,
+                &layers,
+                editor.area.unwrap(),
+                RegionEdit::Rotate(90_000),
+            )
+            .unwrap();
+        let image = render::flatten(&document).unwrap();
+        assert_eq!(image.get_pixel(11, 11).0, [220, 20, 20, 255]);
+        assert_eq!(image.get_pixel(25, 7).0, [220, 20, 20, 255]);
+        assert_eq!(image.get_pixel(12, 20).0, [255; 4]);
+        assert_eq!(image.get_pixel(23, 20).0, [20, 20, 220, 255]);
+    }
+
+    #[test]
+    fn ellipse_on_active_base_deletes_only_inside_and_undo_restores_it() {
+        let mut editor = EditorState {
+            tool: Tool::Area,
+            region_shape: RegionShape::Ellipse,
+            ..Default::default()
+        };
+        let mut doc = fixture(&editor);
+        let old = doc.edit_state();
+        let mut history = EditHistory::new(old.clone());
+        editor.curved_selection(
+            Point { x: 0., y: 0. },
+            Point { x: 70., y: 40. },
+            false,
+            &doc,
+        );
+        editor.region_scope.scope = Scope::Active;
+        editor.delete_current_selection(&mut doc, &mut history);
+        let pixels = render::flatten(&doc).unwrap();
+        assert_eq!(pixels.get_pixel(2, 2).0, [255; 4]);
+        assert_eq!(pixels.get_pixel(34, 20).0, [0; 4]);
+        assert_eq!(pixels.get_pixel(23, 20).0, [20, 20, 220, 255]);
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.edit_state(), old);
     }
 
     #[test]

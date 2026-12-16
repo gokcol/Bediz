@@ -81,7 +81,8 @@ type Calendar = BTreeMap<i32, BTreeMap<u32, BTreeMap<NaiveDate, usize>>>;
 
 enum Request {
     Scan(u64, PathBuf),
-    CheckPaths(u64, Vec<PathBuf>),
+    CheckPaths(u64, availability::WatchSet, Vec<PathBuf>),
+    Recheck(u64),
     AlbumTitles(u64, Vec<PathBuf>),
     Thumbnail(u64, LibraryEntry),
     DeskPreview(u64, LibraryEntry),
@@ -123,13 +124,15 @@ impl Worker {
         std::thread::Builder::new()
             .name("myimage-library".into())
             .spawn(move || {
-                while let Ok(request) = receive.recv() {
+                let mut watch = availability::Watched::default();
+                while let Some(request) = watch.next(&receive) {
                     let version = match &request {
                         Request::Scan(version, _)
                         | Request::AlbumTitles(version, _)
                         | Request::Thumbnail(version, _)
                         | Request::DeskPreview(version, _)
-                        | Request::CheckPaths(version, _) => *version,
+                        | Request::Recheck(version)
+                        | Request::CheckPaths(version, _, _) => *version,
                     };
                     if version != generation.load(Ordering::Relaxed) {
                         continue;
@@ -148,13 +151,10 @@ impl Worker {
                                 })
                                 .collect(),
                         ),
-                        Request::CheckPaths(version, paths) => Reply::Missing(
-                            version,
-                            paths
-                                .into_iter()
-                                .filter(|p| crate::library_files::is_missing(p))
-                                .collect(),
-                        ),
+                        Request::CheckPaths(version, group, paths) => {
+                            Reply::Missing(version, watch.replace(version, group, paths))
+                        }
+                        Request::Recheck(version) => Reply::Missing(version, watch.check()),
                         Request::Scan(version, root) => Reply::Scan(
                             version,
                             library::scan(&root).map(|mut index| {
@@ -178,6 +178,9 @@ impl Worker {
                             desk::prepare_preview(&entry),
                         ),
                     };
+                    if matches!(&reply, Reply::Missing(_, paths) if paths.is_empty()) {
+                        continue;
+                    }
                     if version == generation.load(Ordering::Relaxed) {
                         if send.send(reply).is_err() {
                             break;
@@ -240,7 +243,7 @@ pub struct LibraryPanel {
     pending: HashSet<PathBuf>,
     outdated_previews: HashSet<PathBuf>,
     preserve_scan_scroll: bool,
-    checked_paths: HashMap<PathBuf, std::time::Instant>,
+    checked_paths: availability::Snapshots,
     missing_paths: HashSet<PathBuf>,
     // Keep searched names independently of texture eviction. None records an
     // unreadable manifest so a bad album cannot keep the worker busy forever.
@@ -287,7 +290,7 @@ impl Default for LibraryPanel {
             pending: HashSet::new(),
             outdated_previews: HashSet::new(),
             preserve_scan_scroll: false,
-            checked_paths: HashMap::new(),
+            checked_paths: Default::default(),
             missing_paths: HashSet::new(),
             album_titles: HashMap::new(),
             reading_album_titles: false,
@@ -481,7 +484,7 @@ impl LibraryPanel {
         }
         let order = self.visible_recents(paths);
         if ui.is_enabled() {
-            self.check_paths(ui.ctx(), &order);
+            self.schedule_check(ui.ctx(), availability::WatchSet::Recents, &order);
         }
         self.recent_selection.retain(&order);
         let mut chosen = None;
@@ -763,6 +766,7 @@ impl LibraryPanel {
         self.desk.clear();
         self.cancel_marquee();
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.checked_paths = Default::default();
         self.needs_scan = true;
         self.scanning = false;
         self.entries.clear();
@@ -775,7 +779,6 @@ impl LibraryPanel {
         self.album_titles.clear();
         self.outdated_previews.clear();
         self.preserve_scan_scroll = false;
-        self.checked_paths.clear();
         self.previews.clear();
         self.preview_bytes = 0;
         self.error = None;
@@ -791,6 +794,7 @@ impl LibraryPanel {
         }
         self.cancel_marquee();
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.checked_paths = Default::default();
         self.needs_scan |= self.scanning;
         self.scanning = false;
         self.pending.clear();
@@ -801,7 +805,6 @@ impl LibraryPanel {
         for path in paths {
             self.album_titles.remove(path);
             self.desk.invalidate(path);
-            self.checked_paths.remove(path);
             self.outdated_previews.remove(path);
             if let Some(preview) = self.previews.remove(path) {
                 self.preview_bytes -= preview.bytes;
@@ -819,6 +822,7 @@ impl LibraryPanel {
         // Replies queued before the atomic save must not replace its new preview
         // or index. Other cached textures remain valid across this generation.
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.checked_paths = Default::default();
         self.needs_scan = true;
         self.scanning = false;
         self.pending.clear();
@@ -828,7 +832,6 @@ impl LibraryPanel {
             self.outdated_previews.insert(path.to_owned());
         }
         self.preserve_scan_scroll = true;
-        self.checked_paths.remove(path);
         self.missing_paths.remove(path);
         self.error = None;
     }
@@ -976,7 +979,10 @@ impl LibraryPanel {
         }
         if self.worker.is_none() {
             match Worker::start(ctx.clone(), self.generation.clone()) {
-                Ok(worker) => self.worker = Some(worker),
+                Ok(worker) => {
+                    self.checked_paths = Default::default();
+                    self.worker = Some(worker);
+                }
                 Err(error) => {
                     self.needs_scan = false;
                     self.error = Some(error);

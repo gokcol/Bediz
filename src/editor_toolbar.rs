@@ -7,7 +7,7 @@ use crate::storage::EditorDock;
 pub(super) mod dock;
 
 const SELECT_HINT: &str =
-    "Click an object · Shift-click to add · Drag a region from the image or its margin";
+    "Click an object · Drag to select pixels · Choose the outline in Properties";
 
 fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, hint: &str, selected: bool) {
     ui.label(hint);
@@ -431,6 +431,9 @@ impl EditorState {
             tool
         };
         self.choose_tool(target, document, history);
+        if tool == Tool::Area {
+            self.inspector.show(InspectorPanel::Styles);
+        }
     }
 
     pub(super) fn choose_tool(
@@ -443,6 +446,11 @@ impl EditorState {
             self.stamps.start_placement();
         }
         if tool == Tool::Area && matches!(self.tool, Tool::Area | Tool::Select) {
+            if self.tool == Tool::Select {
+                self.prepare_region();
+                self.tool = Tool::Area;
+            }
+            self.inspector.show(InspectorPanel::Styles);
             self.focus_canvas = true;
             return;
         }
@@ -480,7 +488,11 @@ impl EditorState {
             self.apply_area_action(kind, document, history);
             return;
         }
-        self.deselect_pixels();
+        if tool == Tool::Area {
+            self.prepare_region();
+        } else {
+            self.deselect_pixels();
+        }
         self.activate_tool(tool);
         if matches!(tool, Tool::Area | Tool::Select) {
             self.focus_text = false;
@@ -496,7 +508,7 @@ impl EditorState {
             });
         }
         if tool == Tool::CutOut {
-            self.lasso = false;
+            self.region_shape = RegionShape::Rectangle;
         }
     }
 

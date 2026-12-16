@@ -154,6 +154,7 @@ impl EditorState {
                 egui::Popup::menu(&help).show(|ui| {
                     ui.set_max_width(240.);
                     help_section(ui, "Select pixels or objects", "Click an object to select it, Shift-click to add objects, or drag a region from the canvas or its margin.");
+                    help_section(ui, "Shape the region", "Drag an ellipse or hold Shift to make a circle. For a polygon, click each corner and then the first point to finish.");
                     help_section(ui, "Move the outline or the pixels", "Choose Adjust boundary to drag the outline, or Move pixels to drag the area as an editable layer.");
                     help_section(ui, "Resize or clear the selection", "Drag an edge or corner to resize. Press Escape to cancel a drag or clear the selection.");
                 });
@@ -163,40 +164,96 @@ impl EditorState {
             ui.small("Drag a box to select a region. Its floating Layers menu controls which pixels are affected.");
             return;
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.;
-            let size = Vec2::new((ui.available_width() - 15.) / 4., 58.);
-            for (label, glyph, lasso) in [
-                ("Rectangle", Glyph::Rectangle, false),
-                ("Lasso", Glyph::Lasso, true),
-            ] {
-                if tile(ui, label, glyph, size, self.lasso == lasso, true)
-                    .hover_hint(if lasso {
-                        "Draw a freehand outline to select an irregular area"
-                    } else {
-                        "Drag a rectangular selection on the image"
-                    })
+        let tile_size = Vec2::new((ui.available_width() - 10.) / 3., 48.);
+        let shapes = [
+            ("Rectangle", Glyph::Rectangle, RegionShape::Rectangle),
+            ("Rounded", Glyph::Rounded, RegionShape::Rounded),
+            ("Ellipse", Glyph::Oval(false), RegionShape::Ellipse),
+            ("Circle", Glyph::Oval(true), RegionShape::Circle),
+            ("Polygon", Glyph::Polygon(false), RegionShape::Polygon),
+            ("4 corners", Glyph::Polygon(true), RegionShape::FourCorners),
+            ("Lasso", Glyph::Lasso, RegionShape::Lasso),
+        ];
+        egui::Grid::new("region-shapes")
+            .num_columns(3)
+            .spacing([5., 5.])
+            .min_col_width(0.)
+            .show(ui, |ui| {
+                for (i, (label, glyph, shape)) in shapes.into_iter().enumerate() {
+                    if tile(
+                        ui,
+                        label,
+                        glyph,
+                        tile_size,
+                        self.region_shape == shape,
+                        true,
+                    )
+                    .hover_hint(shape.hint())
                     .clicked()
-                {
-                    self.lasso = lasso;
+                    {
+                        if self.region_shape != shape {
+                            self.prepare_region();
+                            self.region_shape = shape;
+                            self.image_error = None;
+                        }
+                        self.focus_canvas = true;
+                    }
+                    if i % 3 == 2 {
+                        ui.end_row();
+                    }
                 }
-            }
-            if tile(ui, "Select all", Glyph::All, size, false, true)
-                .hover_hint("Select the entire image · Command/Ctrl+A")
-                .clicked()
-            {
-                self.select_all_image(document, history);
-            }
-            ui.add_enabled_ui(self.area_bounds(document).is_some(), |ui| {
-                if tile(ui, "Deselect", Glyph::Clear, size, false, true)
-                    .hover_hint("Clear the selection · Escape")
+                let size = tile_size;
+                if tile(ui, "Select all", Glyph::All, size, false, true)
+                    .hover_hint("Select the entire image · Command/Ctrl+A")
                     .clicked()
                 {
-                    self.deselect_pixels();
-                    self.focus_canvas = true;
+                    self.select_all_image(document, history);
+                }
+                ui.add_enabled_ui(
+                    self.area_bounds(document).is_some() || !self.region_vertices.is_empty(),
+                    |ui| {
+                        if tile(ui, "Deselect", Glyph::Clear, size, false, true)
+                            .hover_hint("Clear the selection · Escape")
+                            .clicked()
+                        {
+                            self.deselect_pixels();
+                            self.focus_canvas = true;
+                        }
+                    },
+                );
+            });
+        if self.region_shape == RegionShape::Rounded {
+            ui.horizontal(|ui| {
+                ui.small("Radius");
+                ui.add(
+                    egui::DragValue::new(&mut self.round_radius)
+                        .range(1..=1024)
+                        .suffix(" px"),
+                )
+                .hover_hint("Corner radius for the next selection");
+            });
+        }
+        if !self.region_vertices.is_empty() {
+            ui.horizontal(|ui| {
+                let count = self.region_vertices.len();
+                ui.small(match self.region_shape {
+                    RegionShape::FourCorners => format!("{count} of 4"),
+                    _ if count == 1 => "1 point".to_owned(),
+                    _ => format!("{count} points"),
+                });
+                if ui.button("Undo point").clicked() {
+                    self.region_vertices.pop();
+                    self.image_error = None;
+                }
+                if self.region_shape == RegionShape::Polygon
+                    && ui
+                        .add_enabled(self.region_vertices.len() >= 3, egui::Button::new("Finish"))
+                        .clicked()
+                {
+                    self.finish_vertices(document);
                 }
             });
-        });
+        }
         let has_area = self.area_bounds(document).is_some();
         let editable = has_area && (self.selected.is_none() || self.can_edit_selection(document));
         if self.can_rotate_region() {
@@ -222,7 +279,7 @@ impl EditorState {
             });
         } else {
             ui.label(
-                egui::RichText::new("Drag on your image to select an area.")
+                egui::RichText::new(self.region_shape.hint())
                     .size(11.)
                     .color(crate::appearance::palette(ui.ctx()).muted),
             );
@@ -289,6 +346,82 @@ impl EditorState {
         }
         if has_area && !editable {
             ui.small("Unlock this layer in Layers to edit it.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shape_grid_fits_and_circle_can_be_chosen_with_one_tap() {
+        for width in [232., 300.] {
+            let ctx = egui::Context::default();
+            let mut editor = EditorState {
+                tool: Tool::Area,
+                ..Default::default()
+            };
+            let mut doc = Document {
+                image: std::sync::Arc::new(image::RgbaImage::new(100, 80)),
+                annotations: vec![],
+                geometry: Default::default(),
+            };
+            let mut history = EditHistory::new(doc.edit_state());
+            let mut show = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 700.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            editor.area_inspector(ui, &mut doc, &mut history);
+                        });
+                    },
+                )
+            };
+            show(vec![]);
+            let out = show(vec![]);
+            let mut cells = Vec::new();
+            for label in [
+                "Rectangle",
+                "Rounded",
+                "Ellipse",
+                "Circle",
+                "Polygon",
+                "4 corners",
+                "Lasso",
+                "Select all",
+                "Deselect",
+            ] {
+                let (bounds, clip) = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.job.text == label => {
+                            Some((Rect::from_min_size(t.pos, t.galley.size()), s.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label} at {width}"));
+                assert!(
+                    clip.contains_rect(bounds),
+                    "{label} at {width}: {bounds:?} outside {clip:?}"
+                );
+                assert!(cells.iter().all(|cell| !bounds.intersects(*cell)));
+                cells.push(bounds);
+            }
+            let pos = cells[3].center();
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            show(vec![egui::Event::PointerMoved(pos), event(true)]);
+            show(vec![event(false)]);
+            assert!(editor.region_shape == RegionShape::Circle);
         }
     }
 }

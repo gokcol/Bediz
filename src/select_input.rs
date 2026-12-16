@@ -156,20 +156,28 @@ impl EditorState {
             }
         } else if dragged {
             self.select_press = None;
-            if press.modifiers.shift && hit.is_none() {
+            let circle = self.region_shape == RegionShape::Ellipse && press.modifiers.shift;
+            if press.modifiers.shift
+                && !circle
+                && self.region_shape != RegionShape::Circle
+                && hit.is_none()
+            {
                 self.area = None;
                 self.area_mask.clear();
                 self.pixel_mask = None;
                 self.tool = Tool::Select;
                 self.begin_selection_gesture(press.at, scale, document, true, false);
             } else {
-                let active = self.selected;
+                let active = self.selected.or(self.region_scope.active);
                 if self.tool == Tool::Select {
                     self.clear_selection();
                 }
                 self.tool = Tool::Area;
                 self.region_scope = region_scope::RegionScope::for_region(active);
                 self.begin_area_drag(press.at, document);
+                if circle && let Some(drag) = &mut self.area_drag {
+                    drag.circle = true;
+                }
             }
         } else {
             self.select_press = None;

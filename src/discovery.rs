@@ -75,6 +75,46 @@ impl Fingerprint {
     }
 }
 
+// Retain compact hashes only. Check both the file version and the entry
+// identity, since a single album contains many independent images.
+type CacheKey = (PathBuf, Option<u64>);
+type FileVersion = crate::image_loading::FileVersion;
+const MAX_FINGERPRINTS: usize = 4096;
+
+#[derive(Default)]
+struct Fingerprints {
+    entries: HashMap<CacheKey, (FileVersion, Fingerprint)>,
+    order: std::collections::VecDeque<CacheKey>,
+}
+impl Fingerprints {
+    fn get_or_compute(cache: &std::sync::Mutex<Self>, item: &Item) -> Result<Fingerprint, String> {
+        let version = FileVersion::read(&item.path);
+        let key = (item.path.clone(), item.entry);
+        if let Some(version) = &version
+            && let Ok(cache) = cache.lock()
+            && let Some((saved, fp)) = cache.entries.get(&key)
+            && saved == version
+        {
+            return Ok(*fp);
+        }
+        // Never hold the cache lock while loading, flattening or hashing an image.
+        let fp = Fingerprint::new(&item.pixels()?);
+        if let Some(version) = version
+            && FileVersion::read(&item.path).as_ref() == Some(&version)
+            && let Ok(mut cache) = cache.lock()
+            && cache.entries.insert(key.clone(), (version, fp)).is_none()
+        {
+            cache.order.push_back(key);
+            if cache.entries.len() > MAX_FINGERPRINTS
+                && let Some(key) = cache.order.pop_front()
+            {
+                cache.entries.remove(&key);
+            }
+        }
+        Ok(fp)
+    }
+}
+
 #[derive(Default)]
 struct Matches {
     exact: HashMap<((u32, u32), u64), usize>,
@@ -376,6 +416,7 @@ pub(super) struct Search {
     order: Order,
     view: GalleryView,
     previews: Option<cards::Previews>,
+    fingerprints: Arc<std::sync::Mutex<Fingerprints>>,
 }
 impl Drop for Search {
     fn drop(&mut self) {
@@ -383,8 +424,13 @@ impl Drop for Search {
     }
 }
 impl Search {
-    pub fn begin(&mut self, duplicates: bool) {
+    fn reset(&mut self) {
+        let fingerprints = self.fingerprints.clone();
         *self = Self::default();
+        self.fingerprints = fingerprints;
+    }
+    pub fn begin(&mut self, duplicates: bool) {
+        self.reset();
         self.open = true;
         self.duplicates = duplicates;
         self.focus = !duplicates;
@@ -411,6 +457,7 @@ impl Search {
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         let query = (!self.duplicates).then(|| fold(&self.query));
+        let fingerprints = self.fingerprints.clone();
         std::thread::spawn(move || {
             let entries = match items(root, albums, current, &tx, &cancel) {
                 Ok(list) => list,
@@ -423,28 +470,35 @@ impl Search {
                 return;
             }
             let mut seen = Matches::default();
-            for item in entries {
+            for (position, item) in entries.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let result = item.pixels().and_then(|pixels| {
-                    if let Some(query) = &query {
+                let result = if let Some(query) = &query {
+                    item.pixels().and_then(|pixels| {
                         let text = crate::ocr::recognize_cancellable(pixels, cancel.clone())?;
                         Ok(Snippet::find(&text, query).map(|snippet| Hit {
                             item,
                             paired: None,
                             snippet: Some(snippet),
                         }))
+                    })
+                } else {
+                    // Avoid evicting every earlier result on each sequential
+                    // pass through a collection larger than the cache.
+                    let fp = if position < MAX_FINGERPRINTS {
+                        Fingerprints::get_or_compute(&fingerprints, &item)
                     } else {
-                        Ok(seen
-                            .add(item.clone(), Fingerprint::new(&pixels))
-                            .map(|pair| Hit {
-                                item,
-                                paired: Some(pair),
-                                snippet: None,
-                            }))
-                    }
-                });
+                        item.pixels().map(|pixels| Fingerprint::new(&pixels))
+                    };
+                    fp.map(|fp| {
+                        seen.add(item.clone(), fp).map(|pair| Hit {
+                            item,
+                            paired: Some(pair),
+                            snippet: None,
+                        })
+                    })
+                };
                 if tx
                     .send(Progress::Scanned(result.map(|hit| hit.map(Box::new))))
                     .is_err()
@@ -717,7 +771,7 @@ impl MyImageApp {
             },
         );
         if !open || dialog.should_close() || pick.is_some() {
-            *state = Search::default();
+            state.reset();
         }
         if let Some(item) = pick {
             if let Some(id) = item.entry {
@@ -732,6 +786,42 @@ impl MyImageApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fingerprint_cache_survives_search_dialog_and_invalidates_changed_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cached.myimage");
+        let item = Item {
+            path: path.clone(),
+            entry: None,
+            label: "Test".into(),
+            date: None,
+            modified: None,
+        };
+        let mut state = Search::default();
+        let mut doc = Document {
+            image: Arc::new(RgbaImage::from_pixel(60, 40, image::Rgba([255; 4]))),
+            annotations: vec![],
+            geometry: Default::default(),
+        };
+        document::save_project(&doc, &path).unwrap();
+        let fp = Fingerprints::get_or_compute(&state.fingerprints, &item).unwrap();
+        state.reset();
+        state.begin(true);
+        assert_eq!(state.fingerprints.lock().unwrap().entries.len(), 1);
+        assert_eq!(
+            fp.pixels,
+            Fingerprints::get_or_compute(&state.fingerprints, &item)
+                .unwrap()
+                .pixels
+        );
+        doc.image = Arc::new(RgbaImage::from_pixel(91, 70, image::Rgba([0; 4])));
+        document::save_project(&doc, &path).unwrap();
+        let next = Fingerprints::get_or_compute(&state.fingerprints, &item).unwrap();
+        assert_ne!(next.pixels, fp.pixels);
+        assert_eq!(next.size, (91, 70));
+        assert_eq!(state.fingerprints.lock().unwrap().order.len(), 1);
+    }
+
     #[test]
     fn duplicate_scan_respects_library_and_album_scope_without_removing_either_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -762,6 +852,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(state.total, Some(2), "{:?}", state.error);
+            assert_eq!(state.fingerprints.lock().unwrap().entries.len(), 2);
             assert_eq!(state.hits.len(), 1);
             let hit = &state.hits[0];
             let (other, exact) = hit.paired.as_ref().unwrap();

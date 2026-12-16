@@ -1,9 +1,10 @@
 use super::*;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 // Rebase a lasso when rounding to source pixels or clipping its selection to a crop.
 // Clip polygon edges rather than clamping vertices, which changes concave regions.
-fn remap_mask(mask: &[Point], from: Rect, to: Rect) -> Result<Vec<Point>, String> {
+pub(super) fn remap_mask(mask: &[Point], from: Rect, to: Rect) -> Result<Vec<Point>, String> {
     if mask.is_empty() {
         return Ok(Vec::new());
     }
@@ -57,13 +58,18 @@ pub(super) struct FillState {
     global: bool,
     edge: i8,
     pending: Option<Pending>,
+    base: Option<render::FillBase>,
     pub(super) error: Option<String>,
 }
 struct Pending {
+    original: Arc<image::RgbaImage>,
     before: EditState,
     index: Option<usize>,
-    receiver: mpsc::Receiver<Result<Annotation, String>>,
+    started: Instant,
+    max_side: u32,
+    receiver: mpsc::Receiver<FillResult>,
 }
+type FillResult = Result<(Annotation, Arc<egui::ColorImage>, Option<render::FillBase>), String>;
 impl Default for FillState {
     fn default() -> Self {
         Self {
@@ -72,6 +78,7 @@ impl Default for FillState {
             global: false,
             edge: 0,
             pending: None,
+            base: None,
             error: None,
         }
     }
@@ -83,14 +90,14 @@ impl FillState {
 }
 impl EditorState {
     #[cfg(test)]
-    pub(crate) fn hold_fill_for_test(
-        &mut self,
-        document: &Document,
-    ) -> mpsc::Sender<Result<Annotation, String>> {
+    pub(crate) fn hold_fill_for_test(&mut self, document: &Document) -> mpsc::Sender<FillResult> {
         let (sender, receiver) = mpsc::channel();
         self.fill_tool.pending = Some(Pending {
+            original: document.image.clone(),
             before: document.edit_state(),
             index: None,
+            started: Instant::now(),
+            max_side: crate::privacy_preview::MAX_PREVIEW_SIDE,
             receiver,
         });
         sender
@@ -222,7 +229,17 @@ impl EditorState {
         ctx: &egui::Context,
         document: &mut Document,
         history: &mut EditHistory,
+        preview: &mut crate::privacy_preview::PrivacyPreview,
     ) {
+        if self.tool != Tool::Fill
+            || self
+                .fill_tool
+                .base
+                .as_ref()
+                .is_some_and(|base| !base.matches(document))
+        {
+            self.fill_tool.base = None;
+        }
         let Some(pending) = &self.fill_tool.pending else {
             return;
         };
@@ -237,13 +254,15 @@ impl EditorState {
             }
         };
         let pending = self.fill_tool.pending.take().unwrap();
-        if document.edit_state() != pending.before {
+        if !Arc::ptr_eq(&document.image, &pending.original)
+            || document.edit_state() != pending.before
+        {
             self.fill_tool.error =
                 Some("The image changed while preparing the fill. Please try again.".into());
             return;
         }
         match result {
-            Ok(annotation) => {
+            Ok((annotation, pixels, base)) => {
                 let index = pending.index.unwrap_or(document.annotations.len());
                 if pending.index.is_some() {
                     document.annotations[index] = annotation;
@@ -256,6 +275,9 @@ impl EditorState {
                     return;
                 }
                 history.commit(pending.before, document);
+                // Publish the edit and its complete preview in the same frame.
+                preview.seed(ctx, document, pending.max_side, pixels);
+                self.fill_tool.base = base;
                 // A bucket click finishes a fill; the color controls should then
                 // configure the next one. Only an explicit region update keeps
                 // the existing fill selected for further editing.
@@ -290,21 +312,31 @@ impl EditorState {
         annotation.end = from_pos(bounds.max);
         annotation.fill_edge = self.fill_tool.edge;
         let mut source = document.clone();
-        if let Some(index) = index {
-            source.annotations.truncate(index);
-        }
+        let base = self.fill_tool.base.take();
+        let max_side = (ctx.input(|i| i.max_texture_side).max(1) as u32)
+            .min(crate::privacy_preview::MAX_PREVIEW_SIDE);
         let tolerance = self.fill_tool.tolerance;
         let global = self.fill_tool.global;
         let (sender, receiver) = mpsc::channel();
         self.fill_tool.pending = Some(Pending {
+            original: document.image.clone(),
             before: document.edit_state(),
             index,
+            started: Instant::now(),
+            max_side,
             receiver,
         });
         self.fill_tool.error = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Recalculate against the layers below the fill, then restore
+                // everything above it before rendering the finished stack.
+                let above = index.map(|i| {
+                    let above = source.annotations.split_off(i + 1);
+                    source.annotations.pop();
+                    above
+                });
                 annotation.fill_region = Some(crate::canvas::fill_region(
                     &source,
                     &annotation,
@@ -312,7 +344,17 @@ impl EditorState {
                     tolerance,
                     global,
                 )?);
-                Ok(annotation)
+                source.annotations.push(annotation.clone());
+                if let Some(above) = above {
+                    source.annotations.extend(above);
+                }
+                let mut base = base;
+                let pixels = render::fill_preview(&source, max_side, &mut base)?;
+                Ok((
+                    annotation,
+                    Arc::new(crate::image_loading::color_image(&pixels)),
+                    base,
+                ))
             }))
             .unwrap_or_else(|_| Err("The fill could not be prepared for this image.".into()));
             let _ = sender.send(result);
@@ -527,10 +569,15 @@ impl EditorState {
         if !enabled {
             ui.weak("Unlock this fill in Layers to edit it.");
         }
-        if self.fill_tool.busy() {
+        if self
+            .fill_tool
+            .pending
+            .as_ref()
+            .is_some_and(|job| job.started.elapsed() >= Duration::from_millis(200))
+        {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Finding the fill boundary…");
+                ui.label("Preparing fill…");
             });
         }
         if let Some(error) = &self.fill_tool.error {
@@ -552,7 +599,7 @@ mod tests {
     fn finish(e: &mut EditorState, ctx: &egui::Context, d: &mut Document, h: &mut EditHistory) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while e.fill_tool.busy() {
-            e.poll_fill(ctx, d, h);
+            e.poll_fill(ctx, d, h, &mut Default::default());
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -693,6 +740,135 @@ mod tests {
         assert_eq!(d.annotations[0], previous);
         assert_eq!(d.annotations[1].color, previous.color);
     }
+
+    #[test]
+    fn recalculating_a_fill_previews_the_layers_above_it_too() {
+        let ctx = egui::Context::default();
+        let mut d = doc();
+        let mut e = EditorState::default();
+        let mut h = EditHistory::new(d.edit_state());
+        e.activate_fill(&mut d, &mut h);
+        let seed = Point { x: 10., y: 10. };
+        for color in [[0; 4], [46, 137, 221, 255]] {
+            e.set_fill_color(color, &mut d, &mut h);
+            e.place_fill(&ctx, seed, &d);
+            finish(&mut e, &ctx, &mut d, &mut h);
+        }
+        e.start_fill_job(&ctx, &d, d.annotations[0].clone(), seed, Some(0));
+        let pending = e.fill_tool.pending.take().unwrap();
+        let (_, pixels, _) = pending
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pixels[(10, 10)], Color32::from_rgb(46, 137, 221));
+    }
+
+    #[test]
+    fn pending_fill_cannot_be_applied_to_another_image_with_identical_edits() {
+        let ctx = egui::Context::default();
+        let mut d = doc();
+        let mut e = EditorState::default();
+        let mut h = EditHistory::new(d.edit_state());
+        e.activate_fill(&mut d, &mut h);
+        e.place_fill(&ctx, Point { x: 10., y: 10. }, &d);
+        d.image = Arc::new(image::RgbaImage::new(60, 50));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while e.fill_tool.busy() {
+            e.poll_fill(&ctx, &mut d, &mut h, &mut Default::default());
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(d.annotations.is_empty());
+        assert!(e.fill_tool.error.unwrap().contains("image changed"));
+    }
+
+    #[test]
+    fn transparent_fill_has_one_canvas_update_and_a_steady_cursor_through_save() {
+        let ctx = egui::Context::default();
+        crate::appearance::apply(&ctx);
+        let mut d = doc();
+        d.image = std::sync::Arc::new(image::RgbaImage::from_fn(416, 280, |x, y| {
+            if (x == 136 || x == 280 || y == 72 || y == 204)
+                && (136..=280).contains(&x)
+                && (72..=204).contains(&y)
+            {
+                image::Rgba([0, 0, 0, 255])
+            } else {
+                image::Rgba([255; 4])
+            }
+        }));
+        let mut e = EditorState::default();
+        let mut h = EditHistory::new(d.edit_state());
+        e.activate_fill(&mut d, &mut h);
+        e.set_fill_color([0; 4], &mut d, &mut h);
+        let original = ctx.load_texture(
+            "original",
+            crate::image_loading::color_image(&d.image),
+            Default::default(),
+        );
+        let mut preview = crate::privacy_preview::PrivacyPreview::default();
+        let mut draw = |e: &mut EditorState, d: &mut Document, events, saving: bool| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1100., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        crate::appearance::input_scope(ui, !saving, true, |ui| {
+                            e.ui(ui, d, &mut h, &original, &mut preview);
+                        });
+                    });
+                },
+            )
+        };
+        for _ in 0..4 {
+            draw(&mut e, &mut d, vec![], false);
+        }
+        let pos = crate::canvas_zoom::viewport(&ctx, "annotation-canvas-scroll")
+            .unwrap()
+            .center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let hover = draw(&mut e, &mut d, vec![egui::Event::PointerMoved(pos)], false);
+        assert_eq!(hover.platform_output.cursor_icon, CursorIcon::None);
+        draw(&mut e, &mut d, vec![click(true)], false);
+        let released = draw(&mut e, &mut d, vec![click(false)], false);
+        assert!(e.fill_tool.busy());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut uploads = 0;
+        let mut cursors = vec![released.platform_output.cursor_icon];
+        let mut settled = 0;
+        while settled < 10 {
+            assert!(std::time::Instant::now() < deadline);
+            let frame = draw(&mut e, &mut d, vec![], settled == 5);
+            cursors.push(frame.platform_output.cursor_icon);
+            for (_, delta) in frame.textures_delta.set {
+                if delta.image.size() == [416, 280] {
+                    uploads += 1;
+                    let egui::ImageData::Color(image) = delta.image;
+                    assert_eq!(image[(208, 140)], Color32::TRANSPARENT);
+                    assert_eq!(image[(10, 10)], Color32::WHITE);
+                }
+            }
+            if !e.fill_tool.busy() {
+                settled += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        assert_eq!(d.annotations.len(), 1);
+        assert!(
+            uploads == 1 && cursors.iter().all(|c| *c == CursorIcon::None),
+            "expected one final preview and an uninterrupted bucket, got {uploads} uploads, {cursors:?}"
+        );
+    }
+
     #[test]
     fn switching_to_fill_preserves_area_and_async_fill_is_one_edit() {
         let ctx = egui::Context::default();

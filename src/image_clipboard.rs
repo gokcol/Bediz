@@ -170,6 +170,30 @@ pub fn copy_pixels_masked(
     let (left, top) = (crop.x, crop.y);
     let mut result =
         image::imageops::crop_imm(flat.as_ref(), left, top, crop.width, crop.height).to_image();
+    // For ordinary pixel-aligned regions, compute the outline once per
+    // scanline, using the same edge rules as Move and Delete. Testing every
+    // polygon edge at every pixel is particularly costly on large curves.
+    if !mask.is_empty()
+        && pixel_mask.is_none()
+        && document.geometry == Default::default()
+        && rect.min == Pos2::new(left as f32, top as f32)
+        && rect.max == Pos2::new((left + crop.width) as f32, (top + crop.height) as f32)
+    {
+        let bounds = [0, 0, i64::from(crop.width), i64::from(crop.height)];
+        for (y, row) in result
+            .as_mut()
+            .chunks_exact_mut(4 * crop.width as usize)
+            .enumerate()
+        {
+            let mut start = 0;
+            for (l, r) in crate::area_pixels::spans(&mask, bounds, y as u32, 0, crop.width) {
+                row[start..4 * l as usize].fill(0);
+                start = 4 * r as usize;
+            }
+            row[start..].fill(0);
+        }
+        return Ok(result);
+    }
     if !mask.is_empty() || pixel_mask.is_some() || document.geometry.angle != 0 {
         let needs_full_inverse = document.geometry.angle != 0
             && (document.geometry.has_cutouts()

@@ -1308,7 +1308,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while e.fill_tool.busy() {
             assert!(std::time::Instant::now() < deadline);
-            e.poll_fill(&ctx, &mut d, &mut h);
+            e.poll_fill(&ctx, &mut d, &mut h, &mut Default::default());
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let before = d.edit_state();
