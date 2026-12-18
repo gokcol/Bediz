@@ -709,6 +709,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Set up Properties",
                 "Use Properties in the editor toolbar to show or hide the panel. Its header icons switch between Styles, Layers, Presets, and Quick Effects. Unpin it and drag the header grip to float it, or pin it to dock it on the right.",
             ),
+            step(
+                "Show or hide panel tips",
+                "Click the info icon beside Selection, Layers, Presets or Quick Effects for tips. Choose Hide all panel info icons to hide all four. Turn them back on in Settings → Workspace → Show panel info icons.",
+            ),
         ],
         tip: Some(
             "Hide the Recents strip using its toggle when you want more canvas space. Turn it back on to switch between recent projects.",

@@ -473,6 +473,8 @@ Every layer change supports undo and redo. Saving and reopening `.myimage` retai
 
 ## Quick Effects and compact workspace
 
+Click the info icon beside **Selection**, **Layers**, **Presets** or **Quick Effects** for tips. Choose **Hide all panel info icons** in any of those popups to hide the four icons together. Use **Calico → Settings → Workspace → Show panel info icons** to turn them on or off across projects.
+
 Open **Quick Effects** from the panel header or the canvas footer. Visual cards apply **Soft shadow**, **Floating**, **Ink border**, **Calico border** and **Grayscale**. Shadow opacity, softness and offset use sliders; Border offers width, a color picker and swatches. Effects style the entire composition while retaining the original image and editable annotations in the project.
 
 Borders and rectangular frame shadows add transparent canvas space around the current image frame. Changing effects reuses that frame, preventing cumulative padding. **No effects** removes styling; the extra canvas remains available. Undo restores both styling and canvas size. Preview, copying, Library thumbnails and every export format include the effects. Grayscale preserves alpha and leaves the border’s independently chosen color intact.

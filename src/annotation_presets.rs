@@ -154,32 +154,8 @@ impl EditorState {
         }
         ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Presets").size(16.).strong());
-            ui.weak(self.presets.library.entries.len().to_string());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tile(
-                    ui,
-                    "Refresh presets",
-                    Glyph::App(DialogIcon::Refresh),
-                    Vec2::splat(26.),
-                    false,
-                    false,
-                )
-                .hover_hint("Refresh the saved preset library")
-                .clicked()
-                {
-                    self.presets.reload();
-                }
-                let help = tile(
-                    ui,
-                    "Preset help",
-                    Glyph::Help,
-                    Vec2::splat(26.),
-                    false,
-                    false,
-                );
-                egui::Popup::menu(&help).show(|ui| {
-                    ui.set_max_width(240.);
+            self.inspector
+                .help_heading(ui, "Presets", "Preset help", |ui| {
                     help_section(
                         ui,
                         "Save artwork for later",
@@ -200,6 +176,21 @@ impl EditorState {
                             .hover_hint(path.display().to_string());
                     }
                 });
+            ui.weak(self.presets.library.entries.len().to_string());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tile(
+                    ui,
+                    "Refresh presets",
+                    Glyph::App(DialogIcon::Refresh),
+                    Vec2::splat(26.),
+                    false,
+                    false,
+                )
+                .hover_hint("Refresh the saved preset library")
+                .clicked()
+                {
+                    self.presets.reload();
+                }
             });
         });
         ui.add_enabled_ui(

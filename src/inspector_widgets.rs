@@ -1,6 +1,6 @@
 //! Compact, accessible icon tiles shared by the editor side panels.
 use super::*;
-use crate::appearance::{self};
+use crate::appearance;
 
 #[derive(Clone, Copy)]
 pub(super) enum Glyph {
@@ -20,12 +20,40 @@ pub(super) enum Glyph {
     Fill,
     Lock(bool),
     Remove,
-    Help,
     Align(bool),
     App(appearance::Icon),
     Stack,
     Group(bool),
     Order { front: bool, extreme: bool },
+}
+
+pub(super) fn help_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    // Keep a full-size tap target around a small, unframed mark beside the title.
+    let (rect, help) = ui.allocate_exact_size(Vec2::splat(26.), Sense::click());
+    let help = help.on_hover_cursor(CursorIcon::PointingHand);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&help));
+    help.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), open, label)
+    });
+    let palette = appearance::palette(ui.ctx());
+    let (fill, ink) = if open || help.hovered() || help.is_pointer_button_down_on() {
+        (palette.highlight(), palette.on_highlight())
+    } else {
+        (palette.cream, palette.highlight())
+    };
+    let center = rect.center();
+    let p = ui.painter();
+    p.circle_filled(center, 8., fill);
+    p.circle_filled(center - Vec2::new(0., 3.5), 1.15, ink);
+    p.rect_filled(
+        Rect::from_center_size(center + Vec2::new(0., 1.5), Vec2::new(2., 5.5)),
+        1.,
+        ink,
+    );
+    if help.has_focus() {
+        p.circle_stroke(center, 10., Stroke::new(1.25, palette.highlight()));
+    }
+    if open { help } else { help.hover_hint(label) }
 }
 
 pub(super) fn help_section(ui: &mut egui::Ui, title: &str, detail: &str) {
@@ -273,7 +301,6 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
             p.circle_filled(at(0.5, 0.7), size * 0.06, color);
         }
         Glyph::Remove => appearance::icon(p, c, appearance::Icon::Remove, color, size),
-        Glyph::Help => appearance::icon(p, c, appearance::Icon::Info, color, size),
         Glyph::App(kind) => appearance::icon(p, c, kind, color, size),
         Glyph::Stack => {
             for dy in [0.2, 0., -0.2] {

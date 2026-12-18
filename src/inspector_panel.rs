@@ -3,6 +3,7 @@ use super::{
     EditorState,
     inspector_widgets::{self, Glyph},
 };
+use crate::appearance;
 use crate::document::{Document, EditHistory};
 use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke, Vec2};
@@ -55,6 +56,7 @@ pub struct Preferences {
     pub panel: Panel,
     pub pinned: bool,
     pub expanded: bool,
+    pub hide_info_icons: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,6 +91,49 @@ impl State {
         self.changed = true;
     }
 
+    fn set_info_icons_hidden(&mut self, hidden: bool) {
+        self.changed |= self.preferences.hide_info_icons != hidden;
+        self.preferences.hide_info_icons = hidden;
+    }
+
+    pub(super) fn help_heading(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        label: &str,
+        contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        let gap = ui.spacing().item_spacing.x;
+        if !self.preferences.hide_info_icons {
+            ui.spacing_mut().item_spacing.x = 2.;
+        }
+        ui.label(egui::RichText::new(title).size(16.).strong());
+        ui.spacing_mut().item_spacing.x = gap;
+        if self.preferences.hide_info_icons {
+            return;
+        }
+        let help = inspector_widgets::help_button(ui, label);
+        egui::Popup::menu(&help).show(|ui| {
+            ui.set_max_width(240.);
+            contents(ui);
+            ui.separator();
+            if appearance::action_button(
+                ui,
+                "Hide all panel info icons",
+                appearance::Icon::Eye,
+                true,
+                false,
+            )
+            .clicked()
+            {
+                self.set_info_icons_hidden(true);
+                ui.close();
+                ui.ctx().request_repaint();
+            }
+            ui.small("Restore in Settings → Workspace.");
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn pinned(panel: Panel) -> Self {
         Self {
@@ -96,6 +141,7 @@ impl State {
                 panel,
                 expanded: true,
                 pinned: true,
+                ..Default::default()
             },
             changed: false,
         }
@@ -130,11 +176,20 @@ impl EditorState {
     pub fn take_inspector_preferences_change(&mut self) -> Option<Preferences> {
         std::mem::take(&mut self.inspector.changed).then_some(self.inspector.preferences)
     }
+
+    pub(crate) fn panel_info_setting(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut visible = !self.inspector.preferences.hide_info_icons;
+        let changed = appearance::toggle(ui, &mut visible, "Show panel info icons")
+            .hover_hint("Selection, Layers, Presets and Quick Effects")
+            .changed();
+        if changed {
+            self.inspector.set_info_icons_hidden(!visible);
+        }
+        changed
+    }
 }
 
 pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool, size: Vec2) -> egui::Response {
-    use crate::appearance;
-
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -194,7 +249,7 @@ pub(super) fn header(
     preferences: Preferences,
     image_effects: bool,
 ) -> Option<HeaderAction> {
-    use crate::appearance::{self, TileTone};
+    use crate::appearance::TileTone;
 
     let mut action = None;
     ui.horizontal(|ui| {
@@ -1211,40 +1266,93 @@ mod tests {
         }
     }
 
+    const PANEL_HELP: [(Panel, &str, &str, &str); 4] = [
+        (
+            Panel::Styles,
+            "Selection",
+            "Selection help",
+            "Shape the region",
+        ),
+        (Panel::Layers, "Layers", "Layer help", "Group layers"),
+        (Panel::Presets, "Presets", "Preset help", "Insert a preset"),
+        (
+            Panel::Effects,
+            "Quick Effects",
+            "Image effects help",
+            "Style the whole image",
+        ),
+    ];
+
     #[test]
-    fn selection_help_sits_beside_the_title_and_keeps_the_chosen_shape() {
+    fn panel_help_sits_beside_each_title_and_keeps_the_chosen_shape() {
         for style in crate::appearance::WorkspaceStyle::ALL {
             let mut w = Workspace::new();
             crate::appearance::set_workspace(&w.ctx, style, Default::default());
             w.click("Select");
             w.click("Ellipse");
-            let help = w.center("Selection help");
-            let output = w.settle();
-            let title = output
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.job.text == "Selection" => {
-                        Some(Rect::from_min_size(t.pos, t.galley.size()))
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            assert!((help.y - title.center().y).abs() <= 2., "{style:?}");
-            assert!(
-                (12.0..=20.0).contains(&(help.x - title.right())),
-                "{style:?}"
-            );
-            w.click("Selection help");
-            assert!(
-                w.settle().shapes.iter().any(|s| matches!(
-                    &s.shape, egui::Shape::Text(t) if t.galley.job.text == "Shape the region"
-                )),
-                "{style:?}"
-            );
-            w.click("Selection help");
+            for (panel, heading, label, tip) in PANEL_HELP {
+                w.choose_panel(panel);
+                let help = w.center(label);
+                let title = w
+                    .settle()
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.job.text == heading => {
+                            Some(Rect::from_min_size(t.pos, t.galley.size()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    (help.y - title.center().y).abs() <= 2.,
+                    "{style:?} {heading}"
+                );
+                assert!(
+                    (12.0..=20.0).contains(&(help.x - title.right())),
+                    "{style:?} {heading}"
+                );
+                w.click(label);
+                assert!(
+                    w.settle().shapes.iter().any(|s| matches!(
+                        &s.shape, egui::Shape::Text(t) if t.galley.job.text == tip
+                    )),
+                    "{style:?} {heading}"
+                );
+                w.click(label);
+                assert!(!egui::Popup::is_any_open(&w.ctx));
+                assert!(w.editor.region_shape == crate::editor::RegionShape::Ellipse);
+                assert!(!w.history.can_undo());
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_info_from_any_panel_hides_all_four_across_documents_and_restarts() {
+        for (from, _, label, _) in PANEL_HELP {
+            let mut w = Workspace::new();
+            w.click("Select");
+            w.click("Pin panel");
+            w.choose_panel(from);
+            w.editor.take_inspector_preferences_change();
+            w.click(label);
+            w.click("Hide all panel info icons");
             assert!(!egui::Popup::is_any_open(&w.ctx));
-            assert!(w.editor.region_shape == crate::editor::RegionShape::Ellipse);
+            let saved = w.editor.take_inspector_preferences_change().unwrap();
+            assert!(saved.hide_info_icons && saved.pinned && saved.expanded);
+            assert_eq!(saved.panel, from);
+            let json = serde_json::to_string(&saved).unwrap();
+            w.editor
+                .set_inspector_preferences(serde_json::from_str(&json).unwrap());
+            w.editor.reset();
+            for (panel, _, label, _) in PANEL_HELP {
+                w.choose_panel(panel);
+                let nodes = w.settle().platform_output.accesskit_update.unwrap().nodes;
+                assert!(
+                    !nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                    "{from:?} → {label}"
+                );
+            }
             assert!(!w.history.can_undo());
         }
     }
@@ -1388,6 +1496,7 @@ mod tests {
                 panel: Panel::Effects,
                 pinned: true,
                 expanded: true,
+                ..Default::default()
             }
         );
         workspace.click("Unpin panel");
@@ -1442,7 +1551,8 @@ mod tests {
                     Preferences {
                         panel,
                         pinned,
-                        expanded: true
+                        expanded: true,
+                        ..Default::default()
                     }
                 );
                 assert_eq!(workspace.source_quad(), canvas);
@@ -1609,7 +1719,8 @@ mod tests {
             Preferences {
                 panel: Panel::Layers,
                 pinned: true,
-                expanded: true
+                expanded: true,
+                ..Default::default()
             }
         );
         let settings = crate::storage::Settings {
@@ -1646,6 +1757,9 @@ mod tests {
         );
         let legacy: crate::storage::Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.editor_inspector, Preferences::default());
+        let existing: Preferences =
+            serde_json::from_str(r#"{"panel":"layers","pinned":true,"expanded":true}"#).unwrap();
+        assert_eq!(existing, inspector);
     }
 
     #[test]

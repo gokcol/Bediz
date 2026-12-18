@@ -863,8 +863,15 @@ mod tests {
         click(&mut app, &ctx, "Workspace");
         assert_eq!(app.settings_tab, SettingsTab::Workspace);
         assert!(!visible(&mut app, "Library view"));
+        assert!(!app.settings.editor_inspector.hide_info_icons);
+        click(&mut app, &ctx, "Show panel info icons");
+        assert!(app.settings.editor_inspector.hide_info_icons);
         click(&mut app, &ctx, "Done");
         assert!(!app.appearance_open);
+        app.appearance_open = true;
+        click(&mut app, &ctx, "Show panel info icons");
+        assert!(!app.settings.editor_inspector.hide_info_icons);
+        click(&mut app, &ctx, "Done");
         assert_eq!(
             app.settings.library.layout,
             crate::library::LibraryLayout::DateTimeline

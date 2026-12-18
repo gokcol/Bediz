@@ -13,49 +13,6 @@ fn section(ui: &mut egui::Ui, label: &str) {
     );
 }
 
-fn selection_help(ui: &mut egui::Ui) {
-    // Keep a full-size tap target around a small, unframed mark beside the title.
-    let (rect, help) = ui.allocate_exact_size(Vec2::splat(26.), Sense::click());
-    let help = help.on_hover_cursor(CursorIcon::PointingHand);
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&help));
-    help.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            open,
-            "Selection help",
-        )
-    });
-    let palette = appearance::palette(ui.ctx());
-    let (fill, ink) = if open || help.hovered() || help.is_pointer_button_down_on() {
-        (palette.highlight(), palette.on_highlight())
-    } else {
-        (palette.cream, palette.highlight())
-    };
-    let center = rect.center();
-    let p = ui.painter();
-    p.circle_filled(center, 8., fill);
-    p.circle_filled(center - Vec2::new(0., 3.5), 1.15, ink);
-    p.rect_filled(
-        Rect::from_center_size(center + Vec2::new(0., 1.5), Vec2::new(2., 5.5)),
-        1.,
-        ink,
-    );
-    if help.has_focus() {
-        p.circle_stroke(center, 10., Stroke::new(1.25, palette.highlight()));
-    }
-    if !open {
-        help.clone().hover_hint("Selection help");
-    }
-    egui::Popup::menu(&help).show(|ui| {
-        ui.set_max_width(240.);
-        help_section(ui, "Select pixels or objects", "Click an object to select it, Shift-click to add objects, or drag a region from the canvas or its margin.");
-        help_section(ui, "Shape the region", "Drag an ellipse or hold Shift to make a circle. For a polygon, click each corner and then the first point to finish.");
-        help_section(ui, "Move the outline or the pixels", "Choose Adjust boundary to drag the outline, or Move pixels to drag the area as an editable layer.");
-        help_section(ui, "Resize or clear the selection", "Drag an edge or corner to resize. Press Escape to cancel a drag or clear the selection.");
-    });
-}
-
 impl EditorState {
     pub(super) fn privacy_actions(
         &mut self,
@@ -183,9 +140,12 @@ impl EditorState {
     ) {
         ui.spacing_mut().item_spacing.y = 6.;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            ui.label(egui::RichText::new("Selection").size(16.).strong());
-            selection_help(ui);
+            self.inspector.help_heading(ui, "Selection", "Selection help", |ui| {
+                help_section(ui, "Select pixels or objects", "Click an object to select it, Shift-click to add objects, or drag a region from the canvas or its margin.");
+                help_section(ui, "Shape the region", "Drag an ellipse or hold Shift to make a circle. For a polygon, click each corner and then the first point to finish.");
+                help_section(ui, "Move the outline or the pixels", "Choose Adjust boundary to drag the outline, or Move pixels to drag the area as an editable layer.");
+                help_section(ui, "Resize or clear the selection", "Drag an edge or corner to resize. Press Escape to cancel a drag or clear the selection.");
+            });
             if self.selected.is_some() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(self.can_edit_selection(document), |ui| {

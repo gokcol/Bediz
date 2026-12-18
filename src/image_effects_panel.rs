@@ -28,15 +28,10 @@ impl EditorState {
         let mut effects = document.geometry.effects;
         ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Quick Effects").size(16.).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let help = appearance::icon_button(ui, "Image effects help", DialogIcon::Info);
-                egui::Popup::menu(&help).show(|ui| {
-                    ui.set_max_width(240.);
-                    help_section(ui, "Style the whole image", "Quick Effects apply to the image and its annotations. You can adjust them anytime in your project.");
-                    help_section(ui, "Make room for borders and shadows", "Bediz adds transparent space where needed and reuses it when you switch styles.");
-                    help_section(ui, "Clear or undo an effect", "Choose No effects to clear the styling and keep the extra space. Use Undo to restore the previous style and canvas size.");
-                });
+            self.inspector.help_heading(ui, "Quick Effects", "Image effects help", |ui| {
+                help_section(ui, "Style the whole image", "Quick Effects apply to the image and its annotations. You can adjust them anytime in your project.");
+                help_section(ui, "Make room for borders and shadows", "Bediz adds transparent space where needed and reuses it when you switch styles.");
+                help_section(ui, "Clear or undo an effect", "Choose No effects to clear the styling and keep the extra space. Use Undo to restore the previous style and canvas size.");
             });
         });
         egui::ScrollArea::vertical()

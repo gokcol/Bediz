@@ -348,24 +348,23 @@ impl EditorState {
     ) {
         use inspector_widgets::{Glyph, help_section, tile};
         ui.spacing_mut().item_spacing = Vec2::new(5., 5.);
+        let mut select_all = false;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Layers").size(16.).strong());
-            ui.weak(document.annotations.len().to_string());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
-                let help=tile(ui,"Layer help",Glyph::Help,Vec2::splat(26.),false,false);
-                egui::Popup::menu(&help).show(|ui| {
-                    ui.set_max_width(240.);
-                    help_section(ui, "Read the layer stack", "Layers higher in the list sit in front.");
-                    help_section(ui, "Hide or protect a layer", "Use the eye to hide artwork on the canvas and in exports. Use the lock to protect it from edits.");
-                    help_section(ui, "Select or rename layers", "Shift-click to select multiple rows. Double-click a name to rename it.");
-                    help_section(ui, "Group layers", "Shift-click two or more layers, then choose Group to move, hide, or lock them together. Expand the group to edit individual layers, or choose Ungroup to separate them.");
-                    if annotations_hint(ui.button("All annotations")).clicked() {
-                        self.select_all_annotations(document,history);
-                        ui.close();
-                    }
-                });
+            self.inspector.help_heading(ui, "Layers", "Layer help", |ui| {
+                help_section(ui, "Read the layer stack", "Layers higher in the list sit in front.");
+                help_section(ui, "Hide or protect a layer", "Use the eye to hide artwork on the canvas and in exports. Use the lock to protect it from edits.");
+                help_section(ui, "Select or rename layers", "Shift-click to select multiple rows. Double-click a name to rename it.");
+                help_section(ui, "Group layers", "Shift-click two or more layers, then choose Group to move, hide, or lock them together. Expand the group to edit individual layers, or choose Ungroup to separate them.");
+                if annotations_hint(ui.button("All annotations")).clicked() {
+                    select_all = true;
+                    ui.close();
+                }
             });
+            ui.weak(document.annotations.len().to_string());
         });
+        if select_all {
+            self.select_all_annotations(document, history);
+        }
         if !document.annotations.is_empty() {
             ui.add_enabled_ui(self.can_edit_selection(document), |ui| {
                 ui.horizontal(|ui| {

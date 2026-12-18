@@ -316,7 +316,7 @@ impl SettingsTab {
             Self::Workspace => (
                 "Workspace",
                 Icon::View,
-                "Editor toolbar, theme and interface size",
+                "Editor toolbar, panel info icons, theme and interface size",
             ),
             Self::Tools => ("Tools", Icon::Edit, "Tool icons and pointer"),
             Self::Capture => ("Capture", Icon::Camera, "Capture Now theme and startup"),
@@ -386,6 +386,10 @@ impl MyImageApp {
                         appearance::segmented_row(ui, "interface-size", &mut size, &sizes);
                         ui.add_space(4.);
                         editor_dock_picker(ui, &mut editor_dock);
+                        if self.editor.panel_info_setting(ui) {
+                            self.persist_settings();
+                            ctx.request_repaint();
+                        }
                         ui.add_space(4.);
                         workspace_picker(ui, &mut workspace, &mut finish, editor_dock);
                     }
