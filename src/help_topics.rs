@@ -329,11 +329,11 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Drag a pixel selection",
-                "Choose Select and drag a rectangle from the canvas or its margin. In Properties choose Rounded, Ellipse, Circle or Lasso for a different outline. Holding Shift while you drag an ellipse makes a circle.",
+                "Choose Select and drag a rectangle from the canvas or its margin. In Properties, choose Ellipse for an oval or Lasso for a freehand outline. Hold Shift while dragging an ellipse to make a circle.",
             ),
             step(
-                "Select by corners",
-                "Choose Polygon and click around the area. Click the first point, double-click or press Enter to finish. With 4 corners the fourth point closes the outline automatically. Backspace removes the last point and Escape cancels.",
+                "Select a polygon",
+                "Choose Polygon and click each corner. Click the first point, double-click the last point or press Enter to finish. Backspace removes the last point and Escape cancels.",
             ),
             step(
                 "Choose which layers it affects",

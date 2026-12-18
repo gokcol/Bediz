@@ -5,78 +5,22 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RegionShape {
     Rectangle,
-    Rounded,
     Ellipse,
-    Circle,
     Polygon,
-    FourCorners,
     Lasso,
 }
 
 impl RegionShape {
-    pub(super) fn vertex_mode(self) -> bool {
-        matches!(self, Self::Polygon | Self::FourCorners)
-    }
-
     pub(super) fn hint(self) -> &'static str {
         match self {
             Self::Rectangle => "Drag a box from the image or its margin.",
-            Self::Rounded => "Set the corner radius, then drag a box.",
             Self::Ellipse => "Drag an oval. Hold Shift to draw a circle.",
-            Self::Circle => "Drag a circle in any direction.",
             Self::Polygon => {
                 "Click each point. Close at the first point, double-click or press Enter."
             }
-            Self::FourCorners => "Click four corners in order around the edges.",
             Self::Lasso => "Drag a freehand outline around the pixels to select.",
         }
     }
-}
-
-fn signs(v: Vec2) -> Vec2 {
-    Vec2::new(v.x.signum(), v.y.signum())
-}
-
-fn curved_outline(rect: Rect, radius: Vec2) -> Vec<Pos2> {
-    // Limit the chord error to a fraction of a pixel at normal canvas sizes.
-    let segments = ((radius.max_elem() * 2.).sqrt().ceil() as usize).clamp(8, 256);
-    let mut outline = Vec::with_capacity((segments + 1) * 4);
-    for (i, corner) in [
-        rect.right_bottom(),
-        rect.left_bottom(),
-        rect.left_top(),
-        rect.right_top(),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let center = corner + signs(rect.center() - corner) * radius;
-        for step in 0..=segments {
-            let angle = (i as f32 + step as f32 / segments as f32) * std::f32::consts::FRAC_PI_2;
-            let mut p = center + Vec2::angled(angle) * radius;
-            if step == 0 || step == segments {
-                // Use exact extrema so rounding never adds a pixel to the mask.
-                let axis = Vec2::angled(angle).round();
-                p = center + axis * radius;
-            }
-            if outline.last() != Some(&p) {
-                outline.push(p.clamp(rect.min, rect.max));
-            }
-        }
-    }
-    outline
-}
-
-fn valid_quad(points: &[Point]) -> bool {
-    if points.len() != 4 {
-        return false;
-    }
-    let turn = |i: usize| {
-        let a = point(points[(i + 1) % 4]) - point(points[i]);
-        let b = point(points[(i + 2) % 4]) - point(points[(i + 1) % 4]);
-        a.x * b.y - a.y * b.x
-    };
-    (0..4).all(|i| turn(i) > 0.) || (0..4).all(|i| turn(i) < 0.)
 }
 
 fn region_mask(vertices: &[Point], document: &Document) -> Option<(Rect, Vec<Point>)> {
@@ -123,7 +67,7 @@ impl EditorState {
         self.region_scope = region_scope::RegionScope::for_region(active);
     }
 
-    pub(super) fn curved_selection(
+    pub(super) fn ellipse_selection(
         &mut self,
         start: Point,
         at: Point,
@@ -144,23 +88,26 @@ impl EditorState {
         if circle {
             let delta = b - a;
             let side = delta.abs().min_elem();
-            b = a + signs(delta) * side;
+            b = a + Vec2::new(delta.x.signum(), delta.y.signum()) * side;
         }
         let rect = Rect::from_two_pos(a, b);
         if !rect.is_positive() {
             return;
         }
-        let radius = if self.region_shape == RegionShape::Rounded {
-            Vec2::splat((self.round_radius as f32).min(rect.size().min_elem() / 2.))
-        } else {
-            rect.size() / 2.
-        };
-        let vertices: Vec<_> = curved_outline(rect, radius)
-            .into_iter()
-            .map(|p| {
-                document
-                    .geometry
-                    .inverse_point(from_pos(p), original_size(document))
+        let radius = rect.size() / 2.;
+        // Use full quadrants so the mask reaches each exact pixel extremum.
+        let quadrant = ((radius.max_elem() * 2.).sqrt().ceil() as usize).clamp(8, 256);
+        let center = rect.center();
+        let original = original_size(document);
+        let vertices: Vec<_> = (0..4 * quadrant)
+            .map(|i| {
+                let angle = std::f32::consts::FRAC_PI_2 * (i as f32 / quadrant as f32);
+                let mut axis = Vec2::angled(angle);
+                if i % quadrant == 0 {
+                    axis = axis.round();
+                }
+                let p = (center + axis * radius).clamp(rect.min, rect.max);
+                document.geometry.inverse_point(from_pos(p), original)
             })
             .collect();
         if let Some((rect, mask)) = region_mask(&vertices, document) {
@@ -177,12 +124,12 @@ impl EditorState {
         let near = |p: Point, r: f32| {
             output_point(at, document).distance(output_point(p, document)) * scale <= r
         };
-        if self.region_shape == RegionShape::Polygon
-            && self.region_vertices.len() >= 3
+        if self.region_vertices.len() >= 3
             // egui double-click counts depend on time alone. Require a second
             // press near the last point so rapid clicks at different corners
             // cannot close the polygon.
-            && (near(self.region_vertices[0], 6.) || self.region_vertices.last().is_some_and(|p|near(*p,3.)))
+            && (near(self.region_vertices[0], 6.)
+                || self.region_vertices.last().is_some_and(|p| near(*p, 3.)))
         {
             self.finish_vertices(document);
             return;
@@ -196,21 +143,10 @@ impl EditorState {
         }
         self.image_error = None;
         self.region_vertices.push(at);
-        if self.region_shape == RegionShape::FourCorners && self.region_vertices.len() == 4 {
-            if valid_quad(&self.region_vertices) {
-                self.finish_vertices(document);
-            } else {
-                self.region_vertices.pop();
-                self.image_error =
-                    Some("Follow the outline in order. Backspace removes the last point.".into());
-            }
-        }
     }
 
     pub(super) fn finish_vertices(&mut self, document: &Document) {
-        if self.region_vertices.len() < 3
-            || (self.region_shape == RegionShape::FourCorners && !valid_quad(&self.region_vertices))
-        {
+        if self.region_vertices.len() < 3 {
             return;
         }
         if let Some((rect, mask)) = region_mask(&self.region_vertices, document) {

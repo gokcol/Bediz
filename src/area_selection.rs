@@ -281,7 +281,7 @@ impl EditorState {
         self.clipboard_status = None;
         self.area_drag = Some(AreaDrag {
             origin: at,
-            circle: self.region_shape == RegionShape::Circle,
+            circle: false,
             before: document.edit_state(),
             rect,
             index,
@@ -542,13 +542,8 @@ impl EditorState {
                             .collect();
                     }
                 } else {
-                    if self.tool == Tool::Area
-                        && matches!(
-                            self.region_shape,
-                            RegionShape::Rounded | RegionShape::Ellipse | RegionShape::Circle
-                        )
-                    {
-                        self.curved_selection(drag.origin, at, drag.circle, document);
+                    if self.tool == Tool::Area && self.region_shape == RegionShape::Ellipse {
+                        self.ellipse_selection(drag.origin, at, drag.circle, document);
                         self.area_drag = Some(drag);
                         return;
                     }
@@ -1056,42 +1051,30 @@ fn paint_selection_outline(painter: &egui::Painter, mut points: Vec<Pos2>) {
 mod tests {
     use super::*;
     #[test]
-    fn ellipse_and_rounded_copy_match_deleted_pixels_and_undo() {
-        for shape in [
-            RegionShape::Ellipse,
-            RegionShape::Circle,
-            RegionShape::Rounded,
-        ] {
+    fn ellipse_copy_matches_deleted_pixels_and_undo_with_and_without_shift() {
+        for circle in [false, true] {
             let mut editor = EditorState {
                 tool: Tool::Area,
-                region_shape: shape,
-                round_radius: 8,
+                region_shape: RegionShape::Ellipse,
                 ..Default::default()
             };
             let mut doc = doc();
             let old = doc.edit_state();
             let mut history = EditHistory::new(old.clone());
-            editor.curved_selection(
+            editor.ellipse_selection(
                 Point { x: 90., y: 65. },
                 Point { x: 10., y: 15. },
-                shape == RegionShape::Circle,
+                circle,
                 &doc,
             );
             let area = editor.area.unwrap();
             let copy =
                 crate::image_clipboard::copy_pixels_masked(&doc, editor.pixel_area(&doc), None)
                     .unwrap();
-            assert_eq!(
-                copy.dimensions(),
-                (if shape == RegionShape::Circle { 50 } else { 80 }, 50)
-            );
+            assert_eq!(copy.dimensions(), (if circle { 50 } else { 80 }, 50));
             assert_eq!(copy.get_pixel(0, 0).0, [0; 4]);
             assert_eq!(copy.get_pixel(25, 25)[3], 255);
-            if shape == RegionShape::Rounded {
-                assert_eq!(copy.get_pixel(9, 0)[3], 255);
-            } else {
-                assert_eq!(copy.get_pixel(9, 0)[3], 0);
-            }
+            assert_eq!(copy.get_pixel(9, 0)[3], 0);
             editor.delete_current_selection(&mut doc, &mut history);
             let flat = render::flatten(&doc).unwrap();
             for (x, y, pixel) in copy.enumerate_pixels() {
@@ -1110,28 +1093,15 @@ mod tests {
     }
 
     #[test]
-    fn invalid_fourth_corner_is_retryable_and_polygon_can_finish_on_its_last_vertex() {
+    fn concave_polygon_can_finish_on_its_last_vertex() {
         let doc = doc();
         let mut editor = EditorState {
             tool: Tool::Area,
-            region_shape: RegionShape::FourCorners,
+            region_shape: RegionShape::Polygon,
             ..Default::default()
         };
         let add =
             |editor: &mut EditorState, x, y| editor.add_region_vertex(Point { x, y }, 1., &doc);
-        for (x, y) in [(0., 0.), (80., 0.), (80., 80.), (50., 40.)] {
-            add(&mut editor, x, y);
-        }
-        assert!(editor.area.is_none() && editor.image_error.is_some());
-        assert_eq!(editor.region_vertices.len(), 3);
-        add(&mut editor, 0., 80.);
-        assert!(
-            editor.region_vertices.is_empty()
-                && editor.area.is_some()
-                && editor.image_error.is_none()
-        );
-        editor.deselect_pixels();
-        editor.region_shape = RegionShape::Polygon;
         for (x, y) in [(0., 0.), (80., 0.), (80., 80.), (40., 40.), (0., 80.)] {
             add(&mut editor, x, y);
         }
@@ -1156,12 +1126,12 @@ mod tests {
             doc.geometry.resize = Some([160, 140]);
             let mut editor = EditorState {
                 tool: Tool::Area,
-                region_shape: RegionShape::Circle,
+                region_shape: RegionShape::Ellipse,
                 ..Default::default()
             };
             let original = original_size(&doc);
             let source = |x, y| doc.geometry.inverse_point(Point { x, y }, original);
-            editor.curved_selection(source(20., 20.), source(100., 100.), true, &doc);
+            editor.ellipse_selection(source(20., 20.), source(100., 100.), true, &doc);
             assert!(editor.inside_area(source(60., 60.), &doc));
             assert!(!editor.inside_area(source(24., 24.), &doc));
             assert!(editor.inside_area(source(98., 60.), &doc));

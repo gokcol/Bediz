@@ -167,11 +167,8 @@ impl EditorState {
         let tile_size = Vec2::new((ui.available_width() - 10.) / 3., 48.);
         let shapes = [
             ("Rectangle", Glyph::Rectangle, RegionShape::Rectangle),
-            ("Rounded", Glyph::Rounded, RegionShape::Rounded),
-            ("Ellipse", Glyph::Oval(false), RegionShape::Ellipse),
-            ("Circle", Glyph::Oval(true), RegionShape::Circle),
-            ("Polygon", Glyph::Polygon(false), RegionShape::Polygon),
-            ("4 corners", Glyph::Polygon(true), RegionShape::FourCorners),
+            ("Ellipse", Glyph::Oval, RegionShape::Ellipse),
+            ("Polygon", Glyph::Polygon, RegionShape::Polygon),
             ("Lasso", Glyph::Lasso, RegionShape::Lasso),
         ];
         egui::Grid::new("region-shapes")
@@ -222,33 +219,20 @@ impl EditorState {
                     },
                 );
             });
-        if self.region_shape == RegionShape::Rounded {
-            ui.horizontal(|ui| {
-                ui.small("Radius");
-                ui.add(
-                    egui::DragValue::new(&mut self.round_radius)
-                        .range(1..=1024)
-                        .suffix(" px"),
-                )
-                .hover_hint("Corner radius for the next selection");
-            });
-        }
         if !self.region_vertices.is_empty() {
             ui.horizontal(|ui| {
                 let count = self.region_vertices.len();
-                ui.small(match self.region_shape {
-                    RegionShape::FourCorners => format!("{count} of 4"),
-                    _ if count == 1 => "1 point".to_owned(),
+                ui.small(match count {
+                    1 => "1 point".to_owned(),
                     _ => format!("{count} points"),
                 });
                 if ui.button("Undo point").clicked() {
                     self.region_vertices.pop();
                     self.image_error = None;
                 }
-                if self.region_shape == RegionShape::Polygon
-                    && ui
-                        .add_enabled(self.region_vertices.len() >= 3, egui::Button::new("Finish"))
-                        .clicked()
+                if ui
+                    .add_enabled(count >= 3, egui::Button::new("Finish"))
+                    .clicked()
                 {
                     self.finish_vertices(document);
                 }
@@ -354,7 +338,7 @@ impl EditorState {
 mod tests {
     use super::*;
     #[test]
-    fn shape_grid_fits_and_circle_can_be_chosen_with_one_tap() {
+    fn shape_grid_fits_two_rows_and_ellipse_can_be_chosen_with_one_tap() {
         for width in [232., 300.] {
             let ctx = egui::Context::default();
             let mut editor = EditorState {
@@ -383,14 +367,19 @@ mod tests {
             };
             show(vec![]);
             let out = show(vec![]);
+            for label in ["Rounded", "Circle", "4 corners", "Radius"] {
+                assert!(
+                    !out.shapes.iter().any(|s| {
+                        matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label)
+                    }),
+                    "Unexpected {label} at {width}"
+                );
+            }
             let mut cells = Vec::new();
             for label in [
                 "Rectangle",
-                "Rounded",
                 "Ellipse",
-                "Circle",
                 "Polygon",
-                "4 corners",
                 "Lasso",
                 "Select all",
                 "Deselect",
@@ -412,7 +401,11 @@ mod tests {
                 assert!(cells.iter().all(|cell| !bounds.intersects(*cell)));
                 cells.push(bounds);
             }
-            let pos = cells[3].center();
+            for row in cells.chunks_exact(3) {
+                assert!(row.iter().all(|cell| cell.center().y == row[0].center().y));
+            }
+            assert!(cells[3].top() > cells[0].bottom());
+            let pos = cells[1].center();
             let event = |pressed| egui::Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -421,7 +414,7 @@ mod tests {
             };
             show(vec![egui::Event::PointerMoved(pos), event(true)]);
             show(vec![event(false)]);
-            assert!(editor.region_shape == RegionShape::Circle);
+            assert!(editor.region_shape == RegionShape::Ellipse);
         }
     }
 }

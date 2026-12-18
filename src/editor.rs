@@ -323,7 +323,6 @@ pub struct EditorState {
     toolbar_customizer: bool,
     region_shape: RegionShape,
     region_vertices: Vec<Point>,
-    round_radius: u32,
     area_drag: Option<area_selection::AreaDrag>,
     move_pixels: bool,
     area_aspect_ratio: Option<f64>,
@@ -408,7 +407,6 @@ impl Default for EditorState {
 
             region_shape: RegionShape::Rectangle,
             region_vertices: Vec::new(),
-            round_radius: 16,
             area_drag: None,
             move_pixels: true,
             area_aspect_ratio: None,
@@ -1790,7 +1788,7 @@ impl EditorState {
                         image_point(position, rect, scale, document)
                     };
                     if self.tool == Tool::Area
-                        && self.region_shape.vertex_mode()
+                        && self.region_shape == RegionShape::Polygon
                         && !(self.over_area_handle(point, document)
                             || self.inside_area(point, document))
                     {
@@ -4740,13 +4738,8 @@ mod tests {
     }
 
     #[test]
-    fn curved_region_inputs_select_pixels_from_the_canvas_margin() {
-        for (shape, shift, width) in [
-            (RegionShape::Circle, false, 40.),
-            (RegionShape::Ellipse, true, 40.),
-            (RegionShape::Ellipse, false, 60.),
-            (RegionShape::Rounded, false, 60.),
-        ] {
+    fn ellipse_inputs_select_pixels_from_the_canvas_margin() {
+        for (shift, width) in [(true, 40.), (false, 60.)] {
             let context = egui::Context::default();
             let texture = context.load_texture(
                 "shapes",
@@ -4762,7 +4755,7 @@ mod tests {
             let mut editor = EditorState {
                 tool: Tool::Area,
                 fit: false,
-                region_shape: shape,
+                region_shape: RegionShape::Ellipse,
                 ..Default::default()
             };
             let start = egui::pos2(50., 110.);
@@ -4800,45 +4793,49 @@ mod tests {
     }
 
     #[test]
-    fn point_region_clicks_complete_the_shape_without_adding_annotations() {
-        for shape in [RegionShape::FourCorners, RegionShape::Polygon] {
-            let ctx = egui::Context::default();
-            let tex = ctx.load_texture(
-                "point shape",
-                egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
-                Default::default(),
-            );
-            let mut doc = Document {
-                image: std::sync::Arc::new(image::RgbaImage::new(100, 100)),
-                annotations: vec![],
-                geometry: Default::default(),
-            };
-            let mut history = EditHistory::new(doc.edit_state());
-            let mut editor = EditorState {
-                tool: Tool::Area,
-                fit: false,
-                region_shape: shape,
-                ..Default::default()
-            };
-            canvas_frame(&mut editor, &mut doc, &mut history, &ctx, &tex, vec![]);
-            let mut clicks = vec![(80., 80.), (150., 95.), (160., 155.), (90., 155.)];
-            if shape == RegionShape::Polygon {
-                clicks.push((80., 80.));
+    fn polygon_stays_open_until_closed_without_adding_annotations() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "point shape",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            Default::default(),
+        );
+        let mut doc = Document {
+            image: std::sync::Arc::new(image::RgbaImage::new(100, 100)),
+            annotations: vec![],
+            geometry: Default::default(),
+        };
+        let mut history = EditHistory::new(doc.edit_state());
+        let mut editor = EditorState {
+            tool: Tool::Area,
+            fit: false,
+            region_shape: RegionShape::Polygon,
+            ..Default::default()
+        };
+        canvas_frame(&mut editor, &mut doc, &mut history, &ctx, &tex, vec![]);
+        for (x, y) in [
+            (80., 80.),
+            (150., 95.),
+            (160., 155.),
+            (90., 155.),
+            (80., 80.),
+        ] {
+            let p = egui::pos2(x, y);
+            for events in [
+                vec![egui::Event::PointerMoved(p), button_event(p, true)],
+                vec![button_event(p, false)],
+            ] {
+                canvas_frame(&mut editor, &mut doc, &mut history, &ctx, &tex, events);
             }
-            for (x, y) in clicks {
-                let p = egui::pos2(x, y);
-                for events in [
-                    vec![egui::Event::PointerMoved(p), button_event(p, true)],
-                    vec![button_event(p, false)],
-                ] {
-                    canvas_frame(&mut editor, &mut doc, &mut history, &ctx, &tex, events);
-                }
+            if (x, y) == (90., 155.) {
+                assert_eq!(editor.region_vertices.len(), 4);
+                assert!(editor.area.is_none());
             }
-            assert!(editor.region_vertices.is_empty());
-            assert!(editor.inside_area(Point { x: 50., y: 50. }, &doc));
-            assert!(!editor.inside_area(Point { x: 88., y: 12. }, &doc));
-            assert!(doc.annotations.is_empty() && !history.can_undo());
         }
+        assert!(editor.region_vertices.is_empty());
+        assert!(editor.inside_area(Point { x: 50., y: 50. }, &doc));
+        assert!(!editor.inside_area(Point { x: 88., y: 12. }, &doc));
+        assert!(doc.annotations.is_empty() && !history.can_undo());
     }
 
     #[test]

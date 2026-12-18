@@ -157,11 +157,7 @@ impl EditorState {
         } else if dragged {
             self.select_press = None;
             let circle = self.region_shape == RegionShape::Ellipse && press.modifiers.shift;
-            if press.modifiers.shift
-                && !circle
-                && self.region_shape != RegionShape::Circle
-                && hit.is_none()
-            {
+            if press.modifiers.shift && !circle && hit.is_none() {
                 self.area = None;
                 self.area_mask.clear();
                 self.pixel_mask = None;

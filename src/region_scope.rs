@@ -511,13 +511,13 @@ mod tests {
     fn circular_layer_move_keeps_corners_and_round_trips_the_mask() {
         let mut editor = EditorState {
             tool: Tool::Area,
-            region_shape: RegionShape::Circle,
+            region_shape: RegionShape::Ellipse,
             ..Default::default()
         };
         let mut document = fixture(&editor);
         let prior = document.edit_state();
         let mut history = EditHistory::new(prior.clone());
-        editor.curved_selection(
+        editor.ellipse_selection(
             Point { x: 10., y: 10. },
             Point { x: 30., y: 30. },
             true,
@@ -580,7 +580,7 @@ mod tests {
         editor.choose_tool(Tool::Area, &mut document, &mut history);
         editor.prepare_region();
         editor.region_shape = RegionShape::Ellipse;
-        editor.curved_selection(
+        editor.ellipse_selection(
             Point { x: 10., y: 10. },
             Point { x: 40., y: 30. },
             false,
@@ -614,7 +614,7 @@ mod tests {
         let mut doc = fixture(&editor);
         let old = doc.edit_state();
         let mut history = EditHistory::new(old.clone());
-        editor.curved_selection(
+        editor.ellipse_selection(
             Point { x: 0., y: 0. },
             Point { x: 70., y: 40. },
             false,

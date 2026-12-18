@@ -5,9 +5,8 @@ use crate::appearance::{self};
 #[derive(Clone, Copy)]
 pub(super) enum Glyph {
     Rectangle,
-    Rounded,
-    Oval(bool),
-    Polygon(bool),
+    Oval,
+    Polygon,
     Lasso,
     All,
     Clear,
@@ -50,9 +49,8 @@ pub(super) fn tile(
         if matches!(
             glyph,
             Glyph::Rectangle
-                | Glyph::Rounded
-                | Glyph::Oval(_)
-                | Glyph::Polygon(_)
+                | Glyph::Oval
+                | Glyph::Polygon
                 | Glyph::Lasso
                 | Glyph::Boundary
                 | Glyph::Pixels
@@ -170,28 +168,21 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
                 p.line_segment([at(0.75, 0.25), at(0.25, 0.75)], s);
             }
         }
-        Glyph::Oval(circle) => {
-            let radius = Vec2::new(0.45, if circle { 0.45 } else { 0.31 }) * size;
+        Glyph::Oval => {
+            let radius = Vec2::new(0.45, 0.31) * size;
             let path: Vec<_> = (0..=48)
                 .map(|i| c + radius * Vec2::angled(std::f32::consts::TAU * i as f32 / 48.))
                 .collect();
             p.extend(egui::Shape::dashed_line(&path, s, 3., 2.));
         }
-        Glyph::Rounded => {
-            p.rect_stroke(r.shrink2(Vec2::new(1., 3.)), 5., s, StrokeKind::Inside);
-        }
-        Glyph::Polygon(four) => {
-            let points = if four {
-                vec![at(0.21, 0.2), at(0.84, 0.1), at(0.97, 0.8), at(0.04, 0.9)]
-            } else {
-                vec![
-                    at(0.04, 0.36),
-                    at(0.5, 0.05),
-                    at(0.95, 0.38),
-                    at(0.79, 0.91),
-                    at(0.22, 0.82),
-                ]
-            };
+        Glyph::Polygon => {
+            let points = vec![
+                at(0.04, 0.36),
+                at(0.5, 0.05),
+                at(0.95, 0.38),
+                at(0.79, 0.91),
+                at(0.22, 0.82),
+            ];
             p.add(egui::Shape::closed_line(points.clone(), s));
             for v in points {
                 p.circle_filled(v, 2.1, color);
