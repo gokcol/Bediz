@@ -1212,6 +1212,44 @@ mod tests {
     }
 
     #[test]
+    fn selection_help_sits_beside_the_title_and_keeps_the_chosen_shape() {
+        for style in crate::appearance::WorkspaceStyle::ALL {
+            let mut w = Workspace::new();
+            crate::appearance::set_workspace(&w.ctx, style, Default::default());
+            w.click("Select");
+            w.click("Ellipse");
+            let help = w.center("Selection help");
+            let output = w.settle();
+            let title = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "Selection" => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!((help.y - title.center().y).abs() <= 2., "{style:?}");
+            assert!(
+                (12.0..=20.0).contains(&(help.x - title.right())),
+                "{style:?}"
+            );
+            w.click("Selection help");
+            assert!(
+                w.settle().shapes.iter().any(|s| matches!(
+                    &s.shape, egui::Shape::Text(t) if t.galley.job.text == "Shape the region"
+                )),
+                "{style:?}"
+            );
+            w.click("Selection help");
+            assert!(!egui::Popup::is_any_open(&w.ctx));
+            assert!(w.editor.region_shape == crate::editor::RegionShape::Ellipse);
+            assert!(!w.history.can_undo());
+        }
+    }
+
+    #[test]
     fn select_styles_keep_region_controls_after_clicking_outside_the_canvas() {
         for pinned in [false, true] {
             let mut w = Workspace::new();

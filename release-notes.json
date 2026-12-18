@@ -3,7 +3,7 @@
   "build": 242,
   "store_version": "5.0.0.0",
   "changes": [
-    "Select keeps your chosen shape and all six controls in Styles when you click outside the canvas.",
+    "Select keeps your chosen shape and all six controls in Styles when you click outside the canvas. Click the small info icon beside Selection for tips.",
     "The Select panel now fits in two rows. Choose Rectangle, Ellipse, Polygon or Lasso. Hold Shift while drawing an ellipse to make a circle.",
     "Use the layer checklist with shaped selections. Projects with shaped edits on individual objects need build 240 or later.",
     "Repeated fills and duplicate searches skip work on unchanged images. Recents checks for missing files in the background.",
