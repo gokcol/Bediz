@@ -1212,6 +1212,44 @@ mod tests {
     }
 
     #[test]
+    fn select_styles_keep_region_controls_after_clicking_outside_the_canvas() {
+        for pinned in [false, true] {
+            let mut w = Workspace::new();
+            w.editor.reset_view_zoom(false);
+            w.editor.zoom = 0.45;
+            w.click("Select");
+            if pinned {
+                w.click("Pin panel");
+            }
+            w.click("Ellipse");
+            let image =
+                Rect::from_points(&w.source_quad().iter().map(|&(p, _)| p).collect::<Vec<_>>());
+            let margin = image.left_center() + egui::vec2(-18., 40.);
+            w.click_canvas(margin);
+            w.choose_panel(Panel::Styles);
+            let nodes = w.settle().platform_output.accesskit_update.unwrap().nodes;
+            for label in [
+                "Rectangle",
+                "Ellipse",
+                "Polygon",
+                "Lasso",
+                "Select all",
+                "Deselect",
+            ] {
+                assert!(
+                    nodes.iter().any(|(_, node)| node.label() == Some(label)),
+                    "Missing {label} after margin click, pinned={pinned}"
+                );
+            }
+            assert!(w.editor.region_shape == crate::editor::RegionShape::Ellipse);
+            w.click("Polygon");
+            w.click_canvas(image.left_center() + egui::vec2(80., 0.));
+            assert_eq!(w.editor.region_vertices.len(), 1);
+            assert!(!w.history.can_undo());
+        }
+    }
+
+    #[test]
     fn more_rotates_the_selected_region_without_rotating_the_canvas() {
         let mut workspace = Workspace::new();
         workspace.editor.tool = Tool::Select;

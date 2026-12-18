@@ -180,8 +180,14 @@ impl EditorState {
             if self.tool == Tool::Area || !press.modifiers.shift {
                 self.deselect_pixels();
             }
-            self.tool = Tool::Select;
             self.choose_annotation(hit, press.modifiers.shift, press.modifiers.alt, document);
+            // Select shows object styles only while an object is selected.
+            // A blank click or Shift-clicking the last object restores the region tools.
+            self.tool = if self.selected.is_some() {
+                Tool::Select
+            } else {
+                Tool::Area
+            };
         }
         true
     }

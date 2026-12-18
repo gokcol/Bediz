@@ -5036,12 +5036,12 @@ mod tests {
             let blank = image.min + Vec2::new(100., 60.) * zoom;
             // Blank margin away from the new canvas edge handles.
             let margin = Pos2::new(image.left() - 10., image.center().y + 40.);
-            for (at, selected) in [
-                (body, Some(0)),
-                (handle, Some(0)),
-                (blank, None),
-                (body, Some(0)),
-                (margin, None),
+            for (at, selected, tool) in [
+                (body, Some(0), Tool::Select),
+                (handle, Some(0), Tool::Select),
+                (blank, None, Tool::Area),
+                (body, Some(0), Tool::Select),
+                (margin, None, Tool::Area),
             ] {
                 for events in [
                     vec![egui::Event::PointerMoved(at), button_event(at, true)],
@@ -5063,6 +5063,7 @@ mod tests {
                 );
                 assert!(!h.can_undo());
                 assert_eq!(e.selected, selected);
+                assert_eq!(e.tool, tool);
             }
             // The canvas margin must retain keyboard focus after release too.
             d.annotations[0].color = [12, 34, 56, 255];
