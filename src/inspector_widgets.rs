@@ -7,6 +7,7 @@ pub(super) enum Glyph {
     Rectangle,
     Oval,
     Polygon,
+    UndoPoint,
     Lasso,
     All,
     Clear,
@@ -202,6 +203,20 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
                 .map(|i| c + radius * Vec2::angled(std::f32::consts::TAU * i as f32 / 48.))
                 .collect();
             p.extend(egui::Shape::dashed_line(&path, s, 3., 2.));
+        }
+        Glyph::UndoPoint => {
+            // The dot is the last vertex. Curve back from it toward the previous one.
+            let tip = at(0.08, 0.32);
+            p.line(vec![at(0.33, 0.07), tip, at(0.33, 0.57)], s);
+            p.line_segment([tip, at(0.6, 0.32)], s);
+            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [at(0.6, 0.32), at(1.04, 0.32), at(1.04, 0.84), at(0.6, 0.84)],
+                false,
+                Color32::TRANSPARENT,
+                s,
+            ));
+            p.line_segment([at(0.6, 0.84), at(0.34, 0.84)], s);
+            p.circle_filled(at(0.34, 0.84), size * 0.13, color);
         }
         Glyph::Polygon => {
             let points = vec![

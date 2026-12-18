@@ -1396,6 +1396,46 @@ mod tests {
     }
 
     #[test]
+    fn polygon_actions_undo_one_point_and_enable_finish_at_three() {
+        let mut w = Workspace::new();
+        w.click("Select");
+        w.click("Pin panel");
+        w.click("Polygon");
+        let polygon = w.center("Polygon");
+        let finish_disabled = |w: &mut Workspace| {
+            let nodes = w.settle().platform_output.accesskit_update.unwrap().nodes;
+            let (_, finish) = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Finish"))
+                .unwrap();
+            finish.is_disabled()
+        };
+        let image = Rect::from_points(&w.source_quad().iter().map(|&(p, _)| p).collect::<Vec<_>>());
+        let first = image.center() - Vec2::splat(60.);
+        let second = first + Vec2::new(120., 0.);
+        let third = first + Vec2::new(60., 120.);
+        w.click_canvas(first);
+        assert_eq!(polygon, w.center("Polygon"));
+        w.click_canvas(second);
+        assert!(finish_disabled(&mut w));
+        w.click("Finish");
+        assert_eq!(w.editor.region_vertices.len(), 2);
+        assert!(w.editor.area.is_none());
+
+        w.click_canvas(third);
+        assert!(!finish_disabled(&mut w));
+        w.click("Undo point");
+        assert!(finish_disabled(&mut w));
+        assert_eq!(w.editor.region_vertices.len(), 2);
+        w.click_canvas(third);
+        w.click("Finish");
+        assert!(w.editor.region_vertices.is_empty());
+        assert!(w.editor.area.is_some());
+        assert_eq!(w.editor.area_mask.len(), 3);
+        assert!(!w.history.can_undo());
+    }
+
+    #[test]
     fn more_rotates_the_selected_region_without_rotating_the_canvas() {
         let mut workspace = Workspace::new();
         workspace.editor.tool = Tool::Select;

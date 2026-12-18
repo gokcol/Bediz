@@ -1,8 +1,9 @@
 {
   "version": "5.0.0",
-  "build": 243,
+  "build": 244,
   "store_version": "5.0.0.0",
   "changes": [
+    "Polygon shows a live point count beside Selection. Use the curved arrow to undo the last point or the checkmark to finish once you have at least three points.",
     "Selection, Layers, Presets and Quick Effects now have matching info icons. Hide all four from any info popup or switch them on or off in Settings → Workspace → Show panel info icons.",
     "Select keeps your chosen shape and all six controls in Styles when you click outside the canvas.",
     "The Select panel now fits in two rows. Choose Rectangle, Ellipse, Polygon or Lasso. Hold Shift while drawing an ellipse to make a circle.",

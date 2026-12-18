@@ -3,6 +3,72 @@ use super::*;
 use crate::appearance;
 use inspector_widgets::{Glyph, help_section, tile};
 
+fn point_count_badge(ui: &mut egui::Ui, count: usize) {
+    let palette = appearance::palette(ui.ctx());
+    let label = match count {
+        1 => "1 point".to_owned(),
+        _ => format!("{count} points"),
+    };
+    // Keep the badge within the existing header, so the grid stays put on the first click.
+    ui.add_space(8.);
+    let background = ui.painter().add(egui::Shape::Noop);
+    let text = ui.label(
+        egui::RichText::new(label)
+            .size(11.)
+            .color(palette.highlight()),
+    );
+    let pill = Rect::from_center_size(text.rect.center(), Vec2::new(text.rect.width() + 16., 19.));
+    ui.painter().set(
+        background,
+        egui::Shape::rect_filled(pill, 10., palette.cream),
+    );
+}
+
+fn polygon_action(
+    ui: &mut egui::Ui,
+    label: &str,
+    glyph: Glyph,
+    width: f32,
+    primary: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let palette = appearance::palette(ui.ctx());
+    let painter = ui.painter();
+    let (ink, icon) = if !ui.is_enabled() {
+        painter.rect_filled(rect, 7., palette.border);
+        (palette.ink, palette.ink)
+    } else {
+        appearance::satin(
+            painter,
+            rect,
+            7.,
+            primary,
+            response.is_pointer_button_down_on(),
+        );
+        if response.hovered() || response.has_focus() {
+            painter.rect_stroke(
+                rect.expand(1.),
+                8.,
+                Stroke::new(1.5, palette.highlight()),
+                StrokeKind::Outside,
+            );
+        }
+        if primary {
+            (Color32::WHITE, Color32::WHITE)
+        } else {
+            (palette.ink, palette.highlight())
+        }
+    };
+    let text = painter.layout_no_wrap(label.into(), appearance::heading(ui.ctx(), 12.), ink);
+    let start = rect.center() - Vec2::new((text.size().x + 21.) * 0.5, 0.);
+    inspector_widgets::paint_glyph(painter, start + Vec2::new(7.5, 0.), glyph, icon, 15.);
+    painter.galley(start + Vec2::new(21., -text.size().y * 0.5), text, ink);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 fn section(ui: &mut egui::Ui, label: &str) {
     ui.add_space(2.);
     ui.label(
@@ -146,7 +212,12 @@ impl EditorState {
                 help_section(ui, "Move the outline or the pixels", "Choose Adjust boundary to drag the outline, or Move pixels to drag the area as an editable layer.");
                 help_section(ui, "Resize or clear the selection", "Drag an edge or corner to resize. Press Escape to cancel a drag or clear the selection.");
             });
-            if self.selected.is_some() {
+            let count = self.region_vertices.len();
+            if count > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    point_count_badge(ui, count);
+                });
+            } else if self.selected.is_some() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(self.can_edit_selection(document), |ui| {
                         if tile(
@@ -228,17 +299,33 @@ impl EditorState {
             });
         if !self.region_vertices.is_empty() {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                let width = (ui.available_width() - 6.) / 2.;
                 let count = self.region_vertices.len();
-                ui.small(match count {
-                    1 => "1 point".to_owned(),
-                    _ => format!("{count} points"),
-                });
-                if ui.button("Undo point").clicked() {
+                if polygon_action(ui, "Undo point", Glyph::UndoPoint, width, false)
+                    .hover_hint("Remove the last point · Backspace")
+                    .clicked()
+                {
                     self.region_vertices.pop();
                     self.image_error = None;
                 }
                 if ui
-                    .add_enabled(count >= 3, egui::Button::new("Finish"))
+                    .add_enabled_ui(count >= 3, |ui| {
+                        polygon_action(
+                            ui,
+                            "Finish",
+                            Glyph::App(appearance::Icon::Check),
+                            width,
+                            true,
+                        )
+                    })
+                    .inner
+                    .hover_hint("Close the polygon · Enter")
+                    .disabled_hint(if count == 1 {
+                        "Add two more points to finish"
+                    } else {
+                        "Add one more point to finish"
+                    })
                     .clicked()
                 {
                     self.finish_vertices(document);
