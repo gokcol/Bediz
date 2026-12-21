@@ -1,7 +1,7 @@
 {
   "version": "5.1.0",
   "build": 254,
-  "store_version": "5.1.1.0",
+  "store_version": "5.1.2.0",
   "changes": [
     "Rotate individual shapes from Styles or the floating toolbar. Tilt and turn 3D shapes to see different faces with perspective and shading.",
     "Preview gradient directions in your colors and find recent swatches inside the color picker.",
