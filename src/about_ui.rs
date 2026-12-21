@@ -310,7 +310,7 @@ mod tests {
                 });
             }
             let output = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| review_links(ui));
+                egui::CentralPanel::default().show(ctx, review_links);
             });
             if pass == 0 {
                 click = output.shapes.iter().find_map(|s| match &s.shape {

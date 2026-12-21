@@ -730,21 +730,20 @@ impl EditorState {
                         self.toolbar_customizer = true;
                         ui.close();
                     }
-                    if self.dock.movable() {
-                        if self
+                    if self.dock.movable()
+                        && self
                             .dock
                             .clicked(&menu_item(ui, "Reset position", DialogIcon::Refresh))
-                        {
-                            let start = Placement::default();
-                            if mode == EditorDock::Magnetic {
-                                self.dock.position.edge = start.edge;
-                                self.dock.position.magnetic = start.magnetic;
-                            } else {
-                                self.dock.position.floating = start.floating;
-                            }
-                            ui.close();
-                            ctx.request_repaint();
+                    {
+                        let start = Placement::default();
+                        if mode == EditorDock::Magnetic {
+                            self.dock.position.edge = start.edge;
+                            self.dock.position.magnetic = start.magnetic;
+                        } else {
+                            self.dock.position.floating = start.floating;
                         }
+                        ui.close();
+                        ctx.request_repaint();
                     }
                 });
             });
