@@ -408,7 +408,7 @@ impl CreatePanel {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Background");
-                        ui.color_edit_button_srgba_unmultiplied(&mut self.background);
+                        crate::color_picker::button(ui, &mut self.background);
                     });
                 } else {
                     let [w, h] = self.dimensions();
@@ -461,6 +461,9 @@ pub(crate) fn annotation(kind: AnnotationKind, rect: [f32; 4]) -> Annotation {
         stamp: None,
         fill_region: None,
         fill_edge: 0,
+        shape_angle: 0,
+        view_3d: Default::default(),
+        shape_fill: None,
         text_runs: Vec::new(),
         text_style: Default::default(),
         callout_style: Default::default(),

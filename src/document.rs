@@ -19,6 +19,8 @@
 //! Version 28 remembers system typefaces by family name.
 //! Version 29 stores arbitrary canvas and selection rotations.
 //! Version 30 stores character-level formatting in text and callout annotations.
+//! Version 31 stores shaped layer edits.
+//! Version 32 stores editable in-plane rotations of shape objects.
 
 use crate::geometry::ImageGeometry;
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
@@ -32,7 +34,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"MYIMAGE\0";
-const VERSION: u32 = 31;
+const VERSION: u32 = 32;
 const HEADER_BYTES: u64 = 24;
 pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_METADATA_BYTES: usize = 48 * 1024 * 1024;
@@ -211,6 +213,15 @@ pub struct Annotation {
     pub color: [u8; 4],
     pub stroke_width: f32,
     pub fill: bool,
+    /// Clockwise millidegrees around the object's center. Kept out of style
+    /// presets so starting a new shape never inherits an object's orientation.
+    #[serde(default, skip_serializing_if = "zero_angle")]
+    pub shape_angle: i32,
+    #[serde(default, skip_serializing_if = "crate::shape_3d::View::flat")]
+    pub view_3d: crate::shape_3d::View,
+    /// Old projects used the border color for solid interiors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_fill: Option<crate::shape_fill::ShapeFill>,
     pub text: String,
     pub font_size: f32,
     /// Blur radius or pixelation block side, measured in original image pixels.
@@ -457,6 +468,14 @@ fn valid_outline(mask: &[Point]) -> bool {
 }
 
 pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String> {
+    if !annotation.view_3d.flat() && (!annotation.kind.is_3d() || !annotation.view_3d.valid()) {
+        return Err("Invalid 3D view.".into());
+    }
+    if annotation.shape_angle != 0
+        && (!annotation.kind.is_shape() || !crate::rotation::valid(annotation.shape_angle))
+    {
+        return Err("Invalid shape rotation.".into());
+    }
     let edits = &annotation.layer.region_edits;
     if annotation.group_layer.base_only
         || annotation.group_layer.area_angle != 0
@@ -499,6 +518,9 @@ pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String>
     }
     if annotation.kind != AnnotationKind::Callout && !annotation.callout_style.is_default() {
         return Err("Callout shapes require a callout object.".into());
+    }
+    if annotation.shape_fill.is_some() && !annotation.kind.is_shape() {
+        return Err("Only shapes support an interior paint.".into());
     }
     annotation.studio.validate()?;
     annotation.arrow.validate()?;
@@ -751,8 +773,14 @@ fn write_contents(
     json: &[u8],
 ) -> Result<(), String> {
     // Older builds can still read projects that use only existing edits.
-    let version = if has_layer_masks(&document.annotations) {
+    let version = if document
+        .annotations
+        .iter()
+        .any(|a| a.shape_angle != 0 || !a.view_3d.flat())
+    {
         VERSION
+    } else if has_layer_masks(&document.annotations) {
+        31
     } else if document.annotations.iter().any(|a| !a.text_runs.is_empty()) {
         30
     } else if uses_rotation(document.geometry, &document.annotations) {
@@ -897,6 +925,14 @@ pub(crate) fn read_project_from(
         serde_json::from_slice(&json)
             .map_err(|error| format!("Cannot read project metadata: {error}"))?
     };
+    if version < 32
+        && metadata
+            .annotations
+            .iter()
+            .any(|a| a.shape_angle != 0 || !a.view_3d.flat())
+    {
+        return Err("Shape rotation requires Bediz project version 32.".into());
+    }
     if version < 31 && has_layer_masks(&metadata.annotations) {
         return Err("Shaped layer edits require Bediz project version 31.".into());
     }
@@ -1300,6 +1336,9 @@ mod tests {
                 stamp: None,
                 fill_region: None,
                 fill_edge: 0,
+                shape_angle: 0,
+                view_3d: Default::default(),
+                shape_fill: None,
                 text_style: Default::default(),
                 text_runs: Vec::new(),
                 callout_style: Default::default(),

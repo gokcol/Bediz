@@ -298,7 +298,11 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Draw an arrow or shape",
-                "Pick Arrow or Shapes in the editor toolbar. Drag from the starting point to the end. The new object is selected, so you can adjust it immediately or drag on empty space to draw another.",
+                "Pick Arrow or Shapes in the editor toolbar. Drag from the starting point to the end. The new object is selected. For a 2D or 3D shape, choose Rotate shape in its floating toolbar or use Rotate in Styles. Drag the slider or type an angle to turn it on the page. For a 3D shape, use Tilt to look from above or below, and Turn to see another side. Reset restores the starting view.",
+            ),
+            step(
+                "Set the border and fill",
+                "Select a shape and open Styles. Border and Fill each have their own color and opacity. Choose Outline for an empty shape or Solid for one color. Open Custom color for recent swatches. For a gradient, choose a direction preview and click a color dot to edit it. Use + or − for two to four colors. For a texture, choose a pattern and edit its two colors.",
             ),
             step(
                 "Add a caption or callout",

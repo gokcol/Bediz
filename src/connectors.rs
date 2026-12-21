@@ -31,19 +31,43 @@ pub fn ensure_id(document: &mut Document, index: usize) -> u64 {
     document.annotations[index].layer.object_id = Some(id);
     id
 }
-fn edge(bounds: Rect, toward: Pos2, ellipse: bool) -> Pos2 {
-    let center = bounds.center();
-    let delta = toward - center;
-    let half = bounds.size() * 0.5;
-    if delta.length_sq() < 0.001 {
-        return bounds.right_center();
+struct Target {
+    bounds: Rect,
+    kind: AnnotationKind,
+    angle: i32,
+    view: crate::shape_3d::View,
+    half_stroke: f32,
+}
+impl Target {
+    fn edge(&self, toward: Pos2) -> Pos2 {
+        let center = self.bounds.center();
+        let rotation = crate::rotation::Rotation::new(self.angle);
+        let delta = rotation.inverse().vector(toward - center);
+        let half = self.bounds.size() * 0.5;
+        if delta.length_sq() < 0.001 {
+            return rotation.around(self.bounds.right_center(), center);
+        }
+        if !self.view.flat()
+            && let Some(point) = crate::shape_3d::attachment(
+                self.kind,
+                self.view,
+                self.bounds.shrink(self.half_stroke).size(),
+                delta,
+            )
+        {
+            return center + rotation.vector(point + delta.normalized() * self.half_stroke);
+        }
+        let ellipse = matches!(
+            self.kind,
+            AnnotationKind::Ellipse | AnnotationKind::Step | AnnotationKind::Sphere
+        );
+        let ratio = if ellipse {
+            ((delta.x / half.x.max(0.5)).powi(2) + (delta.y / half.y.max(0.5)).powi(2)).sqrt()
+        } else {
+            (delta.x.abs() / half.x.max(0.5)).max(delta.y.abs() / half.y.max(0.5))
+        };
+        center + rotation.vector(delta / ratio.max(0.001))
     }
-    let ratio = if ellipse {
-        ((delta.x / half.x.max(0.5)).powi(2) + (delta.y / half.y.max(0.5)).powi(2)).sqrt()
-    } else {
-        (delta.x.abs() / half.x.max(0.5)).max(delta.y.abs() / half.y.max(0.5))
-    };
-    center + delta / ratio.max(0.001)
 }
 pub fn sync(document: &mut Document) -> bool {
     if !document
@@ -61,13 +85,18 @@ pub fn sync(document: &mut Document) -> bool {
             a.layer.object_id.map(|id| {
                 (
                     id,
-                    (
-                        crate::render::annotation_bounds(a),
-                        matches!(
-                            a.kind,
-                            AnnotationKind::Ellipse | AnnotationKind::Step | AnnotationKind::Sphere
-                        ),
-                    ),
+                    Target {
+                        bounds: if a.shape_angle == 0 && a.view_3d.flat() {
+                            crate::render::annotation_bounds(a)
+                        } else {
+                            Rect::from_two_pos(point(a.start), point(a.end))
+                                .expand(a.stroke_width * 0.5)
+                        },
+                        kind: a.kind,
+                        angle: a.shape_angle,
+                        view: a.view_3d,
+                        half_stroke: a.stroke_width * 0.5,
+                    },
                 )
             })
         })
@@ -88,15 +117,11 @@ pub fn sync(document: &mut Document) -> bool {
         }
         let old_start = point(a.start);
         let old_end = point(a.end);
-        if let Some(&(bounds, ellipse)) = start {
-            a.start = value(edge(bounds, end.map_or(old_end, |t| t.0.center()), ellipse));
+        if let Some(target) = start {
+            a.start = value(target.edge(end.map_or(old_end, |t| t.bounds.center())));
         }
-        if let Some(&(bounds, ellipse)) = end {
-            a.end = value(edge(
-                bounds,
-                start.map_or(old_start, |t| t.0.center()),
-                ellipse,
-            ));
+        if let Some(target) = end {
+            a.end = value(target.edge(start.map_or(old_start, |t| t.bounds.center())));
         }
         if let Some(c) = &mut a.arrow.curve {
             c[0] = value(point(c[0]) + (point(a.start) - old_start));
@@ -175,6 +200,16 @@ mod tests {
         sync(&mut d);
         d
     }
+    #[test]
+    fn connection_uses_the_turned_border_instead_of_the_bounding_box() {
+        let mut d = document();
+        d.annotations[0].shape_angle = 30_000;
+        sync(&mut d);
+        let start = d.annotations[2].start;
+        assert!((start.x - (100. + 51.5 / 30f32.to_radians().cos())).abs() < 0.01);
+        assert!((start.y - 150.).abs() < 0.01);
+    }
+
     #[test]
     fn links_follow_move_resize_and_layer_order_with_one_undo() {
         let mut d = document();

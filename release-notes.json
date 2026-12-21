@@ -1,8 +1,11 @@
 {
   "version": "5.1.0",
-  "build": 252,
+  "build": 254,
   "store_version": "5.1.1.0",
   "changes": [
+    "Rotate individual shapes from Styles or the floating toolbar. Tilt and turn 3D shapes to see different faces with perspective and shading.",
+    "Preview gradient directions in your colors and find recent swatches inside the color picker.",
+    "Choose border and fill colors and opacity separately for each shape. Use up to four colors in a gradient or choose a two-color texture.",
     "Arrowheads, circles and diamonds stay attached when you drag a curve into a tight bend. Elbow arrows keep their bend handle on the line.",
     "Dock taps follow the tool you touched, even if your mouse pointer moves back to a different tool.",
     "Open More tools → Toolbar options to switch styles and customize any toolbar. Drag the More tools button to move Magnetic Dock or Floating Dock.",

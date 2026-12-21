@@ -52,7 +52,7 @@ pub(super) fn controls(ui: &mut egui::Ui, style: &mut crate::text_style::TextSty
     if path.visible {
         ui.horizontal(|ui| {
             ui.label("Path color");
-            ui.color_edit_button_srgba_unmultiplied(&mut path.color);
+            crate::color_picker::button(ui, &mut path.color);
         });
         object_properties::slider(ui, &mut path.color[3], 0..=255, "Opacity", " /255");
         object_properties::slider(ui, &mut path.stroke, 1..=32, "Line width", " px");

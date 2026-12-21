@@ -32,7 +32,15 @@ impl EditorState {
         self.shapes_3d = kind.is_3d();
         if let Some(index) = self.selected {
             let before = document.edit_state();
-            document.annotations[index].kind = kind;
+            let a = &mut document.annotations[index];
+            if !kind.is_3d() || !a.kind.is_3d() {
+                a.view_3d = crate::shape_3d::View {
+                    projected: kind.is_3d(),
+                    ..Default::default()
+                };
+            }
+            a.kind = kind;
+            crate::connectors::sync(document);
             history.commit(before, document);
             self.select(Some(index), document);
             if !matches!(self.tool, Tool::Select | Tool::Area) {
@@ -173,6 +181,7 @@ mod tests {
             editor.update_gesture(Point { x: 130., y: 130. }, &mut doc);
             editor.finish_gesture(&mut doc, &mut history);
             assert_eq!(doc.annotations[0].kind, kind);
+            assert_eq!(doc.annotations[0].view_3d.projected, kind.is_3d());
             editor.tool = Tool::Select;
             editor.select(Some(0), &doc);
             let before = doc.edit_state();
@@ -184,6 +193,8 @@ mod tests {
             editor.choose_shape(replacement, &mut doc, &mut history);
             let mut expected = before.annotations[0].clone();
             expected.kind = replacement;
+            // A flat replacement keeps the on-page angle but has no 3D pose.
+            expected.view_3d = Default::default();
             assert_eq!(doc.annotations[0], expected);
             assert!(history.undo(&mut doc));
             assert_eq!(doc.edit_state(), before);

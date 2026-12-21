@@ -72,6 +72,8 @@ pub(super) struct Appearance {
     color: [u8; 4],
     stroke_width: f32,
     fill: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shape_fill: Option<crate::shape_fill::ShapeFill>,
     arrow: crate::arrow_style::ArrowStyle,
     font_size: f32,
     text_color: [u8; 4],
@@ -88,6 +90,7 @@ impl Default for Appearance {
             color: [230, 66, 55, 255],
             stroke_width: 4.,
             fill: false,
+            shape_fill: None,
             arrow: Default::default(),
             font_size: 32.,
             text_color: [255; 4],
@@ -124,6 +127,7 @@ impl Appearance {
             color: editor.color,
             stroke_width: editor.stroke_width,
             fill: editor.fill,
+            shape_fill: editor.shape_fill,
             arrow: crate::arrow_style::ArrowStyle {
                 curve: None,
                 connection: None,
@@ -144,6 +148,7 @@ impl Appearance {
             color: annotation.color,
             stroke_width: annotation.stroke_width,
             fill: annotation.fill,
+            shape_fill: annotation.shape_fill,
             arrow: crate::arrow_style::ArrowStyle {
                 curve: None,
                 connection: None,
@@ -184,6 +189,7 @@ impl Appearance {
             annotation.arrow.elbow = elbow;
         } else if kind.is_shape() {
             annotation.arrow.pattern = self.arrow.pattern;
+            annotation.shape_fill = self.shape_fill;
         }
         if matches!(kind, AnnotationKind::Text | AnnotationKind::Callout) {
             annotation.text_runs.clear();
@@ -209,6 +215,7 @@ impl Appearance {
         annotation.color = self.color;
         annotation.stroke_width = self.stroke_width.min(7.);
         annotation.fill = self.fill;
+        annotation.shape_fill = self.shape_fill;
         annotation.arrow = self.arrow.clone();
         annotation.font_size = self.font_size.min(32.);
         annotation.text_color = self.text_color;
@@ -244,6 +251,7 @@ impl Appearance {
         editor.color = self.color;
         editor.stroke_width = self.stroke_width;
         editor.fill = self.fill;
+        editor.shape_fill = self.shape_fill;
         editor.arrow = self.arrow;
         editor.font_size = self.font_size;
         editor.text_color = self.text_color;
@@ -795,6 +803,13 @@ mod tests {
                 editor.callout_style = crate::callout_style::CalloutStyle::Note;
                 editor.effect_size = 24 + slot as u32;
                 editor.fill = true;
+                if kind.is_shape() {
+                    editor.shape_fill = Some(crate::shape_fill::ShapeFill {
+                        mode: crate::shape_fill::Mode::Gradient,
+                        stops: 4,
+                        ..crate::shape_fill::ShapeFill::solid([51, 93, 28, 122])
+                    });
+                }
                 editor.save_custom_quick_style(kind, slot);
             }
             expected.push((tool, kind, editor.custom_quick_styles(kind)));

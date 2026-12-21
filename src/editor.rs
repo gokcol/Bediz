@@ -338,6 +338,7 @@ pub struct EditorState {
     stroke_width: f32,
     arrow: crate::arrow_style::ArrowStyle,
     fill: bool,
+    shape_fill: Option<crate::shape_fill::ShapeFill>,
     text: String,
     font_size: f32,
     effect_size: u32,
@@ -421,6 +422,7 @@ impl Default for EditorState {
             color: [230, 66, 55, 255],
             stroke_width: 4.0,
             fill: false,
+            shape_fill: None,
             text: "Text".into(),
             font_size: 32.0,
             effect_size: 16,
@@ -1513,6 +1515,9 @@ impl EditorState {
             if self.object_controls(ui, kind) {
                 self.apply_inspector(document, history);
             }
+            if kind.is_shape() {
+                self.shape_rotation_control(ui, document, history);
+            }
             if matches!(kind, AnnotationKind::Text | AnnotationKind::Callout) {
                 if let Some(index) = self.selected {
                     if ui.button("Edit text…").clicked() {
@@ -1551,6 +1556,7 @@ impl EditorState {
                 annotation.arrow = self.arrow.clone();
             } else if annotation.kind.is_shape() {
                 annotation.arrow.pattern = self.arrow.pattern;
+                annotation.shape_fill = self.shape_fill;
             }
             if annotation.kind.is_studio() {
                 annotation.studio = self.studio.clone();
@@ -2437,9 +2443,10 @@ impl EditorState {
     fn active_gesture_cursor(&self, document: &Document) -> Option<CursorIcon> {
         self.gesture.as_ref().map(|g| match g.kind {
             GestureKind::Move(_) | GestureKind::MoveMany(_) => CursorIcon::Grabbing,
-            GestureKind::Resize(_, handle) | GestureKind::ResizeMany(_, handle) => {
-                handle_cursor(handle, document)
+            GestureKind::Resize(index, handle) => {
+                object_handle_cursor(handle, document.annotations.get(index), document)
             }
+            GestureKind::ResizeMany(_, handle) => handle_cursor(handle, document),
             GestureKind::Draw(_) | GestureKind::Marquee { .. } | GestureKind::Erase { .. } => {
                 CursorIcon::Crosshair
             }
@@ -2464,7 +2471,11 @@ impl EditorState {
             return CursorIcon::Crosshair;
         }
         if let Some(handle) = self.selected_handle(at, scale, document) {
-            return handle_cursor(handle, document);
+            let object = self
+                .selected
+                .filter(|_| self.selected_indices(document).len() == 1)
+                .and_then(|i| document.annotations.get(i));
+            return object_handle_cursor(handle, object, document);
         }
         let hit = hit_document_annotation(document, at, scale);
         if self.draws_objects() {
@@ -2514,6 +2525,12 @@ impl EditorState {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            shape_angle: 0,
+            view_3d: crate::shape_3d::View {
+                projected: kind.is_3d(),
+                ..Default::default()
+            },
+            shape_fill: self.shape_fill.filter(|_| kind.is_shape()),
             text_runs: Vec::new(),
             text_style: {
                 let mut style = self.text_style.clone();
@@ -2895,6 +2912,7 @@ impl EditorState {
             self.stroke_width = annotation.stroke_width;
             self.arrow = annotation.arrow.clone();
             self.fill = annotation.fill;
+            self.shape_fill = annotation.shape_fill;
             self.text.clone_from(&annotation.text);
             self.font_size = annotation.font_size;
             self.text_style = annotation.text_style.clone();
@@ -3188,6 +3206,9 @@ fn hits_transformed(
         );
     }
     let source_at = point(at);
+    if annotation.shape_angle != 0 {
+        return hit_shape_path(annotation, source_at, scale, document);
+    }
     let at = output_point(at, document);
     let bounds = mapped_bounds(interaction_bounds(annotation), document);
     let size = document.geometry.rotated_size(original_size(document));
@@ -3278,40 +3299,7 @@ fn hits_transformed(
         | AnnotationKind::Sphere
         | AnnotationKind::HexagonalPrism
         | AnnotationKind::Torus
-        | AnnotationKind::Tetrahedron => {
-            let points = crate::shapes::outline(annotation.kind, interaction_bounds(annotation));
-            (annotation.fill
-                && crate::shapes::contains(&points, source_at)
-                && (annotation.kind != AnnotationKind::Torus
-                    || !crate::shapes::contains(
-                        &crate::shapes::torus_hole(interaction_bounds(annotation)),
-                        source_at,
-                    )))
-                || crate::shapes::details(annotation.kind, interaction_bounds(annotation))
-                    .iter()
-                    .any(|path| {
-                        path.windows(2).any(|p| {
-                            segment_distance(source_at, p[0], p[1]) <= annotation.stroke_width * 0.5
-                                || segment_distance(
-                                    at,
-                                    output_point(from_pos(p[0]), document),
-                                    output_point(from_pos(p[1]), document),
-                                ) <= 6. / scale
-                        })
-                    })
-                || points
-                    .iter()
-                    .zip(points.iter().cycle().skip(1))
-                    .take(points.len())
-                    .any(|(a, b)| {
-                        segment_distance(source_at, *a, *b) <= annotation.stroke_width * 0.5
-                            || segment_distance(
-                                at,
-                                output_point(from_pos(*a), document),
-                                output_point(from_pos(*b), document),
-                            ) <= 6.0 / scale
-                    })
-        }
+        | AnnotationKind::Tetrahedron => hit_shape_path(annotation, source_at, scale, document),
         AnnotationKind::Rectangle => {
             bounds.expand2(tolerance).contains(at)
                 && (annotation.fill
@@ -3336,6 +3324,69 @@ fn hits_transformed(
                     || inner.y <= 0.0
                     || Vec2::new(offset.x / inner.x, offset.y / inner.y).length_sq() >= 1.0)
         }
+    }
+}
+
+// Work in shape coordinates for fill tests, and in display coordinates for
+// the grab tolerance. The canvas can have its own rotation and aspect ratio.
+fn hit_shape_path(a: &Annotation, at: Pos2, scale: f32, document: &Document) -> bool {
+    let rect = interaction_bounds(a);
+    let rot = crate::rotation::Rotation::new(a.shape_angle);
+    let local = rot.inverse().around(at, rect.center());
+    if !a.view_3d.flat() {
+        let factor = output_point(a.start, document).distance(output_point(a.end, document))
+            / rect.size().length().max(1.);
+        return crate::shape_3d::hit(
+            a,
+            rect,
+            local,
+            (a.stroke_width * 0.5).max(6. / (factor * scale).max(0.001)),
+        );
+    }
+    let project = |p| output_point(from_pos(rot.around(p, rect.center())), document);
+    let display = output_point(from_pos(at), document);
+    let near = |p, q| {
+        segment_distance(local, p, q) <= a.stroke_width * 0.5
+            || segment_distance(display, project(p), project(q)) <= 6.0 / scale
+    };
+    let points = crate::shapes::outline(a.kind, rect);
+    (a.fill
+        && crate::shapes::contains(&points, local)
+        && (a.kind != AnnotationKind::Torus
+            || !crate::shapes::contains(&crate::shapes::torus_hole(rect), local)))
+        || points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .any(|(&p, &q)| near(p, q))
+        || crate::shapes::details(a.kind, rect)
+            .iter()
+            .any(|path| path.windows(2).any(|pair| near(pair[0], pair[1])))
+}
+
+fn object_handle_cursor(
+    handle: Handle,
+    object: Option<&Annotation>,
+    document: &Document,
+) -> CursorIcon {
+    let Some(a) = object.filter(|a| a.shape_angle != 0) else {
+        return handle_cursor(handle, document);
+    };
+    let axis = match handle {
+        Handle::Left | Handle::Right => Vec2::X,
+        Handle::Top | Handle::Bottom => Vec2::Y,
+        Handle::TopLeft | Handle::BottomRight => Vec2::splat(1.),
+        Handle::TopRight | Handle::BottomLeft => Vec2::new(1., -1.),
+        _ => return handle_cursor(handle, document),
+    };
+    let center = interaction_bounds(a).center();
+    let step = crate::rotation::Rotation::new(a.shape_angle).vector(axis);
+    let delta =
+        output_point(from_pos(center + step), document) - output_point(from_pos(center), document);
+    match ((delta.angle() / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(4) {
+        0 => CursorIcon::ResizeHorizontal,
+        1 => CursorIcon::ResizeNwSe,
+        2 => CursorIcon::ResizeVertical,
+        _ => CursorIcon::ResizeNeSw,
     }
 }
 
@@ -3822,6 +3873,12 @@ fn handles(annotation: &Annotation) -> Vec<(Handle, Pos2)> {
                     (Handle::Bottom, bounds.center_bottom()),
                 ]);
             }
+            if annotation.shape_angle != 0 {
+                let rot = crate::rotation::Rotation::new(annotation.shape_angle);
+                for (_, position) in &mut handles {
+                    *position = rot.around(*position, bounds.center());
+                }
+            }
             handles
         }
     }
@@ -3856,6 +3913,12 @@ fn inside_triangle(at: Pos2, vertices: [Pos2; 3]) -> bool {
 fn resized(original: &Annotation, handle: Handle, at: Point) -> Annotation {
     let mut annotation = original.clone();
     let bounds = interaction_bounds(original);
+    let rot = crate::rotation::Rotation::new(original.shape_angle);
+    let at = if original.shape_angle == 0 {
+        at
+    } else {
+        from_pos(rot.inverse().around(point(at), bounds.center()))
+    };
     match handle {
         Handle::ArrowStart => {
             if let Some(c) = &mut annotation.arrow.connection {
@@ -3928,7 +3991,12 @@ fn resized(original: &Annotation, handle: Handle, at: Point) -> Annotation {
                 );
                 corner = opposite + direction * side;
             }
-            let resized = Rect::from_two_pos(opposite, corner);
+            let mut resized = Rect::from_two_pos(opposite, corner);
+            if original.shape_angle != 0 {
+                // Recenter in document space so the opposite handle stays fixed.
+                let center = rot.around(resized.center(), bounds.center());
+                resized = Rect::from_center_size(center, resized.size());
+            }
             annotation.start = from_pos(resized.min);
             annotation.end = from_pos(resized.max);
             if original.kind == AnnotationKind::Magnify && original.studio.linked {
@@ -4144,6 +4212,9 @@ mod tests {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            shape_angle: 0,
+            view_3d: Default::default(),
+            shape_fill: None,
             text_runs: Vec::new(),
             text_style: Default::default(),
             callout_style: Default::default(),
@@ -4166,6 +4237,34 @@ mod tests {
             geometry: ImageGeometry::default(),
         };
         hits_transformed(annotation, from_pos(at), zoom, &document)
+    }
+
+    #[test]
+    fn rotated_shape_handles_and_hits_follow_its_visible_edges() {
+        let mut a = annotation(AnnotationKind::Rectangle);
+        a.fill = true;
+        a.start = Point { x: 10., y: 40. };
+        a.end = Point { x: 90., y: 60. };
+        a.shape_angle = 90_000;
+        assert!(hits_at(&a, Pos2::new(50., 20.), 1.));
+        assert!(!hits_at(&a, Pos2::new(20., 50.), 1.));
+        let handle = |a: &Annotation, h| {
+            handles(a)
+                .into_iter()
+                .find(|(which, _)| *which == h)
+                .unwrap()
+                .1
+        };
+        assert_eq!(handle(&a, Handle::Right), Pos2::new(50., 90.));
+        for angle in [90_000, -45_000, 27_300] {
+            a.shape_angle = angle;
+            let fixed = handle(&a, Handle::TopLeft);
+            let next = handle(&a, Handle::BottomRight) + egui::vec2(5., 7.);
+            let b = resized(&a, Handle::BottomRight, from_pos(next));
+            assert!(handle(&b, Handle::TopLeft).distance(fixed) < 0.001);
+            assert!(handle(&b, Handle::BottomRight).distance(next) < 0.001);
+            assert_eq!(b.shape_angle, angle);
+        }
     }
 
     #[test]

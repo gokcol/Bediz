@@ -348,7 +348,7 @@ impl EditorState {
                     }
                     ui.horizontal(|ui| {
                         ui.label("Color");
-                        ui.color_edit_button_srgba_unmultiplied(&mut effects.border_color);
+                        crate::color_picker::button(ui, &mut effects.border_color);
                         for color in [
                             [38, 35, 32, 255],
                             [237, 142, 48, 255],

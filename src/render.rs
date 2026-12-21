@@ -518,6 +518,29 @@ pub(crate) fn callout_outline(annotation: &Annotation) -> Vec<Pos2> {
     points
 }
 
+fn ellipse_fill_mesh(rect: Rect) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    if !rect.is_positive() {
+        return mesh;
+    }
+    // A triangle fan avoids ear clipping and keeps large fills against the
+    // curved stroke. Aim for less than a quarter pixel of chord error.
+    let radii = rect.size() * 0.5;
+    let segments = (std::f32::consts::PI * (2. * radii.max_elem()).sqrt())
+        .ceil()
+        .clamp(48., 512.) as u32;
+    mesh.colored_vertex(rect.center(), Color32::WHITE);
+    for i in 0..segments {
+        let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+        mesh.colored_vertex(
+            rect.center() + egui::Vec2::angled(angle) * radii,
+            Color32::WHITE,
+        );
+        mesh.add_triangle(0, i + 1, (i + 1) % segments + 1);
+    }
+    mesh
+}
+
 fn polygon_mesh(points: &[Pos2], color: Color32) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
     for point in points {
@@ -565,6 +588,10 @@ pub(crate) fn validate_text_raster(annotation: &Annotation) -> Result<(), String
 /// The selectable extent in original image pixels, including stroke and arrowhead.
 pub fn annotation_bounds(annotation: &Annotation) -> Rect {
     let mut bounds = unedited_annotation_bounds(annotation);
+    if annotation.shape_angle != 0 {
+        bounds =
+            crate::rotation::Rotation::new(annotation.shape_angle).bounds(bounds, bounds.center());
+    }
     if annotation.layer.area_angle != 0 {
         if let Some([start, end]) = annotation.area_source {
             bounds = Rect::from_center_size(bounds.center(), pos(end) - pos(start));
@@ -874,7 +901,14 @@ fn annotation_shapes(
     let ink_pixels =
         ((MAX_PREVIEW_CACHE_BYTES / 2).saturating_sub(ink_point_bytes) / 4 / ink_count.max(1))
             .clamp(1, MAX_INK_PREVIEW_PIXELS as usize);
+    let projected_count = annotations
+        .iter()
+        .filter(|a| !a.view_3d.flat() && a.visible() && annotation_bounds(a).intersects(visible))
+        .count();
+    let projected_budget =
+        (MAX_PREVIEW_CACHE_BYTES / 8 / projected_count.max(1)).min(2048 * 1024) as u32;
     for annotation in annotations.iter().filter(|a| a.visible()) {
+        let first_part = shapes.len();
         let color = color(annotation);
         let patterned = annotation.kind.is_shape()
             && annotation.arrow.pattern != crate::arrow_style::Pattern::Solid;
@@ -883,12 +917,34 @@ fn annotation_shapes(
         } else {
             Stroke::new(annotation.stroke_width, color)
         };
-        let fill = if annotation.fill {
-            color
-        } else {
-            Color32::TRANSPARENT
-        };
         let rect = Rect::from_two_pos(pos(annotation.start), pos(annotation.end));
+        let interior = annotation
+            .shape_fill
+            .filter(|_| annotation.kind.is_shape() && annotation.fill);
+        let fill = if !annotation.fill {
+            Color32::TRANSPARENT
+        } else if let Some(brush) = interior {
+            let [r, g, b, a] = brush.rgba();
+            Color32::from_rgba_unmultiplied(r, g, b, a)
+        } else {
+            color
+        };
+        let textured = interior.filter(|b| b.mode != crate::shape_fill::Mode::Solid);
+        if !annotation.view_3d.flat() {
+            if annotation_bounds(annotation).intersects(visible)
+                && let Some(Shape::Mesh(mut mesh)) =
+                    crate::shape_3d::preview(painter.ctx(), annotation, projected_budget)
+            {
+                if annotation.shape_angle != 0 {
+                    let rotation = crate::rotation::Rotation::new(annotation.shape_angle);
+                    for v in &mut Arc::make_mut(&mut mesh).vertices {
+                        v.pos = rotation.around(v.pos, rect.center());
+                    }
+                }
+                shapes.push(Shape::Mesh(mesh));
+            }
+            continue;
+        }
         match annotation.kind {
             AnnotationKind::Step if rect.is_positive() => {
                 shapes.push(Shape::circle_filled(
@@ -1053,12 +1109,12 @@ fn annotation_shapes(
             | AnnotationKind::Tetrahedron => {
                 let points = crate::shapes::outline(annotation.kind, rect);
                 if annotation.fill {
-                    let mesh = if annotation.kind == AnnotationKind::Torus {
+                    let mut mesh = if annotation.kind == AnnotationKind::Torus {
                         let inner = crate::shapes::torus_hole(rect);
                         let mut mesh = egui::Mesh::default();
                         for (&outer, &inside) in points.iter().zip(&inner) {
-                            mesh.colored_vertex(outer, color);
-                            mesh.colored_vertex(inside, color);
+                            mesh.colored_vertex(outer, fill);
+                            mesh.colored_vertex(inside, fill);
                         }
                         for i in 0..points.len() {
                             let a = (i * 2) as u32;
@@ -1068,8 +1124,11 @@ fn annotation_shapes(
                         }
                         mesh
                     } else {
-                        polygon_mesh(&points, color)
+                        polygon_mesh(&points, fill)
                     };
+                    if let Some(brush) = textured {
+                        brush.decorate(painter.ctx(), &mut mesh, rect);
+                    }
                     shapes.push(Shape::mesh(mesh));
                 }
                 shapes.push(Shape::closed_line(points, stroke));
@@ -1093,7 +1152,14 @@ fn annotation_shapes(
                 }
             }
             AnnotationKind::Rectangle => {
-                shapes.push(Shape::rect_filled(rect, 0.0, fill));
+                if let Some(brush) = textured {
+                    let mut mesh = egui::Mesh::default();
+                    mesh.add_colored_rect(rect, Color32::WHITE);
+                    brush.decorate(painter.ctx(), &mut mesh, rect);
+                    shapes.push(Shape::mesh(mesh));
+                } else {
+                    shapes.push(Shape::rect_filled(rect, 0.0, fill));
+                }
                 shapes.push(Shape::rect_stroke(
                     rect,
                     0.0,
@@ -1102,6 +1168,14 @@ fn annotation_shapes(
                 ));
             }
             AnnotationKind::Ellipse => {
+                let fill = if let Some(brush) = textured {
+                    let mut mesh = ellipse_fill_mesh(rect);
+                    brush.decorate(painter.ctx(), &mut mesh, rect);
+                    shapes.push(Shape::mesh(mesh));
+                    Color32::TRANSPARENT
+                } else {
+                    fill
+                };
                 shapes.push(Shape::Ellipse(egui::epaint::EllipseShape {
                     center: rect.center(),
                     radius: rect.size() * 0.5,
@@ -1119,6 +1193,30 @@ fn annotation_shapes(
                         Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
                     ),
                 ));
+            }
+        }
+        if annotation.shape_angle != 0 {
+            // Turn all parts together, including dashes, 3D details, and the
+            // texture coordinates already attached to the fill. Clip only
+            // after rotation so an off-screen corner can swing into view.
+            let rotation = crate::rotation::Rotation::new(annotation.shape_angle);
+            let parts = shapes
+                .drain(first_part..)
+                .map(|shape| egui::epaint::ClippedShape {
+                    clip_rect: Rect::EVERYTHING,
+                    shape,
+                })
+                .collect();
+            for part in painter
+                .ctx()
+                .tessellate(parts, painter.ctx().pixels_per_point())
+            {
+                if let egui::epaint::Primitive::Mesh(mut mesh) = part.primitive {
+                    for vertex in &mut mesh.vertices {
+                        vertex.pos = rotation.around(vertex.pos, rect.center());
+                    }
+                    shapes.push(Shape::mesh(mesh));
+                }
             }
         }
     }
@@ -1874,6 +1972,16 @@ fn patterned_shape_paths(annotation: &Annotation) -> Vec<(Vec<Pos2>, [u8; 4])> {
 }
 
 fn paint_shape(overlay: &mut Pixmap, annotation: &Annotation, transform: Transform) {
+    let transform = if annotation.shape_angle == 0 {
+        transform
+    } else {
+        let center = pos(annotation.start).lerp(pos(annotation.end), 0.5);
+        transform.pre_rotate_at(annotation.shape_angle as f32 / 1000., center.x, center.y)
+    };
+    if !annotation.view_3d.flat() {
+        crate::shape_3d::paint(overlay, annotation, transform);
+        return;
+    }
     let [r, g, b, a] = annotation.color;
     let mut paint = Paint::default();
     paint.set_color_rgba8(r, g, b, a);
@@ -2004,6 +2112,16 @@ fn paint_shape(overlay: &mut Pixmap, annotation: &Annotation, transform: Transfo
     };
     if let Some(path) = path {
         if annotation.fill
+            && annotation.kind.is_shape()
+            && let Some(interior) = annotation.shape_fill
+        {
+            interior.paint(
+                overlay,
+                &path,
+                Rect::from_two_pos(pos(annotation.start), pos(annotation.end)),
+                transform,
+            );
+        } else if annotation.fill
             || matches!(
                 annotation.kind,
                 AnnotationKind::Step | AnnotationKind::Highlighter
@@ -2585,6 +2703,9 @@ mod tests {
             stamp: None,
             fill_region: None,
             fill_edge: 0,
+            shape_angle: 0,
+            view_3d: Default::default(),
+            shape_fill: None,
             text_runs: Vec::new(),
             text_style: Default::default(),
             callout_style: Default::default(),

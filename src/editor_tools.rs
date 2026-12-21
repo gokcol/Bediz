@@ -382,9 +382,7 @@ impl EditorState {
                 _ => {
                     ui.horizontal(|ui| {
                         ui.label("Block color");
-                        changed |= ui
-                            .color_edit_button_srgba_unmultiplied(&mut self.color)
-                            .changed();
+                        changed |= crate::color_picker::button(ui, &mut self.color).changed();
                     });
                     ui.horizontal(|ui| {
                         for color in [

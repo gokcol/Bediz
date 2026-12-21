@@ -475,11 +475,12 @@ impl EditorState {
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), chosen, name));
                     if response.hover_hint(name).clicked() {
                         color = swatch;
+                        if color[3] != 0 { crate::color_picker::remember(ui.ctx(), [color[0], color[1], color[2]]); }
                     }
                 }
                 ui.scope(|ui| {
                     ui.spacing_mut().interact_size.x = 23.;
-                    ui.color_edit_button_srgba_unmultiplied(&mut color).hover_hint("Custom fill color");
+                    crate::color_picker::button(ui, &mut color).hover_hint("Custom fill color");
                 });
                 let picking = self.fill_picker_active();
                 let (rect, pick) = ui.allocate_exact_size(Vec2::splat(23.), Sense::click());
@@ -494,8 +495,6 @@ impl EditorState {
             if self.fill_picker_active() {
                 ui.small("Click the image to pick a color · Esc to cancel");
             }
-            let changed_color=color!=self.fill_tool.color;
-            object_properties::recent_colors(ui,&mut color,changed_color);
             let mut opacity = color[3] as f32 / 2.55;
             if object_properties::slider(ui, &mut opacity, 0.0..=100.0, "Opacity", "%") {
                 color[3] = (opacity * 2.55).round() as u8;

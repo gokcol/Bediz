@@ -157,6 +157,7 @@ impl EditorState {
                 | AnnotationKind::Tetrahedron => {
                     self.stroke_width = style.width;
                     self.fill = style.filled;
+                    self.shape_fill = None;
                 }
                 AnnotationKind::Arrow | AnnotationKind::Freehand => self.stroke_width = style.width,
                 _ => {}
@@ -193,7 +194,13 @@ impl EditorState {
                 | AnnotationKind::HexagonalPrism
                 | AnnotationKind::Torus
                 | AnnotationKind::Tetrahedron => {
-                    self.stroke_width == style.width && self.fill == style.filled
+                    self.stroke_width == style.width
+                        && self.fill == style.filled
+                        && (!self.fill
+                            || self.shape_fill.is_none_or(|fill| {
+                                fill.mode == crate::shape_fill::Mode::Solid
+                                    && fill.rgba() == self.color
+                            }))
                 }
                 AnnotationKind::Arrow | AnnotationKind::Freehand => {
                     self.stroke_width == style.width
@@ -468,6 +475,9 @@ fn preview(
         stamp: None,
         fill_region: None,
         fill_edge: 0,
+        shape_angle: 0,
+        view_3d: Default::default(),
+        shape_fill: None,
         text_runs: Vec::new(),
         text_style: Default::default(),
         callout_style: Default::default(),

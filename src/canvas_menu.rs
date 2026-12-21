@@ -11,7 +11,7 @@ pub(super) enum MenuIcon {
     Paste,
     Annotations,
 }
-fn paint(ui: &egui::Ui, center: Pos2, icon: MenuIcon, color: Color32) {
+pub(super) fn paint(ui: &egui::Ui, center: Pos2, icon: MenuIcon, color: Color32) {
     let p = ui.painter();
     let stroke = Stroke::new(1.5, color);
     match icon {

@@ -680,6 +680,11 @@ impl EditorState {
                     annotation.text_color = sample.rgba;
                 }
             } else if colorable(annotation.kind) {
+                if annotation.kind.is_shape() && annotation.fill {
+                    annotation.shape_fill.get_or_insert_with(|| {
+                        crate::shape_fill::ShapeFill::solid(annotation.color)
+                    });
+                }
                 annotation.color = sample.rgba;
             }
         }

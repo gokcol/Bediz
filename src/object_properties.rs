@@ -57,46 +57,6 @@ const COLORS: [(&str, [u8; 3]); 8] = [
     ("White", [255; 3]),
 ];
 
-pub(super) fn recent_colors(ui: &mut egui::Ui, color: &mut [u8; 4], changed: bool) -> bool {
-    let id = egui::Id::new("bediz-recent-colors");
-    let mut colors = ui
-        .ctx()
-        .data(|d| d.get_temp::<Vec<[u8; 3]>>(id))
-        .unwrap_or_default();
-    let mut picked = false;
-    if !colors.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
-            ui.small("Recent");
-            for &[r, g, b] in &colors {
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.), Sense::click());
-                ui.painter().rect(
-                    rect.shrink(2.),
-                    5,
-                    Color32::from_rgb(r, g, b),
-                    Stroke::new(1., crate::appearance::palette(ui.ctx()).border),
-                    StrokeKind::Inside,
-                );
-                if response
-                    .hover_hint(format!("#{r:02X}{g:02X}{b:02X}"))
-                    .clicked()
-                {
-                    color[..3].copy_from_slice(&[r, g, b]);
-                    picked = true;
-                }
-            }
-        });
-    }
-    if (changed || picked) && color[3] != 0 {
-        let rgb = [color[0], color[1], color[2]];
-        colors.retain(|c| *c != rgb);
-        colors.insert(0, rgb);
-        colors.truncate(7);
-        ui.ctx().data_mut(|d| d.insert_temp(id, colors));
-    }
-    picked
-}
-
 pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -141,17 +101,17 @@ pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
             );
             if response.hover_hint(name).clicked() {
                 color[..3].copy_from_slice(&rgb);
+                crate::color_picker::remember(ui.ctx(), rgb);
                 changed = true;
             }
         }
         if custom_color {
-            changed |= ui
-                .color_edit_button_srgba_unmultiplied(color)
+            changed |= crate::color_picker::button(ui, color)
                 .hover_hint("Custom color")
                 .changed();
         }
     });
-    recent_colors(ui, color, changed) || changed
+    changed
 }
 
 pub(super) fn slider<N: egui::emath::Numeric>(
@@ -302,40 +262,8 @@ fn pattern_choices(ui: &mut egui::Ui, value: &mut Pattern) -> bool {
     changed
 }
 
-fn fill_choices(ui: &mut egui::Ui, fill: &mut bool) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        for (value, name) in [(false, "Outline"), (true, "Solid fill")] {
-            let r = ui.add(
-                egui::Button::new("")
-                    .selected(*fill == value)
-                    .min_size(Vec2::new(43., 28.)),
-            );
-            r.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::SelectableLabel,
-                    ui.is_enabled(),
-                    *fill == value,
-                    name,
-                )
-            });
-            let rect = Rect::from_center_size(r.rect.center(), Vec2::new(24., 16.));
-            let color = ui.visuals().text_color();
-            ui.painter().rect(
-                rect,
-                2,
-                if value { color } else { Color32::TRANSPARENT },
-                Stroke::new(2., color),
-                egui::StrokeKind::Inside,
-            );
-            if r.hover_hint(name).clicked() {
-                changed |= *fill != value;
-                *fill = value;
-            }
-        }
-    });
-    changed
-}
+#[path = "shape_fill_controls.rs"]
+mod shape_fill_controls;
 
 fn pattern_menu(ui: &mut egui::Ui, value: &mut Pattern) -> bool {
     let mut changed = false;
@@ -732,14 +660,19 @@ impl QuickProperties {
         let size = popup.get_expected_size().unwrap_or(size);
         let position =
             quick_popup_position(response.rect, self.bar, self.selection, self.viewport, size);
-        // Keep a weight slider still while its stroke changes the object's bounds.
+        // Keep a width slider still while the stroke changes the object's
+        // bounds. Refit menus that grow, e.g. when a gradient reveals stops.
         let id = popup.get_id().with("position");
         let remember_position = response.clicked() || !popup.is_open();
         let position = ui.ctx().data_mut(|data| {
-            if remember_position {
-                data.insert_temp(id, position);
+            if !remember_position
+                && let Some((previous, old_size)) = data.get_temp::<(Pos2, Vec2)>(id)
+                && old_size == size
+            {
+                return previous;
             }
-            data.get_temp::<Pos2>(id).unwrap_or(position)
+            data.insert_temp(id, (position, size));
+            position
         });
         show_quick_popup(
             ui,
@@ -856,6 +789,72 @@ fn layer_order_position(anchor: Rect, placement: QuickProperties, size: Vec2) ->
 }
 
 impl EditorState {
+    /// Rotation belongs to this object, never to its quick style or the next drawing.
+    pub(super) fn shape_rotation_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        let Some(index) = self.selected else { return };
+        let Some(a) = document.annotations.get(index) else {
+            return;
+        };
+        if !a.kind.is_shape()
+            || self.selected_indices(document).len() != 1
+            || !self.can_edit_selection(document)
+        {
+            return;
+        }
+        let mut view = a.view_3d;
+        let mut degrees = a.shape_angle as f32 / 1000.;
+        let mut reset = false;
+        let is_3d = a.kind.is_3d();
+        ui.push_id("object-rotation", |ui| {
+            let mut control = |ui: &mut egui::Ui, label: &str, hint: &str, angle: &mut f32| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.add_sized([48., 24.], egui::Label::new(label));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 114.).clamp(50., 170.);
+                    crate::appearance::value_slider(ui, angle, -180.0..=180.0, hint, "°");
+                    if label == "Rotate"
+                        && crate::appearance::icon_button(
+                            ui,
+                            "Reset shape rotation",
+                            DialogIcon::Refresh,
+                        )
+                        .clicked()
+                    {
+                        reset = true;
+                    }
+                });
+            };
+            control(ui, "Rotate", "Shape angle", &mut degrees);
+            if is_3d {
+                let mut tilt = f32::from(view.tilt);
+                let mut turn = f32::from(view.turn);
+                control(ui, "Tilt", "Tilt up or down", &mut tilt);
+                control(ui, "Turn", "Turn left or right", &mut turn);
+                view.tilt = tilt.round() as i16;
+                view.turn = turn.round() as i16;
+            }
+        });
+        if reset {
+            degrees = 0.;
+            view.turn = 0;
+            view.tilt = 0;
+        }
+        let next = crate::rotation::degrees(degrees);
+        if a.shape_angle != next || a.view_3d != view {
+            let before = document.edit_state();
+            document.annotations[index].shape_angle = next;
+            document.annotations[index].view_3d = view;
+            crate::connectors::sync(document);
+            self.record_properties(before, document, history);
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn layer_order_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -977,32 +976,43 @@ impl EditorState {
     ) -> bool {
         let mut changed = false;
         let color = Color32::from_rgb(self.color[0], self.color[1], self.color[2]);
-        let response = quick_button(ui, "Color", |ui, r| {
-            ui.painter().rect_filled(r.shrink(2.), 4, color);
-            ui.painter().rect_stroke(
-                r.shrink(2.),
-                4,
-                Stroke::new(0.7, crate::appearance::palette(ui.ctx()).border),
-                StrokeKind::Inside,
-            );
-        });
-        placement.popup(ui, &response, Vec2::new(138., 72.), |ui| {
-            for row in COLORS.chunks(4) {
-                ui.horizontal(|ui| {
-                    for &(name, rgb) in row {
-                        let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                        let r = quick_button(ui, name, |ui, r| {
-                            ui.painter().circle_filled(r.center(), 8., color);
-                        });
-                        if r.clicked() {
-                            self.color[..3].copy_from_slice(&rgb);
-                            changed = true;
-                            ui.close();
+        if kind.is_shape() {
+            let response = quick_button(ui, "Border color", |ui, r| {
+                shape_fill_controls::border_icon(ui, r, self.color);
+            });
+            placement.popup(ui, &response, Vec2::new(254., 110.), |ui| {
+                ui.set_width(244.);
+                changed |= self.shape_border_controls(ui, true);
+            });
+        } else {
+            let response = quick_button(ui, "Color", |ui, r| {
+                ui.painter().rect_filled(r.shrink(2.), 4, color);
+                ui.painter().rect_stroke(
+                    r.shrink(2.),
+                    4,
+                    Stroke::new(0.7, crate::appearance::palette(ui.ctx()).border),
+                    StrokeKind::Inside,
+                );
+            });
+            placement.popup(ui, &response, Vec2::new(138., 72.), |ui| {
+                for row in COLORS.chunks(4) {
+                    ui.horizontal(|ui| {
+                        for &(name, rgb) in row {
+                            let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                            let r = quick_button(ui, name, |ui, r| {
+                                ui.painter().circle_filled(r.center(), 8., color);
+                            });
+                            if r.clicked() {
+                                self.color[..3].copy_from_slice(&rgb);
+                                crate::color_picker::remember(ui.ctx(), rgb);
+                                changed = true;
+                                ui.close();
+                            }
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
+        }
         let response = quick_button(ui, "Stroke weight", |ui, r| {
             for (offset, width) in [(-6., 1.), (0., 2.), (6., 3.5)] {
                 ui.painter().line_segment(
@@ -1139,25 +1149,7 @@ impl EditorState {
                 });
             }
         } else if kind.is_shape() {
-            let response = quick_button(ui, "Fill or outline", |ui, r| {
-                ui.painter().rect(
-                    r.shrink(2.),
-                    2,
-                    if self.fill {
-                        color
-                    } else {
-                        Color32::TRANSPARENT
-                    },
-                    Stroke::new(1.7, color),
-                    StrokeKind::Inside,
-                );
-            });
-            placement.popup(ui, &response, Vec2::new(102., 40.), |ui| {
-                if fill_choices(ui, &mut self.fill) {
-                    changed = true;
-                    ui.close();
-                }
-            });
+            changed |= self.quick_fill(ui, placement);
         }
         changed
     }
@@ -1207,19 +1199,24 @@ impl EditorState {
                 " px",
             );
         }
-        ui.label(
-            if matches!(kind, AnnotationKind::Step | AnnotationKind::Callout) {
-                "Fill color"
-            } else {
-                "Color"
-            },
-        );
-        changed |= palette(ui, &mut self.color);
-        changed |= opacity(ui, &mut self.color);
+        if kind.is_shape() {
+            ui.label("Border");
+            changed |= self.shape_border_controls(ui, false);
+        } else {
+            ui.label(
+                if matches!(kind, AnnotationKind::Step | AnnotationKind::Callout) {
+                    "Fill color"
+                } else {
+                    "Color"
+                },
+            );
+            changed |= palette(ui, &mut self.color);
+            changed |= opacity(ui, &mut self.color);
+        }
         if kind == AnnotationKind::Arrow || kind.is_shape() || kind == AnnotationKind::Freehand {
             let maximum = self.stroke_width.max(LINE_WIDTH_CONTROL_MAX);
             changed |= slider(ui, &mut self.stroke_width, 0.1..=maximum, "Width", " px");
-            if kind != AnnotationKind::Arrow {
+            if kind == AnnotationKind::Freehand {
                 ui.horizontal(|ui| {
                     for width in [1., 2., 4., 8., 12., 24.] {
                         if ui
@@ -1240,10 +1237,8 @@ impl EditorState {
         if kind.is_shape() {
             ui.label("Line");
             changed |= pattern_choices(ui, &mut self.arrow.pattern);
-            ui.horizontal(|ui| {
-                ui.label("Fill");
-                changed |= fill_choices(ui, &mut self.fill);
-            });
+            ui.label("Fill");
+            changed |= self.shape_fill_controls(ui, false);
         }
 
         if kind == AnnotationKind::Callout {
@@ -1403,10 +1398,8 @@ impl EditorState {
             .with(indices.len());
         let initial_size = if quick {
             Vec2::new(
-                if kind == AnnotationKind::Arrow {
+                if kind == AnnotationKind::Arrow || kind.is_shape() {
                     264.
-                } else if kind.is_shape() {
-                    232.
                 } else {
                     168.
                 },
@@ -1539,6 +1532,25 @@ impl EditorState {
                         }
                         if quick {
                             changed |= self.quick_drawing_controls(ui, kind, placement);
+                            if kind.is_shape() {
+                                let rotate = quick_button(ui, "Rotate shape", |ui, rect| {
+                                    canvas_menu::paint(
+                                        ui,
+                                        rect.center(),
+                                        canvas_menu::MenuIcon::Rotate(true),
+                                        ui.visuals().text_color(),
+                                    );
+                                });
+                                placement.popup(
+                                    ui,
+                                    &rotate,
+                                    Vec2::new(254., if kind.is_3d() { 104. } else { 42. }),
+                                    |ui| {
+                                        ui.set_width(244.);
+                                        self.shape_rotation_control(ui, document, history);
+                                    },
+                                );
+                            }
                             self.object_actions_buttons(ui, document, history, placement);
                             return;
                         }
@@ -2239,37 +2251,117 @@ mod tests {
         // The same quick strip edits shapes without reintroducing the full inspector.
         d.annotations[0].kind = AnnotationKind::Rectangle;
         d.annotations[0].fill = false;
+        let original = d.annotations[0].color;
         e.select(Some(0), &d);
-        for label in ["Fill or outline", "Solid fill", "Color", "Teal"] {
-            for _ in 0..3 {
-                frame(&mut e, &mut d, &mut h, &mut preview, vec![]);
-            }
-            let pos = find(frame(&mut e, &mut d, &mut h, &mut preview, vec![]), label);
-            for pressed in [true, false] {
-                frame(
-                    &mut e,
-                    &mut d,
-                    &mut h,
-                    &mut preview,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
+        let mut click =
+            |label: &str, e: &mut EditorState, d: &mut Document, h: &mut EditHistory| {
+                for _ in 0..3 {
+                    frame(e, d, h, &mut preview, vec![]);
+                }
+                let pos = find(frame(e, d, h, &mut preview, vec![]), label);
+                for pressed in [true, false] {
+                    frame(
+                        e,
+                        d,
+                        h,
+                        &mut preview,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+        for label in ["Fill or outline", "Solid fill", "Border color", "Teal"] {
+            click(label, &mut e, &mut d, &mut h);
         }
         assert!(d.annotations[0].fill);
         assert_eq!(&d.annotations[0].color[..3], &[0, 137, 146]);
+        assert_eq!(d.annotations[0].shape_fill.unwrap().rgba(), original);
         assert_eq!(e.selected, Some(0));
         assert_eq!(d.annotations.len(), 1);
         assert!(h.undo(&mut d));
         assert!(h.undo(&mut d));
         assert!(!d.annotations[0].fill);
+        e.select(Some(0), &d);
+        for label in [
+            "Fill or outline",
+            "Gradient fill",
+            "Blue",
+            "Add gradient color",
+            "Pink",
+            "Add gradient color",
+            "Violet",
+            "Top to bottom",
+            "Gradient color 4",
+            "White",
+        ] {
+            click(label, &mut e, &mut d, &mut h);
+        }
+        use crate::shape_fill::{Direction, Mode, Texture};
+        let gradient = d.annotations[0].shape_fill.unwrap();
+        assert_eq!(gradient.mode, Mode::Gradient);
+        assert_eq!(gradient.stops, 4);
+        assert_eq!(gradient.direction, Direction::Down);
+        assert_eq!(
+            gradient.colors,
+            [COLORS[1].1, COLORS[5].1, COLORS[4].1, [255; 3]]
+        );
+        for label in [
+            "Remove selected color",
+            "Texture fill",
+            "Weave",
+            "Background color",
+            "Amber",
+            "Pattern color",
+            "Teal",
+            "Outline",
+            "Texture fill",
+        ] {
+            click(label, &mut e, &mut d, &mut h);
+        }
+        let texture = d.annotations[0].shape_fill.unwrap();
+        assert_eq!(texture.mode, Mode::Texture);
+        assert_eq!(texture.stops, 3);
+        assert_eq!(texture.texture, Texture::Weave);
+        assert_eq!(texture.colors[..2], [COLORS[2].1, COLORS[3].1]);
+        assert_eq!(d.annotations[0].color, original);
+        assert_eq!(d.annotations.len(), 1);
+        click("Fill opacity", &mut e, &mut d, &mut h);
+        let translucent = d.annotations[0].shape_fill.unwrap();
+        assert!((120..=135).contains(&translucent.opacity));
+        assert_eq!(d.annotations[0].color, original);
+        click("Border color", &mut e, &mut d, &mut h);
+        click("Border opacity", &mut e, &mut d, &mut h);
+        assert!((120..=135).contains(&d.annotations[0].color[3]));
+        assert_eq!(d.annotations[0].shape_fill, Some(translucent));
+        d.annotations[0].kind = AnnotationKind::Prism;
+        d.annotations[0].shape_angle = 35_000;
+        d.annotations[0].view_3d = crate::shape_3d::View {
+            projected: true,
+            tilt: 24,
+            turn: -38,
+        };
+        e.select(Some(0), &d);
+        let before = d.edit_state();
+        h = EditHistory::new(before.clone());
+        click("Rotate shape", &mut e, &mut d, &mut h);
+        click("Tilt up or down", &mut e, &mut d, &mut h);
+        assert!(d.annotations[0].view_3d.tilt.abs() <= 2);
+        assert_eq!(d.annotations[0].view_3d.turn, -38);
+        click("Turn left or right", &mut e, &mut d, &mut h);
+        assert!(d.annotations[0].view_3d.turn.abs() <= 2);
+        assert_eq!(d.annotations[0].shape_angle, 35_000);
+        click("Reset shape rotation", &mut e, &mut d, &mut h);
+        assert_eq!(d.annotations[0].shape_angle, 0);
+        assert_eq!(d.annotations[0].shape_fill, Some(translucent));
+        while h.undo(&mut d) {}
+        assert_eq!(d.edit_state(), before);
     }
 
     #[test]
