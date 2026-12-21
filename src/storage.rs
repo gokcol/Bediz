@@ -1,3 +1,4 @@
+#[cfg(not(mac_app_store))]
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -125,6 +126,8 @@ pub struct Settings {
     pub icon_style: crate::icon_style::IconStyle,
     pub pointer_style: crate::pointer_style::PointerStyle,
     pub output_dir: PathBuf,
+    #[cfg(mac_app_store)]
+    pub library_bookmark: Vec<u8>,
     pub display_id: Option<u32>,
     pub capture_all_displays: bool,
     pub shape: String,
@@ -159,6 +162,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        #[cfg(not(mac_app_store))]
         let base = UserDirs::new()
             .map(|dirs| dirs.picture_dir().unwrap_or(dirs.home_dir()).to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
@@ -172,7 +176,12 @@ impl Default for Settings {
             capture_theme: Default::default(),
             icon_style: Default::default(),
             pointer_style: Default::default(),
+            #[cfg(not(mac_app_store))]
             output_dir: base.join("MyImage"),
+            #[cfg(mac_app_store)]
+            output_dir: crate::mac_store::library(),
+            #[cfg(mac_app_store)]
+            library_bookmark: Vec::new(),
             display_id: None,
             capture_all_displays: true,
             shape: "rectangle".into(),
@@ -246,6 +255,9 @@ pub fn remember_opened_recent(settings: &mut Settings, path: PathBuf, visible: &
 }
 
 fn settings_path() -> Result<PathBuf, String> {
+    #[cfg(mac_app_store)]
+    return Ok(crate::mac_store::support().join("settings.json"));
+    #[cfg(not(mac_app_store))]
     ProjectDirs::from("com", "MyImage", "MyImage")
         .map(|dirs| dirs.config_dir().join("settings.json"))
         .ok_or_else(|| "Cannot locate the settings folder.".to_string())
@@ -257,6 +269,9 @@ pub fn preset_library_path(demo: bool) -> Result<PathBuf, String> {
             .join("MyImage-demo")
             .join("annotation-presets.json"));
     }
+    #[cfg(mac_app_store)]
+    return Ok(crate::mac_store::support().join("annotation-presets.json"));
+    #[cfg(not(mac_app_store))]
     ProjectDirs::from("com", "MyImage", "MyImage")
         .map(|dirs| dirs.data_local_dir().join("annotation-presets.json"))
         .ok_or_else(|| "Cannot locate the annotation preset folder.".into())

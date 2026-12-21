@@ -1,8 +1,12 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(mac_app_store)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
+    }
+    if env::var_os("CARGO_FEATURE_MAC_APP_STORE").is_some() {
+        println!("cargo:rustc-cfg=mac_app_store");
     }
     let sources = [
         "src/video/Recorder.swift",
@@ -51,6 +55,7 @@ fn main() {
             "-target",
         ])
         .arg(format!("{arch}-apple-macosx14.0"))
+        .args(env::var_os("CARGO_FEATURE_MAC_APP_STORE").map(|_| "-DBEDIZ_MAC_APP_STORE"))
         .args(["-sdk", sdk.trim(), "-module-cache-path"])
         .arg(out.join("swift-module-cache"))
         .arg("-o")

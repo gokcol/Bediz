@@ -89,25 +89,31 @@ impl Signals {
             &on_input,
         );
         let scrollbars = Arc::new(std::array::from_fn(|_| AtomicU64::new(f64::NAN.to_bits())));
-        let commands = window.and_then(|id| {
-            // SAFETY: This is a read-only permission check and shows no prompt.
-            if !unsafe { AXIsProcessTrusted() } {
-                return None;
-            }
-            let point = if whole_window {
-                exposed_scroll_point(id, bounds).unwrap_or_else(|| bounds.center())
-            } else {
-                bounds.center()
-            };
-            let (_, pid) = window_at(point, Some(id), false)?;
-            let (tx, rx) = mpsc::channel();
-            let samples = scrollbars.clone();
-            std::thread::Builder::new()
-                .name("panorama-scrollbars".into())
-                .spawn(move || watch_scrollbars(id, pid, point, horizontal, samples, rx))
-                .ok()?;
-            Some(tx)
-        });
+        // The Store edition stitches user-controlled scrolls. Never request
+        // Accessibility permission or send synthetic input to another app.
+        let commands = if cfg!(mac_app_store) {
+            None
+        } else {
+            window.and_then(|id| {
+                // SAFETY: This is a read-only permission check and shows no prompt.
+                if !unsafe { AXIsProcessTrusted() } {
+                    return None;
+                }
+                let point = if whole_window {
+                    exposed_scroll_point(id, bounds).unwrap_or_else(|| bounds.center())
+                } else {
+                    bounds.center()
+                };
+                let (_, pid) = window_at(point, Some(id), false)?;
+                let (tx, rx) = mpsc::channel();
+                let samples = scrollbars.clone();
+                std::thread::Builder::new()
+                    .name("panorama-scrollbars".into())
+                    .spawn(move || watch_scrollbars(id, pid, point, horizontal, samples, rx))
+                    .ok()?;
+                Some(tx)
+            })
+        };
         Some(Self {
             monitor,
             gesture,

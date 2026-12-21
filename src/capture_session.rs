@@ -2422,7 +2422,7 @@ impl MyImageApp {
                             ))
                             .clicked();
                         #[cfg(target_os = "macos")]
-                        {
+                        if !cfg!(mac_app_store) {
                             ui.add_enabled_ui(!session.finish_requested, |ui| {
                                 ui.small("Auto-scroll");
                                 let directions = if session.mode == ScrollMode::Panorama {
@@ -2476,7 +2476,7 @@ impl MyImageApp {
                                 }
                             });
                         }
-                        #[cfg(not(target_os = "macos"))]
+                        #[cfg(any(not(target_os = "macos"), mac_app_store))]
                         {
                             ui.label(if session.finish_requested {
                                 "Finishing…"

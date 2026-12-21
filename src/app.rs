@@ -342,6 +342,14 @@ impl MyImageApp {
             Ok(value) => (value, None),
             Err(error) => (Settings::default(), Some(error)),
         };
+        #[cfg(mac_app_store)]
+        let error = if !demo && error.is_none() {
+            crate::mac_store::restore(&settings.output_dir, &mut settings.library_bookmark)
+                .err()
+                .map(|e| format!("Choose your capture folder again in Settings. {e}"))
+        } else {
+            error
+        };
         if demo {
             settings.output_dir = std::env::temp_dir().join("MyImage-demo");
             #[cfg(all(target_os = "macos", debug_assertions))]
@@ -616,8 +624,18 @@ impl MyImageApp {
             .set_title("Choose storage folder for captures and projects")
             .set_directory(&self.settings.output_dir)
             .pick_folder()
-            && folder != self.settings.output_dir
         {
+            if folder == self.settings.output_dir {
+                #[cfg(mac_app_store)]
+                match crate::mac_store::bookmark(&folder) {
+                    Ok(data) => {
+                        self.settings.library_bookmark = data;
+                        self.persist_settings();
+                    }
+                    Err(err) => self.error = Some(err),
+                }
+                return;
+            }
             self.file_dialog = Some(FileDialog::ChangeStorage {
                 destination: folder,
                 move_existing: true,

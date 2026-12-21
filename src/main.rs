@@ -40,6 +40,8 @@ mod library;
 mod library_files;
 mod library_panel;
 mod local_adjustments;
+#[cfg(mac_app_store)]
+mod mac_store;
 mod magnify_ui;
 mod ocr;
 mod onboarding;

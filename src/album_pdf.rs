@@ -32,6 +32,10 @@ pub(crate) fn export_pdf(path: &Path, destination: &Path) -> Result<(), String> 
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    #[cfg(mac_app_store)]
+    let (_staging, mut output) = crate::mac_store::staging_file(destination, parent)
+        .map_err(|e| format!("Cannot stage export: {e}"))?;
+    #[cfg(not(mac_app_store))]
     let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     {
         let mut writer = BufWriter::new(output.as_file_mut());

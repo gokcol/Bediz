@@ -5,13 +5,18 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(all(not(mac_app_store), any(target_os = "macos", test)))]
 #[path = "updates/github.rs"]
 mod github;
 #[cfg(target_os = "windows")]
 #[path = "updates/windows.rs"]
 mod windows;
 
+pub const CHECK_LABEL: &str = if cfg!(mac_app_store) {
+    "Open App Store"
+} else {
+    "Check for Updates"
+};
 pub const RELEASES_URL: &str = "https://github.com/gokcol/Bediz/releases";
 pub const STORE_URL: &str = "https://apps.microsoft.com/detail/9PL3HWB23J38";
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -71,6 +76,7 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+#[cfg_attr(mac_app_store, allow(dead_code))]
 #[derive(Debug)]
 pub enum Outcome {
     Current,
@@ -121,7 +127,12 @@ impl State {
         match std::thread::Builder::new()
             .name("release-check".into())
             .spawn(move || {
-                #[cfg(target_os = "macos")]
+                #[cfg(mac_app_store)]
+                let result = {
+                    let _ = parent;
+                    Err("Open the App Store to check for Bediz updates.".to_owned())
+                };
+                #[cfg(all(target_os = "macos", not(mac_app_store)))]
                 let result = {
                     let _ = parent;
                     github::check()

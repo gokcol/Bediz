@@ -650,7 +650,14 @@ pub fn save_project(document: &Document, destination: &Path) -> Result<(), Strin
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    project_temporary(document, parent)?
+    #[cfg(mac_app_store)]
+    let (_staging, file) =
+        crate::mac_store::staging_file(destination, parent).map_err(|e| e.to_string())?;
+    #[cfg(mac_app_store)]
+    let temporary = write_temporary_project(document, file)?;
+    #[cfg(not(mac_app_store))]
+    let temporary = project_temporary(document, parent)?;
+    temporary
         .persist(destination)
         .map_err(|e| format!("Cannot save project {}: {}", destination.display(), e.error))?;
     Ok(())
@@ -697,12 +704,18 @@ fn project_temporary(
     document: &Document,
     parent: &Path,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
+    let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
         format!(
             "Cannot create a project file in {}: {error}",
             parent.display()
         )
     })?;
+    write_temporary_project(document, temporary)
+}
+fn write_temporary_project(
+    document: &Document,
+    mut temporary: tempfile::NamedTempFile,
+) -> Result<tempfile::NamedTempFile, String> {
     write_project_to(document, &mut BufWriter::new(temporary.as_file_mut()))?;
     temporary
         .as_file()

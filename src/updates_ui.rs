@@ -18,6 +18,12 @@ impl MyImageApp {
     }
 
     pub(super) fn start_update_check(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if cfg!(mac_app_store) {
+            ctx.open_url(egui::OpenUrl::new_tab(
+                "https://apps.apple.com/app/id6850075148",
+            ));
+            return;
+        }
         if self.updates.checking() {
             return;
         }
@@ -33,7 +39,8 @@ impl MyImageApp {
         if std::mem::take(&mut self.updates.manual_request) {
             self.start_update_check(ctx, frame);
         }
-        if !self.demo
+        if !cfg!(mac_app_store)
+            && !self.demo
             && !self.quitting
             && !self.busy
             && self.pending_capture.is_none()
@@ -43,7 +50,7 @@ impl MyImageApp {
         {
             self.start_update_check(ctx, frame);
         }
-        if self.settings.updates.automatic {
+        if !cfg!(mac_app_store) && self.settings.updates.automatic {
             ctx.request_repaint_after(Duration::from_secs(60));
         }
     }
@@ -157,6 +164,10 @@ impl MyImageApp {
                         ui.add_space(14.);
                         super::about_ui::review_links(ui);
                         ui.add_space(10.);
+                        if cfg!(mac_app_store) {
+                            ui.label("Updates are managed by the Mac App Store.");
+                            return;
+                        }
                         let status_card = Frame::new().fill(palette.base).corner_radius(12).inner_margin(14)
                             .show(ui, |ui| {
                                 ui.set_width((width - 28.).max(160.));
@@ -211,7 +222,7 @@ impl MyImageApp {
                 ui.add_space(4.);
                 // Always reachable, even when release notes need to scroll.
                 ui.horizontal_wrapped(|ui| {
-                    check = dialogs::button(ui, "Check for Updates", Icon::Refresh,
+                    check = dialogs::button(ui, updates::CHECK_LABEL, Icon::Refresh,
                         dialogs::Action::Primary, !self.updates.checking()).clicked();
                     close = dialogs::secondary(ui, "Close", Icon::Close).clicked();
                 });

@@ -44,6 +44,7 @@ impl ApplicationMenu {
             &[
                 &information[0],
                 &information[1],
+                #[cfg(not(mac_app_store))]
                 &information[2],
                 &Native::separator(),
                 &Native::services(None),

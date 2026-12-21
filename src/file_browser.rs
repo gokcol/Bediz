@@ -135,6 +135,24 @@ impl MyImageApp {
             self.settings.library = preferences;
         }
         let next = prepared.settings(&self.settings);
+        #[cfg(mac_app_store)]
+        let next = {
+            let mut next = next;
+            if !self.demo {
+                match crate::mac_store::bookmark(&next.output_dir) {
+                    Ok(data) => next.library_bookmark = data,
+                    Err(e) => {
+                        self.busy = false;
+                        self.status = "Storage unchanged".into();
+                        self.error = Some(format!(
+                            "Cannot remember this folder. All originals are intact. {e}"
+                        ));
+                        return;
+                    }
+                }
+            }
+            next
+        };
         // Persist references before any originals can be retired, including on restart.
         if !self.demo
             && let Err(error) = storage::save_settings(&next)

@@ -213,6 +213,10 @@ pub fn save(document: &Document, path: &Path, options: ExportOptions) -> Result<
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    #[cfg(mac_app_store)]
+    let (_staging, mut temporary) = crate::mac_store::staging_file(path, parent)
+        .map_err(|e| format!("Cannot stage export: {e}"))?;
+    #[cfg(not(mac_app_store))]
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
         format!(
             "Cannot create a saved copy in {}: {error}",

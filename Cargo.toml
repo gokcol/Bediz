@@ -7,6 +7,9 @@ description = "Native desktop screen capture for macOS and Windows"
 license = "MIT"
 default-run = "myimage"
 
+[features]
+mac-app-store = []
+
 [workspace]
 members = ["xtask"]
 resolver = "2"

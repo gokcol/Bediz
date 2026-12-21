@@ -66,7 +66,9 @@ pub fn start(path: Option<PathBuf>, background: bool) -> Result<Startup, String>
         .home_dir()
         .join(".bediz")
         .join("external-open-v1");
-    #[cfg(target_os = "macos")]
+    #[cfg(mac_app_store)]
+    let directory = crate::mac_store::support().join("external-open-v1");
+    #[cfg(all(target_os = "macos", not(mac_app_store)))]
     let directory = directories::ProjectDirs::from("com", "MyImage", "MyImage")
         .ok_or("Cannot locate Bediz's document-open directory.")?
         .data_local_dir()

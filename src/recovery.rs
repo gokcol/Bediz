@@ -236,6 +236,9 @@ pub fn directory(demo: bool) -> Result<PathBuf, String> {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("MyImage-demo-recovery")));
     }
+    #[cfg(mac_app_store)]
+    return Ok(crate::mac_store::support().join("Recovery"));
+    #[cfg(not(mac_app_store))]
     directories::ProjectDirs::from("com", "MyImage", "MyImage")
         .map(|dirs| dirs.data_local_dir().join("Recovery"))
         .ok_or_else(|| "Cannot locate the recovery folder.".into())

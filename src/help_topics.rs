@@ -142,6 +142,7 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Scroll in small steps",
                 "Keep about half of the previous view visible so Bediz can line up the overlapping content. Keep the source window and its zoom steady. If matching stalls, scroll back a little and resume.",
             ),
+            #[cfg(not(mac_app_store))]
             step(
                 "Auto-scroll on Mac",
                 "Choose the up or down arrow to have Bediz scroll the selected window for you. To scroll up, choose an arrow before collecting manual sections. Pause or Resume the scroll, or choose Manual to scroll yourself. Bediz needs Accessibility access for the automatic controls.",
@@ -169,6 +170,7 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Pan left or right",
                 "Move in small steps and keep about half of the previous view visible. Keep the zoom and viewport size steady. The preview grows as Bediz finds new columns.",
             ),
+            #[cfg(not(mac_app_store))]
             step(
                 "Auto-scroll on Mac",
                 "Choose the left or right arrow to pan the selected window in small steps. Pause stops movement, Resume continues, and Manual gives you control of the scroll. Bediz needs Accessibility access to move the window’s scrollbar or send a scroll step.",
@@ -178,9 +180,11 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "If you drift up or down, return to the last matched rows. If Bediz paused, return to the last matched view and choose Resume. Choose Done to keep the preview.",
             ),
         ],
-        tip: Some(
-            "For a spreadsheet, include the column letters or filled cells. On Mac, granting Bediz Accessibility access in System Settings lets it use the selected app’s scrollbar when available.",
-        ),
+        tip: Some(if cfg!(mac_app_store) {
+            "Include the column letters or filled cells and scroll horizontally, keeping the same rows visible."
+        } else {
+            "For a spreadsheet, include the column letters or filled cells. On Mac, granting Bediz Accessibility access in System Settings lets it use the selected app’s scrollbar when available."
+        }),
         show_shortcut: false,
     },
     Lesson {

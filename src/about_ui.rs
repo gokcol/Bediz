@@ -42,6 +42,9 @@ fn open_store_review(ctx: &egui::Context) {
 // Keep this inside the existing information dialogs. No startup prompt, tracking or
 // external request unless the user chooses a link.
 pub(super) fn review_links(ui: &mut egui::Ui) {
+    if cfg!(mac_app_store) && option_env!("BEDIZ_MAC_APP_STORE_ID").is_none() {
+        return;
+    }
     let p = appearance::palette(ui.ctx());
     ui.horizontal(|ui| {
         let (star, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
@@ -56,7 +59,9 @@ pub(super) fn review_links(ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 18.;
         ui.spacing_mut().interact_size.y = 28.;
-        ui.hyperlink_to(RichText::new("Star on GitHub").size(13.), GITHUB_URL);
+        if !cfg!(mac_app_store) {
+            ui.hyperlink_to(RichText::new("Star on GitHub").size(13.), GITHUB_URL);
+        }
         #[cfg(target_os = "windows")]
         if ui
             .link(RichText::new("Rate on Microsoft Store").size(13.))
@@ -194,14 +199,15 @@ impl MyImageApp {
                                         .clicked();
                                 check = about_action(
                                     &mut columns[1],
-                                    "Check for Updates…",
+                                    crate::updates::CHECK_LABEL,
                                     Icon::Refresh,
                                 )
                                 .clicked();
                             });
                         } else {
                             show_notes = about_action(ui, "What's New", Icon::Info).clicked();
-                            check = about_action(ui, "Check for Updates…", Icon::Refresh).clicked();
+                            check = about_action(ui, crate::updates::CHECK_LABEL, Icon::Refresh)
+                                .clicked();
                         }
                         ui.add_space(8.);
                         ui.separator();
@@ -217,10 +223,15 @@ impl MyImageApp {
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
                     ui.hyperlink_to("Support", "mailto:orhan.gokcol@hotmail.com");
+                    #[cfg(not(mac_app_store))]
                     ui.hyperlink_to(
                         "Privacy",
                         "https://github.com/gokcol/Bediz/blob/main/PRIVACY.md",
                     );
+                    #[cfg(mac_app_store)]
+                    if ui.link("Privacy").clicked() && !crate::mac_store::open_privacy() {
+                        self.error = Some("Could not open the bundled privacy page.".into());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         close = dialogs::primary(ui, "Close", Icon::Close).clicked();
                     });
@@ -229,7 +240,7 @@ impl MyImageApp {
         if close || show_notes || check || response.should_close() {
             self.about_open = false;
         }
-        if show_notes || check {
+        if show_notes || (check && !cfg!(mac_app_store)) {
             self.updates.pending_notes = false;
             self.updates.open = true;
         }
@@ -294,6 +305,18 @@ mod tests {
         );
     }
 
+    #[cfg(mac_app_store)]
+    #[test]
+    fn store_edition_does_not_offer_a_github_rating() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, review_links);
+        });
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text.contains("GitHub"))));
+        assert!(output.platform_output.commands.is_empty());
+    }
+
+    #[cfg(not(mac_app_store))]
     #[test]
     fn github_invitation_opens_only_on_click() {
         let ctx = egui::Context::default();

@@ -863,13 +863,19 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         show("Exporting \(options.container.rawValue)…")
         Task {
             let fm = FileManager.default
-            let staging = destination.deletingLastPathComponent().appendingPathComponent(".bediz-\(UUID()).\(suffix)")
             defer {
-                try? fm.removeItem(at: staging)
                 exporting = false
                 updateButtons()
             }
             do {
+                #if BEDIZ_MAC_APP_STORE
+                let directory = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+                defer { try? fm.removeItem(at: directory) }
+                let staging = directory.appendingPathComponent("render." + suffix)
+                #else
+                let staging = destination.deletingLastPathComponent().appendingPathComponent(".bediz-\(UUID()).\(suffix)")
+                defer { try? fm.removeItem(at: staging) }
+                #endif
                 let render = try await VideoEditRender.build(project: project, media: media, frameRenderer: frameRenderer, export: options)
                 try await render.export(to: staging, options: options)
                 if fm.fileExists(atPath: destination.path) {
