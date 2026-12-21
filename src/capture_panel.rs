@@ -961,7 +961,11 @@ fn launch_card(
     );
 }
 
-fn shortcut_keys(ui: &mut egui::Ui, settings: &Settings, p: appearance::Palette) -> egui::Response {
+pub(crate) fn shortcut_keys(
+    ui: &mut egui::Ui,
+    settings: &Settings,
+    p: appearance::Palette,
+) -> egui::Response {
     let keys = settings.capture_shortcut.keycaps();
     let caps: Vec<_> = keys
         .into_iter()
@@ -993,15 +997,11 @@ fn shortcut_keys(ui: &mut egui::Ui, settings: &Settings, p: appearance::Palette)
         let width = (cap.size().x + 10.).max(22.);
         let key = Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(width, 23.));
         ui.painter()
-            .rect_filled(key.translate(Vec2::new(0., 2.)), 5, p.navy);
+            .rect_filled(key.translate(Vec2::new(0., 2.)), 5, p.border);
         ui.painter().rect(
             key,
             5,
-            if focused {
-                p.cream
-            } else {
-                p.navy.lerp_to_gamma(p.paper, 0.45)
-            },
+            if focused { p.cream } else { p.surface },
             Stroke::new(1., if focused { p.accent_top } else { p.border }),
             egui::StrokeKind::Inside,
         );
@@ -1228,11 +1228,12 @@ fn mode_tile(ui: &mut egui::Ui, mode: CaptureMode, selected: bool, width: f32) -
         egui::StrokeKind::Inside,
     );
     let center = rect.center_top() + Vec2::new(0., 24.);
+    appearance::sculpted_tile(ui.painter(), center, mode_tone(mode), 32.);
     mode_icon(
         ui.painter(),
         mode,
-        Rect::from_center_size(center, Vec2::new(25., 20.)),
-        if active { ink } else { p.muted },
+        Rect::from_center_size(center, Vec2::new(19., 16.)),
+        Color32::WHITE,
     );
     ui.painter().text(
         rect.center_bottom() - Vec2::new(0., 19.),

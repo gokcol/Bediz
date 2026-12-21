@@ -225,7 +225,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Move images",
-                "In Library, select images to show the action bar. Click Move to Album or open Quick actions for more options. Choose an album, review the move and confirm. Use Undo move to reverse it. To return images later, select them in the album, choose Move to Library and confirm.",
+                "Select images in Library or right-click a selection in Recents and choose Move to Album. Pick an existing album or choose New album, name it and select a template. Review the move and confirm. Use Undo move to reverse it. To return images later, select them in the album, choose Move to Library and confirm.",
             ),
             step(
                 "Manage the collection",
@@ -690,8 +690,12 @@ pub(super) const LESSONS: &[Lesson] = &[
         overview: "Keep frequently used tools within reach and place the inspector where you work best.",
         steps: &[
             step(
+                "Switch toolbar styles",
+                "Open More tools → Toolbar options in any layout. Choose a preview to switch styles. The same styles are available in Settings → Workspace.",
+            ),
+            step(
                 "Place the toolbar",
-                "In Settings → Workspace, Magnetic Dock starts on the left. Drag the six-dot grip to any edge or click the magnet to choose a side. Floating Dock stays where you drop it. You can also click either grip and use the arrow keys.",
+                "Drag the More tools button to move Magnetic Dock or Floating Dock, or click it and use the arrow keys. Magnetic Dock snaps to an edge. You can also choose an edge in Toolbar options. Floating Dock stays where you drop it. Reset position returns the current dock to its starting point.",
             ),
             step(
                 "Make room for your image",
@@ -699,7 +703,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Choose toolbar tools",
-                "With an image open in Editor, click More tools and choose Customize toolbar. Check a tool to show it in the main toolbar. Unchecked tools remain in More tools.",
+                "Open the toolbar options and choose Customize toolbar. Check a tool to add it or uncheck it to remove it. You can still use removed tools from More tools.",
             ),
             step(
                 "Change the order",

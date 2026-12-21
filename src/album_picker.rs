@@ -1,4 +1,4 @@
-//! Library → album. Only the explicit button on the review page can dispatch a move.
+//! Library and Recents → album. Only the review page can dispatch a move.
 use super::*;
 use crate::{
     appearance::{Icon, TileTone},
@@ -18,10 +18,18 @@ pub(crate) struct MovePicker {
 pub(crate) enum PickerAction {
     KeepOpen,
     Cancel,
+    NewAlbum(String),
     Confirm(PathBuf),
 }
 
 impl MovePicker {
+    pub(crate) fn review_created(&mut self, path: PathBuf) {
+        self.query.clear();
+        self.scroll = 0.;
+        self.destination = Some(path);
+        self.reviewing = true;
+    }
+
     pub(crate) fn show(
         &mut self,
         ctx: &egui::Context,
@@ -152,7 +160,7 @@ impl MovePicker {
         &mut self,
         ui: &mut Ui,
         library: &mut LibraryPanel,
-        mut entries: Vec<LibraryEntry>,
+        mut entries: Arc<Vec<LibraryEntry>>,
         action: &mut PickerAction,
     ) {
         let palette = appearance::palette(ui.ctx());
@@ -200,7 +208,8 @@ impl MovePicker {
         let mut searching = library.scanning || library.needs_scan;
         if !query.is_empty() {
             searching |= library.request_album_titles(&entries);
-            entries.retain(|e| library.album_title(&e.path).to_lowercase().contains(&query));
+            Arc::make_mut(&mut entries)
+                .retain(|e| library.album_title(&e.path).to_lowercase().contains(&query));
             if searching {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(100));
@@ -244,7 +253,7 @@ impl MovePicker {
                 library
                     .error
                     .as_deref()
-                    .unwrap_or("Create an album in Albums first.")
+                    .unwrap_or("Choose New album to create your first album.")
             };
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), height),
@@ -312,29 +321,41 @@ impl MovePicker {
                 if cancel(ui).clicked() {
                     *action = PickerAction::Cancel
                 }
-                if let Some(path) = destination
-                    && ui.available_width() > 100.
-                {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(17.), Sense::hover());
-                        appearance::icon(
-                            ui.painter(),
-                            r.center(),
-                            Icon::Album,
-                            accent(palette),
-                            16.,
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(library.album_title(path))
-                                    .size(13.)
-                                    .color(palette.ink),
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width().max(30.), 35.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let new = if ui.available_width() >= 130. {
+                            appearance::action_button(ui, "New album", Icon::Create, true, false)
+                        } else {
+                            appearance::document_icon_button(ui, "New album", Icon::Create)
+                        };
+                        if new.clicked() {
+                            *action = PickerAction::NewAlbum(self.query.trim().to_owned());
+                        }
+                        if let Some(path) = destination
+                            && ui.available_width() > 100.
+                        {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(17.), Sense::hover());
+                            appearance::icon(
+                                ui.painter(),
+                                r.center(),
+                                Icon::Album,
+                                accent(palette),
+                                16.,
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(library.album_title(path))
+                                        .size(13.)
+                                        .color(palette.ink),
+                                )
+                                .truncate(),
                             )
-                            .truncate(),
-                        )
-                        .hover_hint(path.display().to_string());
-                    });
-                }
+                            .hover_hint(path.display().to_string());
+                        }
+                    },
+                );
             },
         );
     }
@@ -389,9 +410,9 @@ fn header(
             palette.ink,
         );
         let subtitle = if paths.len() == 1 {
-            "1 image from Library".into()
+            "1 image selected".into()
         } else {
-            format!("{} images from Library", paths.len())
+            format!("{} images selected", paths.len())
         };
         clipped_label(
             ui,
@@ -628,7 +649,7 @@ fn review(ui: &mut Ui, library: &mut LibraryPanel, paths: &[PathBuf], destinatio
         .album_summary(destination)
         .map(|s| capture_count(s.captures))
         .unwrap_or_default();
-    for (x, title, detail) in [(left, "Library", selected), (right, &target, count)] {
+    for (x, title, detail) in [(left, "Images", selected), (right, &target, count)] {
         for (dy, text, font, color) in [
             (91., title, 14., p.ink),
             (
@@ -671,11 +692,9 @@ fn review(ui: &mut Ui, library: &mut LibraryPanel, paths: &[PathBuf], destinatio
         "Trash"
     };
     let line = if n == 1 {
-        format!(
-            "The project stays editable in the album. The separate Library file goes to {trash}."
-        )
+        format!("The project stays editable in the album. The standalone file goes to {trash}.")
     } else {
-        format!("Projects stay editable in the album. The separate Library files go to {trash}.")
+        format!("Projects stay editable in the album. The standalone files go to {trash}.")
     };
     for (icon, text) in [
         (Icon::Layers, line.as_str()),
@@ -768,6 +787,8 @@ mod tests {
                     .collect();
                 for label in if reviewing {
                     vec!["Back", "Cancel", "Move image"]
+                } else if size.x >= 480. {
+                    vec!["Search albums", "New album", "Cancel", "Review move"]
                 } else {
                     vec!["Search albums", "Cancel", "Review move"]
                 } {

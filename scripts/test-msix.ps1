@@ -33,6 +33,7 @@ try {
     if (-not $package) { throw 'XML escaping validation did not produce a package.' }
     $info = Get-Content ($package.FullName + '.json') -Raw | ConvertFrom-Json
     if ($info.displayName -cne 'Bediz (QA) <Test>' -or $info.publisherDisplayName -cne 'QA Gökçöl & Co') { throw 'Display-name escaping did not round-trip.' }
+    if ($info.packageDisplayName -cne 'Bediz – Screenshot & Screen Recorder') { throw 'The reserved Store title did not round-trip.' }
     $expectedVersion = (Get-Content (Join-Path $PSScriptRoot '../packaging/windows/msix/version.txt') -Raw).Trim()
     $expectedAppVersion = (Select-String -Path (Join-Path $PSScriptRoot '../Cargo.toml') -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
     if ($info.version -cne $expectedVersion -or $info.appVersion -cne $expectedAppVersion) { throw 'Public app version or Store package version does not match its source.' }

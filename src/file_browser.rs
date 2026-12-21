@@ -4,6 +4,14 @@ use crate::dialogs::{self, Dialog};
 use crate::library_files::{self, Operation, Outcome};
 use crate::library_panel::{MovePicker, PickerAction};
 
+pub(super) struct NewMoveAlbum {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) picker: MovePicker,
+    pub(super) name: String,
+    pub(super) layout: crate::album::Layout,
+    pub(super) error: Option<String>,
+}
+
 pub(super) enum FileDialog {
     ImportNotes(Vec<String>),
     Storage,
@@ -19,6 +27,7 @@ pub(super) enum FileDialog {
         paths: Vec<PathBuf>,
         picker: MovePicker,
     },
+    NewMoveAlbum(Box<NewMoveAlbum>),
     MoveToLibrary {
         album: PathBuf,
         ids: std::collections::BTreeSet<u64>,
@@ -377,27 +386,43 @@ impl MyImageApp {
         let mut storage_change = None;
         let mut album_details = None;
         let mut move_to_library = false;
-        let (title, icon) = match &mut dialog {
+        let (title, icon) = match dialog {
             FileDialog::ImportNotes(_) => ("Snagit import notes".to_owned(), Icon::Info),
             FileDialog::Storage => ("Storage folder".to_owned(), Icon::OpenProject),
             FileDialog::ChangeStorage { .. } => {
                 ("Change storage folder".to_owned(), Icon::OpenProject)
             }
-            FileDialog::Trash { paths, .. } => (
+            FileDialog::Trash { ref paths, .. } => (
                 format!("Move {} file(s) to Trash?", paths.len()),
                 Icon::Trash,
             ),
-            FileDialog::MoveToAlbum { paths, picker } => {
-                match picker.show(ctx, &mut self.library, &self.settings, paths) {
+            FileDialog::NewMoveAlbum(draft) => {
+                self.new_move_album_ui(ctx, draft);
+                return;
+            }
+            FileDialog::MoveToAlbum { paths, mut picker } => {
+                match picker.show(ctx, &mut self.library, &self.settings, &paths) {
                     PickerAction::Cancel => {}
-                    PickerAction::Confirm(path) => {
-                        self.move_library_projects(ctx, path, std::mem::take(paths));
+                    PickerAction::NewAlbum(name) => {
+                        self.file_dialog = Some(FileDialog::NewMoveAlbum(Box::new(NewMoveAlbum {
+                            paths,
+                            picker,
+                            name,
+                            layout: Default::default(),
+                            error: None,
+                        })));
+                        ctx.request_repaint();
                     }
-                    PickerAction::KeepOpen => self.file_dialog = Some(dialog),
+                    PickerAction::Confirm(path) => {
+                        self.move_library_projects(ctx, path, paths);
+                    }
+                    PickerAction::KeepOpen => {
+                        self.file_dialog = Some(FileDialog::MoveToAlbum { paths, picker })
+                    }
                 }
                 return;
             }
-            FileDialog::MoveToLibrary { ids, .. } => (
+            FileDialog::MoveToLibrary { ref ids, .. } => (
                 if ids.len() == 1 {
                     "Move this image to Library?".to_owned()
                 } else {
@@ -485,7 +510,7 @@ impl MyImageApp {
                         }
                     });
                 }
-                FileDialog::MoveToAlbum { .. } => unreachable!("handled by the cover gallery"),
+                FileDialog::MoveToAlbum { .. } | FileDialog::NewMoveAlbum(_) => unreachable!("handled by the cover gallery"),
                 FileDialog::MoveToLibrary { album, ids } => {
                     let valid = self.albums.review_move_to_library(ui, album, ids);
                     let label = if ids.len() == 1 {
@@ -754,6 +779,86 @@ mod tests {
         );
         assert!(app.file_dialog.is_none());
         assert_eq!(album::Reader::open(&path).unwrap().album.captures(), 1);
+    }
+
+    #[test]
+    fn new_album_keeps_selection_and_waits_for_move_confirmation() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.output_dir = directory.path().to_owned();
+        let sources: Vec<_> = (0..2)
+            .map(|_| {
+                crate::project_store::capture(
+                    Arc::new(image::RgbaImage::new(64, 48)),
+                    directory.path(),
+                    chrono::Local::now(),
+                )
+                .unwrap()
+            })
+            .collect();
+        app.library_action(&ctx, LibraryAction::MoveToAlbum(sources.clone()));
+        click(&mut app, &ctx, "New album");
+        click(&mut app, &ctx, "Back");
+        let folder = directory.path().join("Albums");
+        assert!(!folder.exists());
+        click(&mut app, &ctx, "New album");
+        click(&mut app, &ctx, "Untitled album");
+        frame(&mut app, &ctx, vec![egui::Event::Text("Research".into())]);
+        click(&mut app, &ctx, "Storyboard");
+        click(&mut app, &ctx, "Create album");
+        let WorkEvent::Album(event) = app.work_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("Expected the album creation worker");
+        };
+        app.album_event(&ctx, event);
+        frame(&mut app, &ctx, vec![]);
+        let Some(FileDialog::MoveToAlbum { paths, picker }) = &app.file_dialog else {
+            panic!("Expected the move confirmation");
+        };
+        assert_eq!(paths, &sources);
+        assert!(picker.reviewing && !app.busy);
+        let path = picker.destination.clone().unwrap();
+        assert_eq!(path.parent(), Some(folder.as_path()));
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.file_dialog.is_none() && !app.busy);
+        assert!(sources.iter().all(|source| source.exists()));
+        let saved = crate::album::Reader::open(&path).unwrap().album;
+        assert_eq!(saved.title, "Research");
+        assert_eq!(saved.layout, crate::album::Layout::Storyboard);
+        assert_eq!(saved.captures(), 0);
+    }
+
+    #[test]
+    fn new_album_creation_error_preserves_search_name_template_and_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.output_dir = directory.path().to_owned();
+        std::fs::write(directory.path().join("Albums"), b"not a directory").unwrap();
+        let sources = vec![directory.path().join("Draft.myimage")];
+        app.library_action(&ctx, LibraryAction::MoveToAlbum(sources.clone()));
+        click(&mut app, &ctx, "Search albums");
+        frame(&mut app, &ctx, vec![egui::Event::Text("Project A".into())]);
+        click(&mut app, &ctx, "New album");
+        click(&mut app, &ctx, "Comparison");
+        click(&mut app, &ctx, "Create album");
+        let WorkEvent::Album(event) = app.work_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("Expected the album creation worker");
+        };
+        app.album_event(&ctx, event);
+        let Some(FileDialog::NewMoveAlbum(draft)) = &app.file_dialog else {
+            panic!("Expected the creation form to stay open");
+        };
+        assert!(draft.error.is_some() && !app.busy);
+        assert_eq!(draft.name, "Project A");
+        assert_eq!(draft.layout, crate::album::Layout::Comparison);
+        assert_eq!(draft.paths, sources);
+        click(&mut app, &ctx, "Back");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { paths, .. }) if paths == &sources)
+        );
     }
 
     #[test]

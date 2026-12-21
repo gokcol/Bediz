@@ -1,5 +1,5 @@
 //! On-demand, local search. Only visible flattened pixels reach OCR.
-//! The worker returns matches and small fingerprints, never a full text index.
+//! Normalized search text is bounded, session-only and can be cleared in Settings.
 use super::*;
 #[path = "discovery/cards.rs"]
 mod cards;
@@ -25,7 +25,7 @@ struct Item {
 impl Item {
     fn pixels(&self) -> Result<RgbaImage, String> {
         match self.entry {
-            Some(id) => render::flatten(&album::Reader::open(&self.path)?.document(id)?),
+            Some(id) => render::flatten_owned(album::Reader::open(&self.path)?.document(id)?),
             None => library::visible_pixels(&self.path),
         }
     }
@@ -79,6 +79,7 @@ impl Fingerprint {
 // identity, since a single album contains many independent images.
 type CacheKey = (PathBuf, Option<u64>);
 type FileVersion = crate::image_loading::FileVersion;
+type TextIndex = crate::session_cache::Cache<String, 4096, { 4 * 1024 * 1024 }>;
 const MAX_FINGERPRINTS: usize = 4096;
 
 #[derive(Default)]
@@ -168,11 +169,14 @@ struct Snippet {
 impl Snippet {
     // Keep a short context only. Never slice the original OCR text at
     // offsets from the folded string, which may have a different byte count.
+    #[cfg(test)]
     fn find(text: &str, query: &str) -> Option<Self> {
+        Self::in_index(&fold(text), query)
+    }
+    fn in_index(text: &str, query: &str) -> Option<Self> {
         if query.is_empty() {
             return None;
         }
-        let text = fold(text);
         let (prefix, suffix) = text.split_once(query)?;
         let start = prefix.char_indices().rev().nth(13).map_or(0, |(i, _)| i);
         let end = suffix
@@ -417,6 +421,7 @@ pub(super) struct Search {
     view: GalleryView,
     previews: Option<cards::Previews>,
     fingerprints: Arc<std::sync::Mutex<Fingerprints>>,
+    index: Arc<std::sync::Mutex<TextIndex>>,
 }
 impl Drop for Search {
     fn drop(&mut self) {
@@ -424,10 +429,33 @@ impl Drop for Search {
     }
 }
 impl Search {
+    pub(super) fn index_settings(&mut self, ui: &mut egui::Ui) {
+        let count = self.index.lock().unwrap_or_else(|e| e.into_inner()).len();
+        ui.horizontal_wrapped(|ui| {
+            let count_text = match count {
+                0 => "No indexed captures".to_owned(),
+                1 => "1 indexed capture".to_owned(),
+                n => format!("{n} indexed captures"),
+            };
+            ui.weak(count_text);
+            ui.add_enabled_ui(count != 0, |ui| {
+                if dialogs::secondary(ui, "Clear search index", Icon::Trash).clicked() {
+                    self.clear_index();
+                }
+            });
+        });
+        ui.small("Search reuses text from unchanged captures in memory until you clear it or quit Bediz.");
+    }
+    pub(super) fn clear_index(&mut self) {
+        // Swap ownership so an older, canceled OCR job cannot repopulate this index.
+        self.index = Default::default();
+    }
     fn reset(&mut self) {
         let fingerprints = self.fingerprints.clone();
+        let index = self.index.clone();
         *self = Self::default();
         self.fingerprints = fingerprints;
+        self.index = index;
     }
     pub fn begin(&mut self, duplicates: bool) {
         self.reset();
@@ -457,6 +485,7 @@ impl Search {
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         let query = (!self.duplicates).then(|| fold(&self.query));
+        let index = self.index.clone();
         let fingerprints = self.fingerprints.clone();
         std::thread::spawn(move || {
             let entries = match items(root, albums, current, &tx, &cancel) {
@@ -475,13 +504,19 @@ impl Search {
                     break;
                 }
                 let result = if let Some(query) = &query {
-                    item.pixels().and_then(|pixels| {
-                        let text = crate::ocr::recognize_cancellable(pixels, cancel.clone())?;
-                        Ok(Snippet::find(&text, query).map(|snippet| Hit {
+                    TextIndex::get_or_build(&index, &item.path, item.entry, || {
+                        let text =
+                            crate::ocr::recognize_cancellable(item.pixels()?, cancel.clone())?;
+                        let normalized = fold(&text);
+                        let cost = normalized.capacity();
+                        Ok((normalized, cost))
+                    })
+                    .map(|text| {
+                        Snippet::in_index(&text, query).map(|snippet| Hit {
                             item,
                             paired: None,
                             snippet: Some(snippet),
-                        }))
+                        })
                     })
                 } else {
                     // Avoid evicting every earlier result on each sequential
@@ -734,7 +769,9 @@ impl MyImageApp {
                     if state.view == GalleryView::Grid {
                         state
                             .previews
-                            .get_or_insert_with(|| cards::Previews::new(ctx))
+                            .get_or_insert_with(|| {
+                                cards::Previews::new(ctx, self.library.thumbnails.clone())
+                            })
                             .poll(ctx);
                     } else {
                         state.previews = None;
@@ -786,6 +823,37 @@ impl MyImageApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeat_search_reuses_text_and_clear_detaches_inflight_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.myimage");
+        let mut search = Search::default();
+        // A cache miss on this fixture would fail before reaching system OCR.
+        std::fs::write(&path, b"fixture").unwrap();
+        TextIndex::get_or_build(&search.index, &path, None, || {
+            Ok(("annual report".to_owned(), 13))
+        })
+        .unwrap();
+        for query in ["Annual", "report"] {
+            search.begin(false);
+            search.query = query.to_string();
+            search.start(dir.path().to_path_buf(), false, None);
+            let ctx = egui::Context::default();
+            let start = std::time::Instant::now();
+            while search.pending.is_some() {
+                search.poll(&ctx);
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::yield_now();
+            }
+            assert_eq!(search.hits.len(), 1, "{:?}", search.error);
+            search.reset();
+        }
+        let previous = search.index.clone();
+        search.clear_index();
+        assert_eq!(previous.lock().unwrap().len(), 1);
+        assert_eq!(search.index.lock().unwrap().len(), 0);
+    }
+
     #[test]
     fn fingerprint_cache_survives_search_dialog_and_invalidates_changed_projects() {
         let dir = tempfile::tempdir().unwrap();

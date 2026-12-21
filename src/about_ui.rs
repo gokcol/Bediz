@@ -2,6 +2,75 @@
 use super::*;
 use egui::{Align, Align2, FontId, Frame, RichText, Sense};
 
+const GITHUB_URL: &str = "https://github.com/gokcol/Bediz";
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_review_url(id: Option<&str>) -> Option<String> {
+    let id = id?.trim();
+    if !id.bytes().all(|b| b.is_ascii_digit()) || id.parse::<u64>().ok()? == 0 {
+        return None;
+    }
+    Some(format!(
+        "https://apps.apple.com/app/id{id}?action=write-review"
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn open_store_review(ctx: &egui::Context) {
+    use windows::{
+        Win32::UI::{
+            Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+        core::w,
+    };
+    // egui's web links launch a browser. Ask Windows to handle the Store protocol directly.
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: w!("ms-windows-store://review/?ProductId=9PL3HWB23J38"),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: The request is initialized and both strings are static and NUL-terminated.
+    if unsafe { ShellExecuteExW(&mut request) }.is_err() {
+        ctx.open_url(egui::OpenUrl::new_tab(crate::updates::STORE_URL));
+    }
+}
+
+// Keep this inside the existing information dialogs. No startup prompt, tracking or
+// external request unless the user chooses a link.
+pub(super) fn review_links(ui: &mut egui::Ui) {
+    let p = appearance::palette(ui.ctx());
+    ui.horizontal(|ui| {
+        let (star, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+        appearance::icon(ui.painter(), star.center(), Icon::Favorite, p.accent, 17.);
+        ui.label(
+            RichText::new("Help others discover Bediz")
+                .size(13.)
+                .strong()
+                .color(p.ink),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.;
+        ui.spacing_mut().interact_size.y = 28.;
+        ui.hyperlink_to(RichText::new("Star on GitHub").size(13.), GITHUB_URL);
+        #[cfg(target_os = "windows")]
+        if ui
+            .link(RichText::new("Rate on Microsoft Store").size(13.))
+            .clicked()
+        {
+            open_store_review(ui.ctx());
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(url) = mac_review_url(option_env!("BEDIZ_MAC_APP_STORE_ID")) {
+            ui.hyperlink_to(RichText::new("Rate on the Mac App Store").size(13.), url);
+        }
+    });
+}
+
 impl MyImageApp {
     pub(super) fn can_open_information(&self) -> bool {
         !self.quitting
@@ -67,6 +136,8 @@ impl MyImageApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(width);
+                // Size against the viewport even on the first centered layout pass.
+                ui.set_max_height(body_height + 64.);
                 ui.spacing_mut().item_spacing = Vec2::new(8., 8.);
                 egui::ScrollArea::vertical()
                     .id_salt("about-body")
@@ -75,11 +146,22 @@ impl MyImageApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {
-                            ui.add_space(12.);
-                            ui.add(egui::Image::new(&self.app_icon).fit_to_exact_size(Vec2::splat(80.)));
-                            ui.add_space(12.);
-                            ui.label(RichText::new(crate::branding::NAME).size(32.).strong().color(palette.ink));
-                            ui.label(RichText::new("Previously SkyImage and MyImage").size(15.).color(palette.muted));
+                            ui.add(
+                                egui::Image::new(&self.app_icon)
+                                    .fit_to_exact_size(Vec2::splat(80.)),
+                            );
+                            ui.add_space(4.);
+                            ui.label(
+                                RichText::new(crate::branding::NAME)
+                                    .size(32.)
+                                    .strong()
+                                    .color(palette.ink),
+                            );
+                            ui.label(
+                                RichText::new("Previously SkyImage and MyImage")
+                                    .size(15.)
+                                    .color(palette.muted),
+                            );
                             ui.add_space(10.);
                             let notes = crate::updates::notes();
                             Frame::new()
@@ -87,32 +169,58 @@ impl MyImageApp {
                                 .corner_radius(12)
                                 .inner_margin(egui::Margin::symmetric(12, 5))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(format!("Version {} · Build {}", notes.version, notes.build)).size(12.).color(palette.accent));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Version {} · Build {}",
+                                            notes.version, notes.build
+                                        ))
+                                        .size(12.)
+                                        .color(palette.accent),
+                                    );
                                 });
-                            ui.add_space(16.);
-                            ui.label(RichText::new("Developed by Orhan Gökçöl").size(14.).strong().color(palette.ink));
-                            ui.add_space(18.);
+                            ui.add_space(6.);
+                            ui.label(
+                                RichText::new("Developed by Orhan Gökçöl")
+                                    .size(14.)
+                                    .strong()
+                                    .color(palette.ink),
+                            );
+                            ui.add_space(8.);
                         });
                         if ui.available_width() >= 360. {
                             ui.columns(2, |columns| {
-                                show_notes = about_action(&mut columns[0], "What's New", Icon::Info).clicked();
-                                check = about_action(&mut columns[1], "Check for Updates…", Icon::Refresh).clicked();
+                                show_notes =
+                                    about_action(&mut columns[0], "What's New", Icon::Info)
+                                        .clicked();
+                                check = about_action(
+                                    &mut columns[1],
+                                    "Check for Updates…",
+                                    Icon::Refresh,
+                                )
+                                .clicked();
                             });
                         } else {
                             show_notes = about_action(ui, "What's New", Icon::Info).clicked();
                             check = about_action(ui, "Check for Updates…", Icon::Refresh).clicked();
                         }
-                        ui.add_space(18.);
+                        ui.add_space(8.);
                         ui.separator();
                         ui.add_space(12.);
-                        ui.label(RichText::new(format!("{} makes everyday screen capture and visual communication easier. Capture, annotate and keep your work editable — your images and projects stay on your device.", crate::branding::NAME)).size(12.).color(palette.muted));
+                        review_links(ui);
+                        ui.label(
+                            RichText::new("Your images and projects stay on your device.")
+                                .size(12.)
+                                .color(palette.muted),
+                        );
                         ui.add_space(8.);
                     });
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
-                    ui.hyperlink_to("GitHub", "https://github.com/gokcol/Bediz");
                     ui.hyperlink_to("Support", "mailto:orhan.gokcol@hotmail.com");
-                    ui.hyperlink_to("Privacy", "https://github.com/gokcol/Bediz/blob/main/PRIVACY.md");
+                    ui.hyperlink_to(
+                        "Privacy",
+                        "https://github.com/gokcol/Bediz/blob/main/PRIVACY.md",
+                    );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         close = dialogs::primary(ui, "Close", Icon::Close).clicked();
                     });
@@ -168,6 +276,61 @@ fn about_action(ui: &mut egui::Ui, label: &str, icon: Icon) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_review_requires_a_numeric_listing_id() {
+        for id in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("com.myimage.app"),
+            Some("123?ref=bad"),
+        ] {
+            assert_eq!(mac_review_url(id), None);
+        }
+        assert_eq!(
+            mac_review_url(Some("1234567890")).as_deref(),
+            Some("https://apps.apple.com/app/id1234567890?action=write-review")
+        );
+    }
+
+    #[test]
+    fn github_invitation_opens_only_on_click() {
+        let ctx = egui::Context::default();
+        let mut click = None;
+        for pass in 0..3 {
+            let mut input = egui::RawInput::default();
+            if let Some(pos) = click {
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: pass == 1,
+                    modifiers: Default::default(),
+                });
+            }
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| review_links(ui));
+            });
+            if pass == 0 {
+                click = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "Star on GitHub" => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                });
+                assert!(click.is_some());
+            }
+            let commands = &output.platform_output.commands;
+            if pass < 2 {
+                assert!(commands.is_empty());
+            } else {
+                assert!(
+                    matches!(commands.as_slice(), [egui::OutputCommand::OpenUrl(url)] if url.url == GITHUB_URL)
+                );
+            }
+        }
+    }
 
     #[test]
     fn top_menu_routes_to_shared_dialogs_and_respects_busy_work() {

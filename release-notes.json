@@ -1,25 +1,21 @@
 {
-  "version": "5.0.0",
-  "build": 244,
-  "store_version": "5.0.1.0",
+  "version": "5.1.0",
+  "build": 251,
+  "store_version": "5.1.0.0",
   "changes": [
-    "Polygon shows a live point count beside Selection. Use the curved arrow to undo the last point or the checkmark to finish once you have at least three points.",
-    "Selection, Layers, Presets and Quick Effects now have matching info icons. Hide all four from any info popup or switch them on or off in Settings → Workspace → Show panel info icons.",
-    "Select keeps your chosen shape and all six controls in Styles when you click outside the canvas.",
-    "The Select panel now fits in two rows. Choose Rectangle, Ellipse, Polygon or Lasso. Hold Shift while drawing an ellipse to make a circle.",
-    "Use the layer checklist with shaped selections. Projects with shaped edits on individual objects need build 240 or later.",
-    "Repeated fills and duplicate searches skip work on unchanged images. Recents checks for missing files in the background.",
-    "Start Step Recorder from Home or Capture. Choose a display and record clicks into a Walkthrough album. Edit each numbered marker, add captions and export a PDF.",
-    "Each step saves the whole display. Pause with the capture shortcut before showing private information. Rapid clicks may be skipped.",
-    "Search visible text in Library projects, all albums or one album. See highlighted matches beside thumbnails or switch to a compact list.",
-    "Sort matches by date, name, folder or album without rescanning. Compare duplicate and similar captures side by side.",
-    "Save up to 24 annotation styles from the Editor star and reuse recent colors across tools.",
-    "Drag images or projects from Recents onto the canvas as image layers. Under Settings → Tools, control canvas expansion, preview transparent areas against a color and assign tool shortcuts.",
-    "Choose a Save As preset for email, presentations, documents or the web.",
-    "Double-click a template in Home → Create to use its current settings."
+    "Arrowheads, circles and diamonds stay attached when you drag a curve into a tight bend. Elbow arrows keep their bend handle on the line.",
+    "Dock taps follow the tool you touched, even if your mouse pointer moves back to a different tool.",
+    "Open More tools → Toolbar options to switch styles and customize any toolbar. Drag the More tools button to move Magnetic Dock or Floating Dock.",
+    "Move images to an album directly from Recents. Create a new album from the picker in Recents or Library and review the move before confirming.",
+    "Create shows illustrated templates with a live preview. Double-click to start with the current settings.",
+    "Repeat searches reuse text from unchanged captures in memory. Clear it in Settings → Library.",
+    "Library and Recents reuse small previews. The Albums tab reuses its sorted list while you browse.",
+    "Bediz releases inactive previews and preloaded images when you leave the workspace.",
+    "Find in captures now uses the magnifying glass. Commands has its own keyboard icon.",
+    "Home, Capture, Recents, album badges, editor tools and dialogs have clearer controls and more consistent spacing."
   ],
   "macos": [
-    "Bediz processes high-resolution screenshots faster.",
+    "Bediz returns unused memory after large batches of thumbnail previews.",
     "Press Command+K to search for commands and editor tools."
   ],
   "windows": [

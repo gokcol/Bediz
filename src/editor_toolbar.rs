@@ -6,6 +6,15 @@ use crate::storage::EditorDock;
 #[path = "editor_dock.rs"]
 pub(super) mod dock;
 
+// The first pointer delta on a touchscreen can be the distance from the
+// parked mouse to the contact. Only drag the list after the press frame.
+fn toolbar_scroll(ui: &egui::Ui) -> egui::ScrollArea {
+    egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource {
+        drag: !ui.input(|i| i.pointer.primary_pressed()),
+        ..Default::default()
+    })
+}
+
 const SELECT_HINT: &str =
     "Click an object · Drag to select pixels · Choose the outline in Properties";
 
@@ -189,7 +198,13 @@ fn paint_menu_row(ui: &egui::Ui, rect: Rect, response: &egui::Response, selected
     }
 }
 
-fn tool_menu_row(ui: &mut egui::Ui, tool: Tool, label: &str, hint: &str, selected: bool) -> bool {
+fn tool_menu_row(
+    ui: &mut egui::Ui,
+    tool: Tool,
+    label: &str,
+    hint: &str,
+    selected: bool,
+) -> egui::Response {
     let height = if ui.ctx().content_rect().height() < 720. {
         22.
     } else {
@@ -220,9 +235,7 @@ fn tool_menu_row(ui: &mut egui::Ui, tool: Tool, label: &str, hint: &str, selecte
         egui::FontId::proportional(13.),
         appearance::palette(ui.ctx()).ink,
     );
-    response
-        .hover_hint_ui(|ui| show_tool_hint(ui, tool, hint, selected))
-        .clicked()
+    response.hover_hint_ui(|ui| show_tool_hint(ui, tool, hint, selected))
 }
 
 impl EditorState {
@@ -393,6 +406,30 @@ impl EditorState {
                 .unwrap_or(usize::MAX)
         });
     }
+    fn set_tool_pinned(&mut self, label: &str, pinned: bool) {
+        if self.toolbar_pins.iter().any(|pin| pin == label) == pinned {
+            return;
+        }
+        if self.toolbar_order.is_empty() {
+            self.set_toolbar_order(Vec::new());
+        }
+        if pinned {
+            self.toolbar_pins.push(label.into());
+            self.sort_toolbar_pins();
+        } else {
+            self.toolbar_pins.retain(|pin| pin != label);
+            // An unpinned active tool should disappear immediately, even on
+            // docks that temporarily show the tool selected from More.
+            if self.tools().iter().any(|&(tool, name, _)| {
+                name == label
+                    && (tool == self.tool || (tool == Tool::Area && self.tool == Tool::Select))
+            }) {
+                self.dock.suppress_preview_for = Some(self.tool);
+            }
+        }
+        self.toolbar_changed = true;
+    }
+
     fn move_toolbar_tool(&mut self, label: &str, earlier: bool) {
         let Some(index) = self.toolbar_order.iter().position(|n| n == label) else {
             return;
@@ -411,6 +448,13 @@ impl EditorState {
     pub fn take_toolbar_change(&mut self) -> Option<(Vec<String>, Vec<String>)> {
         std::mem::take(&mut self.toolbar_changed)
             .then(|| (self.toolbar_pins.clone(), self.toolbar_order.clone()))
+    }
+    pub(crate) fn sync_frame_toolbar(&mut self, frame: &mut Self) {
+        if let Some((pins, order)) = frame.take_toolbar_change() {
+            self.toolbar_pins = pins;
+            self.toolbar_order = order;
+            self.toolbar_changed = true;
+        }
     }
     // Only explicit toolbar clicks toggle a tool. Commands such as applying
     // a sampled color must still be able to activate a tool unconditionally.
@@ -522,7 +566,7 @@ impl EditorState {
         mode: EditorDock,
         position: dock::Placement,
     ) {
-        self.dock.prepare(mode, position, ui.is_enabled());
+        self.dock.prepare(ui, mode, position);
         if mode != EditorDock::Classic {
             return;
         }
@@ -547,14 +591,18 @@ impl EditorState {
                             .fill(p.surface)
                             .inner_margin(egui::Margin::symmetric(8, 5)),
                     )
-                    .show_inside(ui, |ui| ui.horizontal(|ui| draw(ui)));
+                    .show_inside(ui, |ui| {
+                        ui.horizontal(&mut draw);
+                    });
             }
             WorkspaceStyle::Linen => {
                 egui::SidePanel::left("linen-tools")
                     .resizable(false)
                     .exact_width(52.)
                     .frame(egui::Frame::NONE.fill(p.surface).inner_margin(7))
-                    .show_inside(ui, |ui| ui.vertical_centered(|ui| draw(ui)));
+                    .show_inside(ui, |ui| {
+                        ui.vertical_centered(&mut draw);
+                    });
             }
             WorkspaceStyle::NightStudio => {
                 egui::TopBottomPanel::bottom("night-tools")
@@ -588,7 +636,7 @@ impl EditorState {
                             egui::UiBuilder::new()
                                 .max_rect(dock.shrink2(Vec2::new(8., 6.)))
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                            |ui| draw(ui),
+                            draw,
                         );
                     });
             }
@@ -629,7 +677,7 @@ impl EditorState {
         // hidden pin, even after resizing the window or changing interface size.
         let step = side + gap;
         let capacity = ((extent + gap) / step).floor() as usize;
-        let capacity = dock.map_or(capacity.saturating_sub(2), |d| d.pins);
+        let capacity = dock.map_or(capacity.saturating_sub(2), |d| d.capacity);
         let mut visible: Vec<_> = self
             .toolbar_pins
             .iter()
@@ -643,10 +691,14 @@ impl EditorState {
         }
         let editing = self.text_dialog.is_some();
         let active = self.tool;
+        if self.dock.suppress_preview_for != Some(active) {
+            self.dock.suppress_preview_for = None;
+        }
         let selected = |tool| tool == active || (tool == Tool::Area && active == Tool::Select);
         // Keep a tool chosen from More in reach, including Text while editing.
         // This only changes the last visible slot, never the saved pin order.
         if dock.is_some()
+            && (editing || self.dock.suppress_preview_for.is_none())
             && !visible.iter().any(|(t, _, _)| selected(*t))
             && let Some(&entry) = tools.iter().find(|(t, _, _)| selected(*t))
             && let Some(last) = visible.last_mut()
@@ -654,7 +706,7 @@ impl EditorState {
             *last = entry;
         }
         for &(tool, label, hint) in &visible {
-            if ui
+            let response = ui
                 .add_enabled(!editing || selected(tool), |ui: &mut egui::Ui| {
                     tool_button(ui, tool, label, selected(tool), size, dock.is_some())
                 })
@@ -663,20 +715,30 @@ impl EditorState {
                         ui.strong(label);
                     }
                     show_tool_hint(ui, tool, hint, selected(tool));
-                })
-                .clicked()
-            {
+                });
+            if self.dock.clicked(&response) {
                 self.click_toolbar_tool(tool, document, history);
+                ui.ctx().request_repaint();
             }
         }
         let hidden_active = !visible.iter().any(|(t, _, _)| selected(*t));
         if editing && !hidden_active {
             ui.disable();
         }
-        let (rect, overflow) = ui.allocate_exact_size(size, Sense::click());
+        let movable = dock.filter(|_| self.dock.movable() && !editing);
+        let sense = if movable.is_some() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let (rect, overflow) = ui.allocate_exact_size(size, sense);
         overflow.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More tools")
         });
+        if let Some(layout) = movable {
+            self.dock
+                .move_from_more(ui, &overflow, layout, self.toolbar_pins.len());
+        }
         let popup_open =
             egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&overflow));
         let (center, ink) = tool_face(
@@ -692,12 +754,19 @@ impl EditorState {
             ui.painter()
                 .circle_filled(center + Vec2::new(offset, 0.), 1.65, ink);
         }
+        let cursor = if overflow.dragged_by(PointerButton::Primary) {
+            CursorIcon::Grabbing
+        } else {
+            CursorIcon::PointingHand
+        };
         let overflow = overflow
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_and_drag_cursor(cursor)
             .hover_hint(if editing {
                 "Finish editing and return to Select"
+            } else if movable.is_some() {
+                "More tools and toolbar options · Drag to move the dock"
             } else {
-                "More tools · Customize toolbar"
+                "More tools and toolbar options"
             });
         let align = dock.map_or_else(
             || match style {
@@ -707,45 +776,55 @@ impl EditorState {
             },
             |d| d.popup_align(),
         );
-        egui::Popup::menu(&overflow).align(align).show(|ui| {
-            ui.set_width(206.);
-            ui.spacing_mut().item_spacing.y = 1.;
-            egui::ScrollArea::vertical()
-                .id_salt("additional-tools")
-                .max_height((ui.ctx().content_rect().height() - 108.).clamp(100., 680.))
-                .show(ui, |ui| {
-                    if !self.locked_reference && !editing {
-                        let target = if self.can_rotate_region() {
-                            rotation_ui::Target::Region
-                        } else {
-                            rotation_ui::Target::Canvas
-                        };
-                        self.rotation_menu_item(ui, document, target);
-                    }
-                    for &(tool, label, hint) in &tools {
-                        if (editing && !selected(tool))
-                            || visible.iter().any(|(t, _, _)| *t == tool)
-                        {
-                            continue;
+        let mut show_options = false;
+        egui::Popup::menu(&overflow)
+            .open_memory(self.dock.clicked(&overflow).then_some((!popup_open).into()))
+            .align(align)
+            .show(|ui| {
+                ui.set_width(206.);
+                ui.set_max_height((ui.ctx().content_rect().height() - 32.).max(100.));
+                ui.spacing_mut().item_spacing.y = 1.;
+                let reserve = if editing { 32. } else { 86. };
+                toolbar_scroll(ui)
+                    .id_salt("additional-tools")
+                    .max_height((ui.ctx().content_rect().height() - reserve).clamp(72., 680.))
+                    .show(ui, |ui| {
+                        if !self.locked_reference && !editing {
+                            let target = if self.can_rotate_region() {
+                                rotation_ui::Target::Region
+                            } else {
+                                rotation_ui::Target::Canvas
+                            };
+                            self.rotation_menu_item(ui, document, target);
                         }
-                        if tool_menu_row(ui, tool, label, hint, selected(tool)) {
-                            self.click_toolbar_tool(tool, document, history);
-                            ui.close();
+                        for &(tool, label, hint) in &tools {
+                            if (editing && !selected(tool))
+                                || visible.iter().any(|(t, _, _)| *t == tool)
+                            {
+                                continue;
+                            }
+                            let response = tool_menu_row(ui, tool, label, hint, selected(tool));
+                            if self.dock.clicked(&response) {
+                                self.click_toolbar_tool(tool, document, history);
+                                ui.ctx().request_repaint();
+                                ui.close();
+                            }
                         }
+                    });
+                if !editing {
+                    ui.separator();
+                    if self.dock.clicked(
+                        &dock::menu_item(ui, "Toolbar options…", DialogIcon::Settings)
+                            .hover_hint("Change style, add or remove tools"),
+                    ) {
+                        show_options = true;
+                        ui.close();
                     }
-                });
-            if editing {
-                return;
-            }
-            ui.separator();
-            if ui
-                .button(egui::RichText::new("Customize toolbar…").size(13.))
-                .clicked()
-            {
-                self.toolbar_customizer = true;
-                ui.close();
-            }
-        });
+                }
+            });
+        if !editing {
+            self.toolbar_options(ui, rect, vertical, show_options);
+        }
         if editing && hidden_active {
             ui.disable();
         }
@@ -766,7 +845,7 @@ impl EditorState {
         } else {
             inspector_panel::toggle_button(ui, self.inspector.preferences.expanded, property_size)
         };
-        if properties.clicked() {
+        if self.dock.clicked(&properties) {
             self.finish_properties(document, history);
             if self.inspector.preferences.expanded {
                 self.rotation = None;
@@ -796,7 +875,7 @@ impl EditorState {
         let mut open = true;
         Dialog::new(
             "Customize toolbar",
-            "Reorder any tool. Check the ones to show on the ribbon.",
+            "Check tools to add them. Uncheck to move them to More tools.",
             DialogIcon::Settings,
             350.,
         )
@@ -807,68 +886,64 @@ impl EditorState {
             ui.spacing_mut().item_spacing = egui::vec2(5., 3.);
             ui.spacing_mut().button_padding = egui::vec2(5., 3.);
             ui.spacing_mut().interact_size.y = 25.;
-            egui::ScrollArea::vertical()
-                .max_height(360.)
-                .show(ui, |ui| {
-                    for (tool, label, _) in tools {
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(226., 25.),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.set_min_width(226.);
-                                    let (icon_rect, _) = ui
-                                        .allocate_exact_size(egui::vec2(24., 25.), Sense::hover());
-                                    paint_tool_icon_sized(
-                                        ui.painter(),
-                                        icon_rect.center(),
-                                        tool,
-                                        toolbar_ink(ui.ctx(), tool),
-                                        16.,
-                                    );
-                                    let mut pinned = self.toolbar_pins.iter().any(|p| p == label);
-                                    if crate::appearance::checkbox(
-                                        ui,
-                                        &mut pinned,
-                                        egui::RichText::new(label).size(13.),
-                                    )
-                                    .changed()
-                                    {
-                                        if pinned {
-                                            self.toolbar_pins.push(label.into());
-                                            self.sort_toolbar_pins();
-                                        } else {
-                                            self.toolbar_pins.retain(|p| p != label);
-                                        }
-                                    }
-                                },
-                            );
-                            if let Some(i) = self.toolbar_order.iter().position(|p| p == label) {
-                                for (earlier, enabled, icon) in [
-                                    (true, i > 0, DialogIcon::Up),
-                                    (false, i + 1 < self.toolbar_order.len(), DialogIcon::Down),
-                                ] {
-                                    let action_label = format!(
-                                        "Move {label} {}",
-                                        if earlier { "earlier" } else { "later" }
-                                    );
-                                    if ui
-                                        .add_enabled_ui(enabled, |ui| {
-                                            appearance::icon_button(ui, &action_label, icon)
-                                        })
-                                        .inner
-                                        .clicked()
-                                    {
-                                        self.move_toolbar_tool(label, earlier);
-                                    }
+            toolbar_scroll(ui).max_height(360.).show(ui, |ui| {
+                for (tool, label, _) in tools {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(226., 25.),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(226.);
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(egui::vec2(24., 25.), Sense::hover());
+                                paint_tool_icon_sized(
+                                    ui.painter(),
+                                    icon_rect.center(),
+                                    tool,
+                                    toolbar_ink(ui.ctx(), tool),
+                                    16.,
+                                );
+                                let pinned = self.toolbar_pins.iter().any(|p| p == label);
+                                let mut checked = pinned;
+                                let checkbox = appearance::checkbox(
+                                    ui,
+                                    &mut checked,
+                                    egui::RichText::new(label).size(13.),
+                                );
+                                if self.dock.clicked(&checkbox) {
+                                    self.set_tool_pinned(label, !pinned);
                                 }
-                                ui.weak(format!("{}", i + 1));
+                            },
+                        );
+                        if let Some(i) = self.toolbar_order.iter().position(|p| p == label) {
+                            for (earlier, enabled, icon) in [
+                                (true, i > 0, DialogIcon::Up),
+                                (false, i + 1 < self.toolbar_order.len(), DialogIcon::Down),
+                            ] {
+                                let action_label = format!(
+                                    "Move {label} {}",
+                                    if earlier { "earlier" } else { "later" }
+                                );
+                                let button = ui
+                                    .add_enabled_ui(enabled, |ui| {
+                                        appearance::icon_button(ui, &action_label, icon)
+                                    })
+                                    .inner;
+                                if self.dock.clicked(&button) {
+                                    self.move_toolbar_tool(label, earlier);
+                                }
                             }
-                        });
-                    }
-                });
+                            ui.weak(format!("{}", i + 1));
+                        }
+                    });
+                }
+            });
             ui.separator();
-            if dialogs::secondary(ui, "Restore default toolbar", DialogIcon::Refresh).clicked() {
+            if self.dock.clicked(&dialogs::secondary(
+                ui,
+                "Restore default toolbar",
+                DialogIcon::Refresh,
+            )) {
                 self.toolbar_pins = default_toolbar();
                 self.toolbar_order.clear();
                 self.set_toolbar_order(Vec::new());

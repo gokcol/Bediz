@@ -1,6 +1,10 @@
 use crate::tooltip::TooltipExt as _;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
+#[path = "toolbar_choices.rs"]
+mod toolbar_choices;
+pub(crate) use toolbar_choices::{dock_choices, settings_choice};
+
 #[path = "workspace_style.rs"]
 mod workspace_style;
 pub use workspace_style::{WorkspaceStyle, heading, set_workspace, workspace};
@@ -518,6 +522,7 @@ fn slider_track<N: egui::emath::Numeric>(
 #[derive(Clone, Copy)]
 pub enum Icon {
     Search,
+    Keyboard,
     Effects,
     Fit,
     FourCorners,
@@ -599,6 +604,15 @@ impl TileTone {
         let [top, bottom, badge] =
             colors.map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
         (top, bottom, badge)
+    }
+}
+
+pub(crate) fn floating_shadow(p: Palette) -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 4],
+        blur: 12,
+        spread: 0,
+        color: Color32::from_black_alpha(if p.is_dark() { 88 } else { 38 }),
     }
 }
 
@@ -740,6 +754,20 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
     let r = Rect::from_center_size(center, Vec2::splat(size));
     let point = |x, y| r.min + Vec2::new(x * size, y * size);
     match kind {
+        Icon::Keyboard => {
+            p.rect_stroke(
+                Rect::from_min_max(point(0., 0.13), point(1., 0.87)),
+                3,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            for y in [0.32, 0.50] {
+                for col in 0..5 {
+                    p.circle_filled(point(0.16 + col as f32 * 0.17, y), size * 0.046, color);
+                }
+            }
+            p.line_segment([point(0.26, 0.69), point(0.74, 0.69)], s);
+        }
         #[cfg(target_os = "windows")]
         Icon::Volume => {
             p.add(egui::Shape::closed_line(
@@ -2050,7 +2078,9 @@ fn document_tone(kind: Icon) -> Option<TileTone> {
         Icon::Open => Some(TileTone::Blue),
         Icon::OpenProject | Icon::Save | Icon::SaveAs => Some(TileTone::Clay),
         Icon::Print => Some(TileTone::Slate),
-        Icon::View => Some(TileTone::Teal),
+        Icon::Keyboard => Some(TileTone::Violet),
+        Icon::Favorite => Some(TileTone::Clay),
+        Icon::View | Icon::Search => Some(TileTone::Teal),
         _ => None,
     }
 }

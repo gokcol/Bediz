@@ -56,6 +56,10 @@ pub(super) struct State {
 
 pub(super) enum Event {
     Opened(Result<(PathBuf, Album), String>),
+    CreatedForMove(
+        Box<super::file_browser::NewMoveAlbum>,
+        Result<(PathBuf, Album), String>,
+    ),
     Changed(PathBuf, Result<Album, String>),
     EntryOpened(EditTarget, Result<(Document, String), String>),
     EntrySaved(EditTarget, document::EditState, Result<Album, String>),
@@ -410,7 +414,18 @@ impl MyImageApp {
 
     pub(super) fn can_undo_album_move(&self) -> bool {
         self.albums.undo_move.is_some()
-            && matches!(self.view, View::Library | View::Albums | View::Album)
+            && !self.editing_video_frame()
+            && !self.editor.has_modal()
+            && matches!(
+                self.view,
+                View::Library
+                    | View::Albums
+                    | View::Album
+                    | View::Home
+                    | View::Viewer
+                    | View::Editor
+                    | View::Video
+            )
     }
 
     // The status bar lays out its trailing controls from right to left. Place Undo
@@ -475,6 +490,8 @@ impl MyImageApp {
         if self.busy
             || !self.workspace_unobscured()
             || !self.can_undo_album_move()
+            || self.undo_trash.is_some()
+            || !self.browser_undo_has_priority(ctx)
             || egui::Popup::is_any_open(ctx)
             || ctx
                 .memory(|memory| memory.focused())
@@ -621,6 +638,20 @@ impl MyImageApp {
         }
         self.busy = false;
         match event {
+            Event::CreatedForMove(mut draft, Ok((path, album))) => {
+                self.album_changed(&path, album, None);
+                draft.picker.review_created(path);
+                self.file_dialog = Some(FileDialog::MoveToAlbum {
+                    paths: draft.paths,
+                    picker: draft.picker,
+                });
+                self.status = "Album created".into();
+            }
+            Event::CreatedForMove(mut draft, Err(error)) => {
+                draft.error = Some(error);
+                self.file_dialog = Some(FileDialog::NewMoveAlbum(draft));
+                self.status = "Album could not be created".into();
+            }
             Event::Opened(Ok((path, album))) => {
                 self.albums.validate_undo(&path, &album);
                 self.albums.open = Some(Opened {
@@ -1351,13 +1382,17 @@ mod tests {
 
     #[test]
     fn ctrl_z_and_cmd_z_restore_the_last_album_move_once() {
-        for modifiers in [
-            egui::Modifiers::CTRL,
-            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
+        for (view, modifiers) in [
+            (View::Library, egui::Modifiers::CTRL),
+            (
+                View::Home,
+                egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
+            ),
         ] {
             let storage = tempfile::tempdir().unwrap();
             let ctx = egui::Context::default();
             let (mut app, path, source) = staged_move(&ctx, storage.path());
+            app.view = view;
             let _ = ctx.run(
                 egui::RawInput {
                     events: vec![egui::Event::Key {

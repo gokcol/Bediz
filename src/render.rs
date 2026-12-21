@@ -1125,6 +1125,22 @@ fn annotation_shapes(
     shapes
 }
 
+/// Library workers own the temporary document. Reuse its pixel storage when
+/// the output geometry is unchanged. The regular compositor still applies
+/// every visible annotation, including masks, blur and redaction.
+pub(crate) fn flatten_owned(mut document: Document) -> Result<RgbaImage, String> {
+    if document.geometry != Default::default() {
+        return flatten(&document);
+    }
+    crate::connectors::sync(&mut document);
+    crate::document::validate_document(&document)?;
+    let mut pixels = std::sync::Arc::unwrap_or_clone(document.image);
+    if !document.annotations.is_empty() {
+        composite_annotations(&mut pixels, &document.annotations, [1.0; 2])?;
+    }
+    Ok(pixels)
+}
+
 /// Flatten a copy for export. The original and editable annotations stay intact.
 pub fn flatten(document: &Document) -> Result<RgbaImage, String> {
     let resolved = crate::connectors::resolved(document);

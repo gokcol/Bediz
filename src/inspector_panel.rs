@@ -957,6 +957,9 @@ mod tests {
                             &self.texture,
                             &mut self.preview,
                         );
+                        if let Some(mode) = self.editor.take_dock_mode_change() {
+                            self.dock = mode;
+                        }
                     });
                 },
             )
@@ -1031,6 +1034,40 @@ mod tests {
             self.settle();
         }
 
+        fn open_toolbar_options(&mut self) {
+            self.click("More tools");
+            self.click("Toolbar options…");
+        }
+
+        fn toggle_toolbar_tool(&mut self, label: &str, batched: bool) {
+            let nodes = self
+                .settle()
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes;
+            let rect = nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    (n.role() == egui::accesskit::Role::CheckBox && n.label() == Some(label))
+                        .then(|| n.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing checkbox for {label}"));
+            let at = egui::pos2((rect.x0 + 9.) as f32, ((rect.y0 + rect.y1) * 0.5) as f32);
+            if batched {
+                self.frame(vec![
+                    egui::Event::PointerMoved(at),
+                    pointer(at, true),
+                    pointer(at, false),
+                    egui::Event::PointerMoved(Pos2::ZERO),
+                ]);
+            } else {
+                self.click_canvas(at);
+            }
+            self.settle();
+        }
+
         fn choose_panel(&mut self, panel: Panel) {
             if !self.editor.inspector.preferences.expanded {
                 self.click("Properties");
@@ -1060,6 +1097,482 @@ mod tests {
     }
 
     #[test]
+    fn more_tools_in_every_layout_offers_one_options_menu_and_preserves_tool_order() {
+        for mode in EditorDock::ALL {
+            let mut w = Workspace::new();
+            w.dock = mode;
+            w.editor.set_toolbar_order(Vec::new());
+            let _ = w.editor.take_toolbar_change();
+            let original = w.editor.toolbar_pins.clone();
+            let before = w.document.edit_state();
+            w.click("More tools");
+            let nodes = w.settle().platform_output.accesskit_update.unwrap().nodes;
+            let has = |label| nodes.iter().any(|(_, n)| n.label() == Some(label));
+            assert!(!has("Customize toolbar…") && !has("Toolbar style…"));
+            assert!(!has("Move toolbar"));
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some("Toolbar options…"))
+                    .count(),
+                1,
+                "{mode:?}"
+            );
+            w.click("Toolbar options…");
+            let controls = w.settle().platform_output.accesskit_update.unwrap().nodes;
+            let shown = |label| controls.iter().any(|(_, n)| n.label() == Some(label));
+            assert_eq!(shown("Dock Right"), mode == EditorDock::Magnetic);
+            assert_eq!(
+                shown("Reset position"),
+                matches!(mode, EditorDock::Magnetic | EditorDock::Floating)
+            );
+            w.click("Customize toolbar…");
+            w.toggle_toolbar_tool("Text", false);
+            assert!(!w.editor.toolbar_pins.iter().any(|name| name == "Text"));
+            w.toggle_toolbar_tool("Text", true);
+            assert_eq!(w.editor.toolbar_pins, original, "{mode:?}");
+            w.toggle_toolbar_tool("Connected Arrows", true);
+            let (pins, order) = w.editor.take_toolbar_change().unwrap();
+            assert_eq!(pins.len(), original.len() + 1);
+            assert!(
+                pins.iter()
+                    .filter(|p| *p != "Connected Arrows")
+                    .eq(original.iter())
+            );
+            let mut restored = EditorState::default();
+            restored.set_toolbar(pins.clone(), crate::editor::TOOLBAR_LAYOUT_VERSION);
+            restored.set_toolbar_order(order);
+            assert_eq!(restored.toolbar_pins, pins);
+            w.toggle_toolbar_tool("Arrow", false);
+            w.click("Close dialog");
+            assert!(!w.editor.toolbar_customizer);
+            assert_eq!(w.editor.tool, Tool::Arrow);
+            let controls = w.settle().platform_output.accesskit_update.unwrap().nodes;
+            assert!(!controls.iter().any(|(_, n)| n.label() == Some("Arrow")));
+            w.click("More tools");
+            w.center("Arrow");
+            assert_eq!(w.document.edit_state(), before);
+            assert!(!w.history.can_undo());
+        }
+    }
+
+    #[test]
+    fn swiping_the_customizer_scrolls_without_changing_tools() {
+        let mut w = Workspace::new();
+        w.open_toolbar_options();
+        w.click("Customize toolbar…");
+        let original = w.editor.toolbar_pins.clone();
+        let at = w.center("Connected Arrows");
+        w.frame(vec![egui::Event::PointerMoved(at), pointer(at, true)]);
+        for n in 1..=4 {
+            w.frame(vec![egui::Event::PointerMoved(
+                at - Vec2::Y * (n as f32 * 16.),
+            )]);
+        }
+        w.frame(vec![pointer(at - Vec2::Y * 64., false)]);
+        assert!(w.center("Connected Arrows").y < at.y - 20.);
+        assert_eq!(w.editor.toolbar_pins, original);
+    }
+
+    #[test]
+    fn toolbar_customization_by_touch_preserves_the_video_reference_and_image_tools() {
+        let mut w = Workspace::new();
+        w.dock = EditorDock::Magnetic;
+        w.editor.toolbar_pins.push("Crop".into());
+        w.editor.set_toolbar_order(Vec::new());
+        w.editor.lock_reference();
+        w.open_toolbar_options();
+        w.click("Customize toolbar…");
+        w.toggle_toolbar_tool("Connected Arrows", true);
+        w.click("Close dialog");
+        w.center("Connected Arrows");
+        let mut main = EditorState::default();
+        main.sync_frame_toolbar(&mut w.editor);
+        let (pins, _) = main.take_toolbar_change().unwrap();
+        assert!(pins.iter().any(|p| p == "Connected Arrows"));
+        assert!(pins.iter().any(|p| p == "Crop"));
+        assert!(w.editor.locked_reference);
+        assert_eq!(w.editor.tool, Tool::Arrow);
+        assert!(!w.history.can_undo());
+    }
+
+    #[test]
+    fn toolbar_options_switch_styles_in_each_workspace_without_activating_tools() {
+        for theme in crate::appearance::WorkspaceStyle::ALL {
+            let mut w = Workspace::new();
+            crate::appearance::set_workspace(&w.ctx, theme, Default::default());
+            let pins = w.editor.toolbar_pins.clone();
+            let before = w.document.edit_state();
+            for mode in EditorDock::ALL {
+                w.open_toolbar_options();
+                for style in EditorDock::ALL {
+                    let center = w.center(style.label());
+                    assert!(Rect::from_min_size(Pos2::ZERO, w.size).contains(center));
+                }
+                w.click(mode.label());
+                assert_eq!(w.dock, mode, "{theme:?}");
+                assert!(!egui::Popup::is_any_open(&w.ctx));
+                assert_eq!(w.editor.toolbar_pins, pins);
+                assert_eq!(w.editor.tool, Tool::Arrow);
+                assert_eq!(w.document.edit_state(), before);
+            }
+            w.open_toolbar_options();
+            w.click("Customize toolbar…");
+            assert!(w.editor.toolbar_customizer);
+        }
+    }
+
+    #[test]
+    fn toolbar_long_press_does_not_open_a_menu_or_activate_tools() {
+        for native in [true, false] {
+            for mode in EditorDock::ALL {
+                let mut w = Workspace::new();
+                w.dock = mode;
+                let at = w.center("Select");
+                let touch = |phase| egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase,
+                    pos: at,
+                    force: None,
+                };
+                let mut start = vec![egui::Event::PointerMoved(at), pointer(at, true)];
+                let mut end = vec![pointer(at, false)];
+                if native {
+                    start.insert(0, touch(egui::TouchPhase::Start));
+                    end.insert(0, touch(egui::TouchPhase::End));
+                    end.push(egui::Event::PointerGone);
+                }
+                w.frame(start);
+                w.time += 0.95;
+                w.frame(vec![]);
+                assert!(!egui::Popup::is_any_open(&w.ctx), "{mode:?} touch={native}");
+                w.frame(end);
+                assert_eq!(w.editor.tool, Tool::Arrow);
+                assert_eq!(w.editor.dock_position(), Default::default());
+                assert!(!egui::Popup::is_any_open(&w.ctx), "{mode:?} touch={native}");
+                assert!(w.document.annotations.is_empty());
+            }
+        }
+    }
+
+    fn detached_magnetic_workspace() -> Workspace {
+        let mut w = Workspace::new();
+        w.dock = EditorDock::Magnetic;
+        w.editor.inspector.preferences.pinned = true;
+        w.editor.inspector.show(Panel::Styles);
+        let more = w.center("More tools");
+        let end = Pos2::new(510., 485.);
+        w.frame(vec![
+            egui::Event::PointerMoved(more),
+            pointer(more, true),
+            egui::Event::PointerMoved(end),
+            pointer(end, false),
+        ]);
+        let moved = w.center("More tools");
+        assert!(
+            moved.distance(end) < 12. && (moved.y - w.center("Blur").y).abs() < 2.,
+            "more {moved:?}"
+        );
+        w
+    }
+
+    #[test]
+    fn mac_batched_taps_switch_tools_and_start_typing_on_canvas() {
+        let mut w = detached_magnetic_workspace();
+        w.editor.activate_tool(Tool::Area);
+        let tap = |at| {
+            vec![
+                egui::Event::PointerMoved(at),
+                pointer(at, true),
+                egui::Event::PointerMoved(at),
+                pointer(at, false),
+            ]
+        };
+        for (name, tool) in [
+            ("Arrow", Tool::Arrow),
+            ("Text", Tool::Text),
+            ("Blur", Tool::Blur),
+            ("Text", Tool::Text),
+        ] {
+            let at = w.center(name);
+            w.frame(tap(at));
+            w.settle();
+            assert_eq!(w.editor.tool, tool);
+        }
+        w.frame(tap(Pos2::new(315., 280.)));
+        w.settle();
+        assert!(w.editor.text_dialog.is_some());
+        w.frame(vec![egui::Event::Text("Caption".into())]);
+        assert_eq!(w.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn a_tap_uses_the_contact_even_when_the_cursor_returns_to_blur() {
+        let mut w = detached_magnetic_workspace();
+        let resting_pointer = w.center("Blur");
+        let contact = w.center("Text");
+        w.frame(vec![egui::Event::PointerMoved(resting_pointer)]);
+        w.frame(vec![
+            egui::Event::PointerMoved(contact),
+            pointer(contact, true),
+            pointer(contact, false),
+            egui::Event::PointerMoved(resting_pointer),
+        ]);
+        w.settle();
+        assert_eq!(w.editor.tool, Tool::Text);
+        assert!(w.document.annotations.is_empty());
+    }
+
+    #[test]
+    fn a_tap_can_reach_more_and_dock_choices_with_the_mouse_parked_on_select() {
+        let mut w = detached_magnetic_workspace();
+        let mouse = w.center("Select");
+        let tap = |w: &mut Workspace, label| {
+            let at = w.center(label);
+            w.frame(vec![
+                egui::Event::PointerMoved(at),
+                pointer(at, true),
+                pointer(at, false),
+                egui::Event::PointerMoved(mouse),
+            ]);
+            w.settle();
+        };
+        tap(&mut w, "More tools");
+        tap(&mut w, "Pen");
+        assert_eq!(w.editor.tool, Tool::Pen);
+        tap(&mut w, "More tools");
+        tap(&mut w, "Toolbar options…");
+        tap(&mut w, "Floating Dock");
+        assert_eq!(w.dock, EditorDock::Floating);
+        assert_eq!(w.editor.tool, Tool::Pen);
+        assert!(w.document.annotations.is_empty());
+    }
+
+    #[test]
+    fn touch_taps_reach_every_tool_on_the_detached_magnetic_dock() {
+        for (native, drift, batched) in [
+            (true, 0., false),
+            (false, 0., true),
+            (false, 9., false),
+            (true, 9., true),
+        ] {
+            let mut w = detached_magnetic_workspace();
+            let pos = w.editor.dock_position();
+            for label in crate::editor::default_toolbar() {
+                let expected = w
+                    .editor
+                    .tools()
+                    .into_iter()
+                    .find(|(_, name, _)| *name == label)
+                    .unwrap()
+                    .0;
+                let at = w.center(&label);
+                let up = at + Vec2::new(1., drift);
+                let contact = |phase, pos| egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase,
+                    pos,
+                    force: None,
+                };
+                let mut events = vec![egui::Event::PointerMoved(at), pointer(at, true)];
+                if native {
+                    events.insert(0, contact(egui::TouchPhase::Start, at));
+                }
+                if !batched {
+                    w.frame(std::mem::take(&mut events));
+                }
+                if native {
+                    events.push(contact(egui::TouchPhase::End, up));
+                }
+                events.extend([egui::Event::PointerMoved(up), pointer(up, false)]);
+                if native {
+                    events.push(egui::Event::PointerGone);
+                }
+                w.frame(events);
+                w.settle();
+                assert_eq!(
+                    w.editor.tool, expected,
+                    "{label}: native={native} drift={drift} batched={batched}"
+                );
+                assert_eq!(w.editor.dock_position(), pos);
+                assert!(w.document.annotations.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_ignores_a_long_press_even_with_finger_drift_or_a_late_repaint() {
+        for mode in EditorDock::ALL {
+            for (offset, paint_during_hold) in [(9., true), (0., false), (0., true)] {
+                let mut w = Workspace::new();
+                w.dock = mode;
+                let at = w.center("Text");
+                let end = at + Vec2::new(offset, 1.);
+                w.frame(vec![egui::Event::PointerMoved(at), pointer(at, true)]);
+                w.frame(vec![egui::Event::PointerMoved(end)]);
+                w.time += 0.50;
+                if paint_during_hold {
+                    w.frame(vec![]);
+                    assert!(!egui::Popup::is_any_open(&w.ctx), "{mode:?} during hold");
+                }
+                w.frame(vec![pointer(end, false), egui::Event::PointerGone]);
+                w.settle();
+                assert!(!egui::Popup::is_any_open(&w.ctx), "{mode:?} after release");
+                assert_eq!(w.editor.tool, Tool::Arrow);
+                assert!(w.editor.toolbar_pins.iter().any(|name| name == "Text"));
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_tap_cancels_after_a_swipe_or_an_interrupted_touch() {
+        for cancel in [false, true] {
+            let mut w = Workspace::new();
+            w.dock = EditorDock::Magnetic;
+            let at = w.center("Text");
+            w.frame(vec![egui::Event::PointerMoved(at), pointer(at, true)]);
+            if cancel {
+                w.frame(vec![
+                    egui::Event::Touch {
+                        device_id: egui::TouchDeviceId(1),
+                        id: egui::TouchId(1),
+                        phase: egui::TouchPhase::Cancel,
+                        pos: at,
+                        force: None,
+                    },
+                    egui::Event::PointerGone,
+                ]);
+            } else {
+                w.frame(vec![
+                    egui::Event::PointerMoved(at + Vec2::Y * 45.),
+                    egui::Event::PointerMoved(at),
+                ]);
+            }
+            w.time += 1.;
+            w.frame(vec![]);
+            w.frame(vec![pointer(at, false)]);
+            assert!(!egui::Popup::is_any_open(&w.ctx));
+            assert_eq!(w.editor.tool, Tool::Arrow);
+            w.click("Text");
+            assert_eq!(w.editor.tool, Tool::Text);
+        }
+    }
+
+    #[test]
+    fn toolbar_right_click_never_opens_an_extra_menu_or_changes_the_tool() {
+        for mode in EditorDock::ALL {
+            let mut w = Workspace::new();
+            w.dock = mode;
+            for label in ["Text", "More tools", "Properties"] {
+                w.right_click(label);
+                assert!(!egui::Popup::is_any_open(&w.ctx), "{mode:?} {label}");
+            }
+            w.click("More tools");
+            w.right_click("Pen");
+            let nodes = w.settle().platform_output.accesskit_update.unwrap().nodes;
+            assert!(!nodes.iter().any(|(_, n)| matches!(
+                n.label(),
+                Some("Pin this tool" | "Unpin this tool" | "Customize toolbar…")
+            )));
+            assert_eq!(w.editor.tool, Tool::Arrow);
+            assert!(!w.editor.inspector.preferences.expanded);
+            assert_eq!(w.editor.toolbar_pins, crate::editor::default_toolbar());
+        }
+    }
+
+    #[test]
+    fn toolbar_hold_on_non_tool_buttons_never_activates_them() {
+        for label in ["More tools", "Properties"] {
+            let mut w = Workspace::new();
+            w.dock = EditorDock::Magnetic;
+            let at = w.center(label);
+            w.frame(vec![egui::Event::PointerMoved(at), pointer(at, true)]);
+            w.time += 0.53;
+            w.frame(vec![]);
+            w.frame(vec![pointer(at, false), egui::Event::PointerGone]);
+            assert!(!w.editor.inspector.preferences.expanded);
+            assert_eq!(w.editor.dock_position(), Default::default());
+            assert!(!egui::Popup::is_any_open(&w.ctx));
+            w.open_toolbar_options();
+            w.click("Dock Right");
+            assert!(w.center("More tools").x > w.size.x - 80.);
+        }
+    }
+
+    #[test]
+    fn touch_with_small_drift_reaches_customize_in_every_layout() {
+        for mode in EditorDock::ALL {
+            let mut w = Workspace::new();
+            w.dock = mode;
+            let mouse = w.center("Select");
+            let mut tap = |label: &str| {
+                let at = w.center(label);
+                let end = at + Vec2::Y * 8.;
+                w.frame(vec![
+                    egui::Event::PointerMoved(at),
+                    pointer(at, true),
+                    egui::Event::PointerMoved(end),
+                    pointer(end, false),
+                    egui::Event::PointerMoved(mouse),
+                ]);
+                w.settle();
+            };
+            tap("More tools");
+            tap("Toolbar options…");
+            tap("Customize toolbar…");
+            assert!(w.editor.toolbar_customizer, "{mode:?}");
+            assert_eq!(w.editor.dock_position(), Default::default());
+            assert_eq!(w.editor.tool, Tool::Arrow);
+            assert!(w.document.annotations.is_empty());
+        }
+    }
+
+    #[test]
+    fn more_tap_opens_options_without_moving_or_drawing() {
+        for mode in [EditorDock::Magnetic, EditorDock::Floating] {
+            let mut w = Workspace::new();
+            w.dock = mode;
+            w.open_toolbar_options();
+            w.click("Customize toolbar…");
+            assert!(w.editor.toolbar_customizer);
+            assert_eq!(w.editor.dock_position(), Default::default());
+            assert!(w.document.annotations.is_empty());
+        }
+    }
+
+    #[test]
+    fn more_switches_style_and_reset_preserves_other_positions() {
+        let mut w = Workspace::new();
+        w.dock = EditorDock::Magnetic;
+        w.open_toolbar_options();
+        w.click("Dock Right");
+        assert!(w.center("More tools").x > w.size.x - 80.);
+        let snapped = w.editor.dock_position();
+        w.open_toolbar_options();
+        w.click("Floating Dock");
+        let more = w.center("More tools");
+        let end = Pos2::new(320., 220.);
+        w.frame(vec![egui::Event::PointerMoved(more), pointer(more, true)]);
+        w.frame(vec![egui::Event::PointerMoved(end)]);
+        w.time += 1.;
+        w.frame(vec![]);
+        w.frame(vec![pointer(end, false)]);
+        assert!(!egui::Popup::is_any_open(&w.ctx));
+        assert_ne!(w.editor.dock_position(), snapped);
+        w.open_toolbar_options();
+        w.click("Reset position");
+        assert_eq!(w.editor.dock_position(), snapped);
+        w.open_toolbar_options();
+        w.click("Magnetic Dock");
+        w.open_toolbar_options();
+        w.click("Reset position");
+        assert_eq!(w.editor.dock_position(), Default::default());
+        assert!(!w.editor.inspector.preferences.expanded);
+    }
+
+    #[test]
     fn magnetic_dock_snaps_all_four_ways_and_keeps_controls_clear_of_canvas() {
         let mut w = Workspace::new();
         w.dock = EditorDock::Magnetic;
@@ -1067,22 +1580,14 @@ mod tests {
         let before = w.document.edit_state();
         for (name, side) in [("Left", 0), ("Bottom", 1), ("Right", 2), ("Top", 3)] {
             if side != 0 {
-                w.click("Dock position");
+                w.open_toolbar_options();
                 w.click(&format!("Dock {name}"));
             }
-            let grip = w.center("Move toolbar");
-            let end = w.center("Dock position");
+            let more = w.center("More tools");
+            let end = w.center("Properties");
             let viewport =
                 crate::canvas_zoom::viewport(&w.ctx, "annotation-canvas-scroll").unwrap();
-            for label in [
-                "Move toolbar",
-                "Select",
-                "Arrow",
-                "Blur",
-                "More tools",
-                "Properties",
-                "Dock position",
-            ] {
+            for label in ["Select", "Arrow", "Blur", "More tools", "Properties"] {
                 let p = w.center(label);
                 assert!(
                     Rect::from_min_size(Pos2::ZERO, w.size).contains(p),
@@ -1098,10 +1603,10 @@ mod tests {
                     "{name} {label} at {p:?} vs {viewport:?}"
                 );
             }
-            assert_eq!(grip.x == end.x, side % 2 == 0);
-            assert_eq!(grip.y == end.y, side % 2 != 0);
+            assert_eq!(more.x == end.x, side % 2 == 0);
+            assert_eq!(more.y == end.y, side % 2 != 0);
         }
-        w.click("Move toolbar");
+        w.click("More tools");
         w.frame(vec![egui::Event::Key {
             key: Key::ArrowRight,
             physical_key: None,
@@ -1109,14 +1614,13 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        assert!(w.center("Move toolbar").x > w.size.x - 80.);
+        assert!(w.center("More tools").x > w.size.x - 80.);
         w.click("Properties");
         let inspector = w.ctx.memory(|m| m.area_rect(Id::new(OVERLAY_ID))).unwrap();
-        assert!(inspector.right() < w.center("Dock position").x);
+        assert!(inspector.right() < w.center("Properties").x);
         w.click("Pin panel");
         assert!(
-            w.center("Dock position").x
-                < w.center("Resize properties panel; double-click to fit").x
+            w.center("Properties").x < w.center("Resize properties panel; double-click to fit").x
         );
         assert_eq!(w.editor.toolbar_pins, pins);
         assert_eq!(w.document.edit_state(), before);
@@ -1127,7 +1631,7 @@ mod tests {
     fn dock_drag_never_paints_and_positions_survive_layout_switches_and_resize() {
         let mut w = Workspace::new();
         w.dock = EditorDock::Magnetic;
-        let start = w.center("Move toolbar");
+        let start = w.center("More tools");
         let end = Pos2::new(490., w.size.y - 15.);
         w.frame(vec![
             egui::Event::PointerMoved(start),
@@ -1135,22 +1639,26 @@ mod tests {
             egui::Event::PointerMoved(end),
             pointer(end, false),
         ]);
-        assert!(w.center("Move toolbar").y > w.size.y - 70.);
+        assert!(w.center("More tools").y > w.size.y - 70.);
         let saved = w.editor.dock_position();
         w.dock = EditorDock::Floating;
-        let start = w.center("Move toolbar");
+        let start = w.center("More tools");
         let end = Pos2::new(370., 255.);
         w.frame(vec![egui::Event::PointerMoved(start), pointer(start, true)]);
         w.frame(vec![egui::Event::PointerMoved(end)]);
-        w.frame(vec![pointer(end, false)]);
-        assert!(w.center("Move toolbar").distance(end) < 2.);
+        w.frame(vec![
+            pointer(end, false),
+            egui::Event::PointerMoved(Pos2::new(600., 320.)),
+        ]);
+        assert!(!egui::Popup::is_any_open(&w.ctx));
+        assert!(w.center("More tools").distance(end) < 2.);
         assert_ne!(saved, w.editor.dock_position());
         w.dock = EditorDock::Magnetic;
-        assert!(w.center("Move toolbar").y > w.size.y - 70.);
+        assert!(w.center("More tools").y > w.size.y - 70.);
         w.dock = EditorDock::Floating;
-        assert!(w.center("Move toolbar").distance(end) < 2.);
+        assert!(w.center("More tools").distance(end) < 2.);
         w.size = Vec2::new(410., 290.);
-        for label in ["Select", "More tools", "Properties", "Move toolbar"] {
+        for label in ["Select", "More tools", "Properties"] {
             let p = w.center(label);
             assert!(
                 Rect::from_min_size(Pos2::ZERO, w.size)
@@ -1203,7 +1711,7 @@ mod tests {
             }
         }
         w.dock = EditorDock::Magnetic;
-        w.click("Dock position");
+        w.open_toolbar_options();
         w.click("Dock Right");
         let position = w.editor.dock_position();
         let saved = serde_json::to_string(&position).unwrap();
@@ -1254,7 +1762,7 @@ mod tests {
             if dock == EditorDock::Focus {
                 w.click("Show editor tools");
             } else if dock != EditorDock::Classic {
-                w.click("Move toolbar");
+                w.click("More tools");
             }
             assert!(w.editor.text_dialog.is_some(), "{dock:?}");
             w.click("Text");
@@ -2007,7 +2515,7 @@ mod tests {
     fn customizer_reorders_unpinned_tools_and_overflow_uses_that_order() {
         let mut w = Workspace::new();
         w.editor.set_toolbar_order(Vec::new());
-        w.click("More tools");
+        w.open_toolbar_options();
         w.click("Customize toolbar…");
         w.click("Move Connected Arrows later");
         assert!(

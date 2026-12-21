@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 
 const GAP: f32 = 3.;
 const PAD: f32 = 7.;
-const GRIP: f32 = 26.;
 const INSET: f32 = 9.;
 const SNAP: f32 = 48.;
+const TAP_RADIUS: f32 = 12.;
+const TAP_SECONDS: f64 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +62,10 @@ impl Default for Placement {
 #[derive(Default)]
 pub(in crate::editor) struct State {
     mode: Option<EditorDock>,
+    requested_mode: Option<EditorDock>,
+    pub(super) suppress_preview_for: Option<Tool>,
+    press: Option<(Pos2, f64)>,
+    tap: DockTap,
     position: Placement,
     enabled: bool,
     drag_offset: Option<Vec2>,
@@ -68,18 +73,104 @@ pub(in crate::editor) struct State {
     hide_at: Option<f64>,
 }
 
+// On macOS a touch can arrive as one batch: down, up, then the mouse
+// pointer returning to its old location. egui hit-tests the final pointer
+// position. Route this tap by its two actual button positions instead.
+#[derive(Default)]
+enum DockTap {
+    #[default]
+    Normal,
+    Cancelled,
+    Released {
+        start: Pos2,
+        end: Pos2,
+        layer: egui::LayerId,
+    },
+}
+
+impl DockTap {
+    fn read(ctx: &egui::Context, press: &mut Option<(Pos2, f64)>) -> Self {
+        let released = ctx.input(|i| {
+            if !i.focused || i.key_pressed(Key::Escape) {
+                *press = None;
+                return None;
+            }
+            for event in &i.events {
+                match *event {
+                    egui::Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pos,
+                        pressed: true,
+                        ..
+                    } => *press = Some((pos, i.time)),
+                    egui::Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pos,
+                        pressed: false,
+                        ..
+                    } => {
+                        let (start, time) = press.take()?;
+                        return (i.time - time < TAP_SECONDS && start.distance(pos) <= TAP_RADIUS)
+                            .then_some((start, pos));
+                    }
+                    egui::Event::PointerMoved(pos)
+                        if press.is_some_and(|(at, _)| at.distance(pos) > TAP_RADIUS) =>
+                    {
+                        *press = None;
+                    }
+                    egui::Event::Touch {
+                        phase: egui::TouchPhase::Cancel,
+                        ..
+                    }
+                    | egui::Event::PointerButton { .. } => *press = None,
+                    _ => {}
+                }
+            }
+            None
+        });
+        if let Some((start, end)) = released
+            && let Some(layer) = ctx.layer_id_at(start)
+        {
+            Self::Released { start, end, layer }
+        } else if ctx.input(|i| i.pointer.primary_released()) {
+            // A swipe or a long press must not fall through to a regular click.
+            Self::Cancelled
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 impl State {
-    pub(super) fn prepare(&mut self, mode: EditorDock, position: Placement, enabled: bool) {
+    pub(super) fn clicked(&self, response: &egui::Response) -> bool {
+        match self.tap {
+            DockTap::Normal => response.clicked(),
+            DockTap::Cancelled => false,
+            DockTap::Released { start, end, layer } => {
+                response.enabled()
+                    && response.layer_id == layer
+                    && response.interact_rect.contains(start)
+                    && response.interact_rect.contains(end)
+            }
+        }
+    }
+
+    pub(super) fn prepare(&mut self, ui: &egui::Ui, mode: EditorDock, position: Placement) {
         if self.mode != Some(mode) {
             *self = Self {
                 mode: Some(mode),
+                suppress_preview_for: self.suppress_preview_for,
                 ..Self::default()
             };
         }
         self.position = position;
-        self.enabled = enabled;
-        if !enabled {
+        self.enabled = ui.is_enabled();
+        if self.enabled {
+            self.tap = DockTap::read(ui.ctx(), &mut self.press);
+        } else {
             self.drag_offset = None;
+            self.press = None;
+            self.tap = DockTap::Normal;
             self.hide_at = None;
         }
     }
@@ -123,7 +214,7 @@ impl State {
 pub(super) struct Layout {
     edge: Option<Edge>,
     pub(super) side: f32,
-    pub(super) pins: usize,
+    pub(super) capacity: usize,
     rect: Rect,
     stage: Rect,
 }
@@ -149,21 +240,17 @@ impl Layout {
         } else {
             bounds.width()
         };
-        let grip = if mode == EditorDock::Focus {
-            0.
-        } else {
-            GRIP + GAP
-        };
-        let fixed = if mode == EditorDock::Floating { 2 } else { 3 };
-        let room = limit - grip - PAD * 2. + GAP;
+        // More and Properties are always visible. Focus also has a collapse tab.
+        let fixed = if mode == EditorDock::Focus { 3 } else { 2 };
+        let room = limit - PAD * 2. + GAP;
         let side = ((room / (fixed + 1) as f32).floor() - GAP).clamp(28., 38.);
         let capacity = ((room / (side + GAP)).floor() as usize).saturating_sub(fixed);
-        let pins = count.min(capacity).min(if mode == EditorDock::Focus {
+        let capacity = capacity.min(if mode == EditorDock::Focus {
             5
         } else {
             usize::MAX
         });
-        let length = grip + (pins + fixed) as f32 * (side + GAP) - GAP + PAD * 2.;
+        let length = (count.min(capacity) + fixed) as f32 * (side + GAP) - GAP + PAD * 2.;
         let breadth = side + PAD * 2.;
         let size = if vertical {
             Vec2::new(breadth, length)
@@ -188,7 +275,7 @@ impl Layout {
         Self {
             edge,
             side,
-            pins,
+            capacity,
             rect,
             stage,
         }
@@ -235,6 +322,11 @@ impl Layout {
 }
 
 impl EditorState {
+    // Apply style changes after layout so switching from Classic never draws two bars.
+    pub(crate) fn take_dock_mode_change(&mut self) -> Option<EditorDock> {
+        self.dock.requested_mode.take()
+    }
+
     pub(crate) fn dock_position(&self) -> Placement {
         self.dock.position
     }
@@ -288,7 +380,10 @@ impl EditorState {
                         toolbar_ink(ctx, tool),
                     );
                     chevron(ui, rect.center() + Vec2::new(13., 0.), true);
-                    if tab.clicked() || (tab.hovered() && !ui.input(|i| i.pointer.any_down())) {
+                    if !egui::Popup::is_any_open(ctx)
+                        && (self.dock.clicked(&tab)
+                            || (tab.hovered() && !ui.input(|i| i.pointer.any_down())))
+                    {
                         self.dock.folded = false;
                         self.dock.hide_at = None;
                         ctx.request_repaint();
@@ -298,7 +393,7 @@ impl EditorState {
             }
         }
         if let Some(offset) = self.dock.drag_offset
-            && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+            && let Some(p) = drag_pointer(ui)
         {
             layout.move_to(p - offset);
             if mode == EditorDock::Magnetic
@@ -336,25 +431,17 @@ impl EditorState {
                     .layout(flow),
                 |ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-                    if mode != EditorDock::Focus {
-                        self.dock.grip(ui, layout, mode, count);
-                    }
-                    // While typing, only the active tool is clickable. Keep the
-                    // position / collapse controls outside that disabled scope.
+                    // Keep the Focus collapse button available while typing.
                     ui.scope(|ui| self.toolbar_contents(ui, document, history, Some(layout)));
-                    match mode {
-                        EditorDock::Magnetic => self.dock.edge_menu(ui, layout),
-                        EditorDock::Focus => {
-                            let (rect, response) = action(ui, layout, "Hide editor tools");
-                            for dy in [-3., 3.] {
-                                chevron(ui, rect.center() + Vec2::new(0., dy), false);
-                            }
-                            if response.clicked() {
-                                self.dock.folded = true;
-                                ctx.request_repaint();
-                            }
+                    if mode == EditorDock::Focus {
+                        let (rect, response) = action(ui, layout, "Hide editor tools");
+                        for dy in [-3., 3.] {
+                            chevron(ui, rect.center() + Vec2::new(0., dy), false);
                         }
-                        _ => {}
+                        if self.dock.clicked(&response) {
+                            self.dock.folded = true;
+                            ctx.request_repaint();
+                        }
                     }
                 },
             );
@@ -385,19 +472,12 @@ fn dock_area(
             ui.set_min_size(rect.size());
             ui.set_max_size(rect.size());
             let p = appearance::palette(ctx);
-            ui.painter().add(
-                egui::Shadow {
-                    offset: [0, 5],
-                    blur: 16,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if p.is_dark() { 95 } else { 42 }),
-                }
-                .as_shape(rect, 15),
-            );
+            ui.painter()
+                .add(appearance::floating_shadow(p).as_shape(rect, 15));
             ui.painter().rect(
                 rect,
                 15,
-                p.surface.lerp_to_gamma(p.muted, 0.035),
+                p.surface,
                 Stroke::new(1., p.border.lerp_to_gamma(p.muted, 0.12)),
                 StrokeKind::Inside,
             );
@@ -405,62 +485,53 @@ fn dock_area(
         });
 }
 
+// Touch drivers can restore the mouse position in the same frame as a drop.
+fn drag_pointer(ui: &egui::Ui) -> Option<Pos2> {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .find_map(|event| match event {
+                egui::Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    pos,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            })
+            .or_else(|| i.pointer.interact_pos())
+    })
+}
+
 impl State {
-    fn grip(&mut self, ui: &mut egui::Ui, layout: Layout, mode: EditorDock, count: usize) {
-        let vertical = layout.vertical();
-        let size = if vertical {
-            Vec2::new(layout.side, GRIP)
-        } else {
-            Vec2::new(GRIP, layout.side)
-        };
-        let (rect, grip) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        grip.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Move toolbar")
-        });
-        let p = appearance::palette(ui.ctx());
-        let ink = if grip.hovered() || grip.dragged() || grip.has_focus() {
-            p.highlight()
-        } else {
-            p.muted
-        };
-        if grip.has_focus() {
-            ui.painter()
-                .rect_stroke(rect, 6, Stroke::new(1., ink), StrokeKind::Inside);
-        }
-        for a in [-5., 0., 5.] {
-            for b in [-2.5, 2.5] {
-                let delta = if vertical {
-                    Vec2::new(a, b)
-                } else {
-                    Vec2::new(b, a)
-                };
-                ui.painter().circle_filled(rect.center() + delta, 1.4, ink);
-            }
-        }
-        let magnetic = mode == EditorDock::Magnetic;
-        let cursor = if grip.dragged() {
-            CursorIcon::Grabbing
-        } else {
-            CursorIcon::Grab
-        };
-        let grip = grip
-            .on_hover_and_drag_cursor(cursor)
-            .hover_hint(if magnetic {
-                "Drag to an edge to snap, or click here and use the arrow keys"
-            } else {
-                "Drag to move, or click here and use the arrow keys"
-            });
-        if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
+    pub(super) fn movable(&self) -> bool {
+        matches!(self.mode, Some(EditorDock::Magnetic | EditorDock::Floating))
+    }
+
+    pub(super) fn move_from_more(
+        &mut self,
+        ui: &egui::Ui,
+        more: &egui::Response,
+        layout: Layout,
+        count: usize,
+    ) {
+        let rect = more.rect;
+        let magnetic = self.mode == Some(EditorDock::Magnetic);
+        let options = egui::Popup::default_response_id(more);
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
+        if !ui.is_enabled()
+            || (menu_open && !(more.has_focus() && egui::Popup::is_id_open(ui.ctx(), options)))
+        {
             self.drag_offset = None;
             return;
         }
-        if grip.clicked() || grip.drag_started() {
-            grip.request_focus();
+        if self.clicked(more) || more.drag_started_by(PointerButton::Primary) {
+            more.request_focus();
         }
-        if grip.has_focus() {
+        if more.has_focus() {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
-                    grip.id,
+                    more.id,
                     egui::EventFilter {
                         horizontal_arrows: true,
                         vertical_arrows: true,
@@ -475,6 +546,7 @@ impl State {
                 (Key::ArrowRight, Edge::Right, Vec2::X),
             ] {
                 if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                    egui::Popup::close_id(ui.ctx(), options);
                     if magnetic {
                         self.position.edge = Some(edge);
                     } else {
@@ -486,19 +558,36 @@ impl State {
                 }
             }
         }
-        if grip.drag_started_by(PointerButton::Primary) {
-            self.drag_offset = ui
-                .input(|i| i.pointer.press_origin())
-                .map(|p| p - layout.rect.min);
+        if menu_open {
+            self.drag_offset = None;
+            return;
+        }
+        // A tap can include a few pixels of finger movement, even when all
+        // the events arrive together. Resolve it before checking for a drag.
+        if self.clicked(more) {
+            self.drag_offset = None;
+            return;
+        }
+        // Wait for movement beyond tap tolerance before shifting the dock.
+        if more.dragged_by(PointerButton::Primary)
+            && self.drag_offset.is_none()
+            && self.press.is_none()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && rect.contains(origin)
+        {
+            self.drag_offset = Some(origin - layout.rect.min);
             ui.ctx().request_repaint();
         }
         // A short drag can arrive as a single OS batch between paints.
         let drop = inspector_panel::completed_drag(ui, rect)
-            .filter(|(from, _)| ui.ctx().layer_id_at(*from) == Some(grip.layer_id))
+            .filter(|(from, to)| {
+                from.distance(*to) > TAP_RADIUS
+                    && ui.ctx().layer_id_at(*from) == Some(more.layer_id)
+            })
             .map(|(from, to)| (from - layout.rect.min, to))
             .or_else(|| {
                 if ui.input(|i| i.pointer.primary_released()) {
-                    self.drag_offset.zip(ui.input(|i| i.pointer.interact_pos()))
+                    self.drag_offset.zip(drag_pointer(ui))
                 } else {
                     None
                 }
@@ -508,7 +597,23 @@ impl State {
                 self.position.edge = Edge::near(layout.stage, pointer);
             }
             if !magnetic || self.position.edge.is_none() {
-                let mut next = Layout::new(layout.stage, mode, self.position, count);
+                let mut next = if magnetic {
+                    Layout::new(layout.stage, EditorDock::Magnetic, self.position, count)
+                } else {
+                    layout
+                };
+                // Detaching a side dock turns it horizontal. Keep the More
+                // button under the pointer as it moves to the penultimate slot.
+                let offset = if layout.vertical() {
+                    let contact = offset - (rect.center() - layout.rect.min);
+                    contact
+                        + Vec2::new(
+                            next.rect.width() - PAD - GAP - 1.5 * next.side,
+                            next.rect.height() * 0.5,
+                        )
+                } else {
+                    offset
+                };
                 next.move_to(pointer - offset);
                 if magnetic {
                     self.position.magnetic = next.relative();
@@ -523,84 +628,152 @@ impl State {
         }
     }
 
-    fn edge_menu(&mut self, ui: &mut egui::Ui, layout: Layout) {
-        let (rect, button) = action(ui, layout, "Dock position");
-        let p = appearance::palette(ui.ctx());
-        // A tilted horseshoe with two separated tips.
-        let pt = |x: f32, y: f32| {
-            rect.center() + Vec2::new(x - y, x + y) * std::f32::consts::FRAC_1_SQRT_2
-        };
-        for r in [3., 7.5] {
-            let mut path = vec![pt(-r, -8.)];
-            for k in 0..=14 {
-                let angle = k as f32 * std::f32::consts::PI / 14.;
-                path.push(pt(-r * angle.cos(), 1. + r * angle.sin()));
-            }
-            path.push(pt(r, -8.));
-            ui.painter()
-                .add(egui::Shape::line(path, Stroke::new(1.6, p.highlight())));
-        }
-        for sign in [-1., 1.] {
-            for y in [-8., -4.] {
-                ui.painter().line_segment(
-                    [pt(sign * 3., y), pt(sign * 7.5, y)],
-                    Stroke::new(1.6, p.highlight()),
+    fn edge_choices(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Dock edge").small().strong());
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 3. * ui.spacing().item_spacing.x) / 4.;
+            let p = appearance::palette(ui.ctx());
+            for (edge, label, icon) in [
+                (Edge::Left, "Left", DialogIcon::Back),
+                (Edge::Right, "Right", DialogIcon::Forward),
+                (Edge::Top, "Top", DialogIcon::Up),
+                (Edge::Bottom, "Bottom", DialogIcon::Down),
+            ] {
+                let selected = self.position.edge == Some(edge);
+                let (rect, row) = ui.allocate_exact_size(Vec2::new(width, 46.), Sense::click());
+                row.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::RadioButton,
+                        ui.is_enabled(),
+                        selected,
+                        format!("Dock {label}"),
+                    )
+                });
+                let ink = appearance::satin_button(ui, rect, &row, selected, p.highlight());
+                appearance::icon(ui.painter(), rect.center() - Vec2::Y * 8., icon, ink, 16.);
+                ui.painter().text(
+                    rect.center() + Vec2::Y * 10.,
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(11.5),
+                    if selected { ink } else { p.ink },
                 );
-            }
-        }
-        egui::Popup::menu(&button)
-            .align(layout.popup_align())
-            .show(|ui| {
-                ui.set_width(132.);
-                ui.spacing_mut().item_spacing.y = 2.;
-                for (edge, label, icon) in [
-                    (Edge::Left, "Left", DialogIcon::Back),
-                    (Edge::Right, "Right", DialogIcon::Forward),
-                    (Edge::Top, "Top", DialogIcon::Up),
-                    (Edge::Bottom, "Bottom", DialogIcon::Down),
-                ] {
-                    let selected = self.position.edge == Some(edge);
-                    let (rect, row) = ui.allocate_exact_size(Vec2::new(132., 32.), Sense::click());
-                    row.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::SelectableLabel,
-                            ui.is_enabled(),
-                            selected,
-                            format!("Dock {label}"),
-                        )
-                    });
-                    let ink = appearance::satin_button(ui, rect, &row, selected, p.highlight());
-                    appearance::icon(
-                        ui.painter(),
-                        rect.left_center() + Vec2::X * 17.,
-                        icon,
-                        ink,
-                        15.,
-                    );
-                    ui.painter().text(
-                        rect.left_center() + Vec2::X * 35.,
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        egui::FontId::proportional(13.),
-                        p.ink,
-                    );
-                    if selected {
-                        appearance::icon(
-                            ui.painter(),
-                            rect.right_center() - Vec2::X * 15.,
-                            DialogIcon::Check,
-                            ink,
-                            14.,
-                        );
-                    }
-                    if row.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        self.position.edge = Some(edge);
-                        ui.close();
-                        ui.ctx().request_repaint();
-                    }
+                if self.clicked(&row.on_hover_cursor(CursorIcon::PointingHand)) {
+                    self.position.edge = Some(edge);
+                    ui.close();
+                    ui.ctx().request_repaint();
                 }
+            }
+        });
+    }
+}
+
+impl EditorState {
+    fn toolbar_popup_id(&self) -> egui::Id {
+        egui::Id::new(("editor-toolbar-options", self.locked_reference))
+    }
+
+    pub(super) fn toolbar_options(
+        &mut self,
+        ui: &egui::Ui,
+        anchor: Rect,
+        vertical: bool,
+        clicked: bool,
+    ) {
+        if !ui.is_enabled() || self.has_modal() {
+            return;
+        }
+        let ctx = ui.ctx();
+        let id = self.toolbar_popup_id();
+        if clicked {
+            egui::Popup::open_id(ctx, id);
+            ctx.request_repaint();
+        }
+        if !egui::Popup::is_id_open(ctx, id) {
+            return;
+        }
+        let mode = self.dock.mode.unwrap_or(EditorDock::Classic);
+        egui::Popup::new(id, ctx.clone(), anchor, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .open_memory(None)
+            .align(if vertical {
+                RectAlign::RIGHT_START
+            } else {
+                RectAlign::BOTTOM_START
+            })
+            .gap(5.)
+            .width(246.)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(232.);
+                ui.spacing_mut().item_spacing = Vec2::new(5., 4.);
+                // A previous style may have fewer controls. Measure against the
+                // window on every open instead of clipping to the cached popup.
+                let height = (ctx.content_rect().height() - 32.).max(90.);
+                ui.set_max_height(height);
+                toolbar_scroll(ui).max_height(height).show(ui, |ui| {
+                    ui.strong("Toolbar style");
+                    let mut next = mode;
+                    if appearance::dock_choices(ui, &mut next, 2, |r| self.dock.clicked(r)) {
+                        self.dock.requested_mode = Some(next);
+                        ui.close();
+                        ctx.request_repaint();
+                    }
+                    if mode == EditorDock::Magnetic {
+                        self.dock.edge_choices(ui);
+                    }
+                    ui.separator();
+                    if self.dock.clicked(
+                        &menu_item(ui, "Customize toolbar…", DialogIcon::Settings)
+                            .hover_hint("Add, remove or reorder tools"),
+                    ) {
+                        self.toolbar_customizer = true;
+                        ui.close();
+                    }
+                    if self.dock.movable() {
+                        if self
+                            .dock
+                            .clicked(&menu_item(ui, "Reset position", DialogIcon::Refresh))
+                        {
+                            let start = Placement::default();
+                            if mode == EditorDock::Magnetic {
+                                self.dock.position.edge = start.edge;
+                                self.dock.position.magnetic = start.magnetic;
+                            } else {
+                                self.dock.position.floating = start.floating;
+                            }
+                            ui.close();
+                            ctx.request_repaint();
+                        }
+                    }
+                });
             });
     }
+}
+
+pub(super) fn menu_item(ui: &mut egui::Ui, label: &str, icon: DialogIcon) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let p = appearance::palette(ui.ctx());
+    let ink = appearance::satin_button(ui, rect, &response, false, p.highlight());
+    appearance::icon(
+        ui.painter(),
+        rect.left_center() + Vec2::X * 18.,
+        icon,
+        ink,
+        17.,
+    );
+    ui.painter().text(
+        rect.left_center() + Vec2::X * 36.,
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.),
+        p.ink,
+    );
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn action(ui: &mut egui::Ui, layout: Layout, label: &'static str) -> (Rect, egui::Response) {

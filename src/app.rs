@@ -218,6 +218,8 @@ pub struct MyImageApp {
     help: help_ui::HelpCenter,
     capture_hotkey_editor: Option<capture_hotkey_ui::State>,
     source_textures: crate::texture_cache::SourceTextures,
+    browser_active: bool,
+    browser_idle_until: Option<std::time::Instant>,
     recovery: recovery_ui::RecoveryState,
     settings: Settings,
     startup: crate::startup::Preference,
@@ -390,6 +392,8 @@ impl MyImageApp {
             guide_open: !background && settings.guide_version < crate::onboarding::VERSION,
             help: help_ui::HelpCenter::default(),
             source_textures: Default::default(),
+            browser_active: false,
+            browser_idle_until: None,
             recovery: Default::default(),
             settings,
             startup: Default::default(),
@@ -2225,8 +2229,8 @@ impl MyImageApp {
             View::Home => ("Home".to_owned(), "Capture. Annotate. Make it clear."),
             View::Capture => ("Capture".to_owned(), "Set up here. Capture from anywhere."),
             View::Create => (
-                "Create an image".to_owned(),
-                "Start with an image template.",
+                "Create".to_owned(),
+                "Start with a blank canvas or a template.",
             ),
             View::Albums => ("Albums".to_owned(), "Organize captures by project."),
             View::NewAlbum => ("New album".to_owned(), "Choose a layout for your captures."),
@@ -2505,6 +2509,33 @@ impl MyImageApp {
     }
 
     fn workspace_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Keep navigation instant for short tab changes. Release inactive caches
+        // without closing the current document or releasing its active texture.
+        if matches!(
+            self.view,
+            View::Editor | View::Library | View::Albums | View::Album
+        ) || self.busy
+            || self.opening_image
+        {
+            self.browser_active = true;
+            self.browser_idle_until = None;
+        } else if std::mem::take(&mut self.browser_active) {
+            self.browser_idle_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
+        }
+        if let Some(until) = self.browser_idle_until {
+            let remaining = until.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                self.browser_idle_until = None;
+                self.source_textures.clear();
+                if let Some(loader) = &self.image_loader {
+                    loader.clear();
+                }
+                self.library.trim_inactive();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
         if self.view != View::Library {
             self.library.clear_desk_preview();
         }
@@ -2656,6 +2687,9 @@ impl MyImageApp {
             &mut self.privacy_preview,
         );
         self.settings.editor_dock_position = self.editor.dock_position();
+        if let Some(mode) = self.editor.take_dock_mode_change() {
+            self.settings.editor_dock = mode;
+        }
     }
 }
 
@@ -2794,7 +2828,10 @@ impl MyImageApp {
             });
         self.recents_panel(ctx);
 
-        let previous_dock = self.settings.editor_dock_position;
+        let previous_dock = (
+            self.settings.editor_dock,
+            self.settings.editor_dock_position,
+        );
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).fill(appearance::workspace_fill(ctx)))
             .show(ctx, |ui| {
@@ -2855,7 +2892,12 @@ impl MyImageApp {
                 .toolbar_layout_version
                 .max(crate::editor::TOOLBAR_LAYOUT_VERSION);
             self.persist_settings();
-        } else if previous_dock != self.settings.editor_dock_position {
+        } else if previous_dock
+            != (
+                self.settings.editor_dock,
+                self.settings.editor_dock_position,
+            )
+        {
             self.persist_settings();
         }
     }
@@ -3311,6 +3353,14 @@ mod loading_performance {
                 let prepared = cache.open(&path, side as u32).unwrap();
                 let background = start.elapsed();
                 let texture = textures.get(&ctx, prepared.source);
+                if !cfg!(debug_assertions) {
+                    let limit = if attempt == 0 { 750 } else { 75 };
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_millis(limit),
+                        "Opening took {:?} on attempt {attempt}",
+                        start.elapsed()
+                    );
+                }
                 eprintln!(
                     "opening prepared side={side} attempt={attempt}: background={background:?}, UI enqueue={:?}, total={:?}",
                     start.elapsed() - background,

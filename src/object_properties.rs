@@ -686,20 +686,13 @@ pub(super) fn quick_glyph(
 }
 
 pub(super) fn quick_frame(ui: &egui::Ui) -> egui::Frame {
+    let p = crate::appearance::palette(ui.ctx());
     egui::Frame::popup(ui.style())
-        .fill(crate::appearance::palette(ui.ctx()).paper)
-        .corner_radius(9)
+        .fill(p.surface)
+        .corner_radius(11)
         .inner_margin(4)
-        .stroke(Stroke::new(
-            0.7,
-            crate::appearance::palette(ui.ctx()).border,
-        ))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 2],
-            blur: 8,
-            spread: 0,
-            color: Color32::from_black_alpha(16),
-        })
+        .stroke(Stroke::new(1., p.border.lerp_to_gamma(p.muted, 0.12)))
+        .shadow(crate::appearance::floating_shadow(p))
 }
 
 #[derive(Clone, Copy)]

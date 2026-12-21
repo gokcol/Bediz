@@ -6,17 +6,24 @@ Capture screenshots, record video, and annotate images or paused video frames on
 
 [Get Bediz from Microsoft Store](https://apps.microsoft.com/detail/9PL3HWB23J38). Record a display or up to four windows in one MP4, then play it back and annotate individual frames in Bediz.
 
+## New in Bediz 5.1
+
+- **Edit curved arrows.** Arrowheads, circles and diamonds stay attached through tight bends. Switch to an elbow and the bend handle stays on the line.
+- **Organize captures from Recents.** Right-click a thumbnail to move an image to an existing album or create one in the picker. Review the move before confirming.
+- **Customize any toolbar.** Open **More tools → Toolbar options** to switch layouts or choose tools. Drag the **More tools** button to move a Magnetic or Floating Dock.
+- **Search and browse faster.** Bediz reuses small previews and recognized text during your session. Clear the search index in **Settings → Library**.
+
 ## New in Bediz 5.0
 
 - **Record a walkthrough.** Choose **Step Recorder** from Home or Capture. Choose a display, close private windows and start the three-second countdown. Each primary click on that display saves a full screenshot to a local Walkthrough album. Pause with the capture shortcut or the floating controls. Choose **Done** to review editable markers, add captions and export a PDF. Check for missed rapid clicks and sensitive information before sharing.
-- **Find captures by their contents.** Choose the scan icon in Library, Albums or an open album. Search visible text in Library projects or album entries with local OCR. Review highlighted matches beside thumbnails, or switch to a compact list. Sort results by date, name, folder or album without rescanning. Compare duplicate and similar captures side by side. Opening a match does not delete anything.
+- **Find captures by their contents.** Choose the magnifying glass in Library, Albums or an open album. Search visible text in Library projects or album entries with local OCR. Review highlighted matches beside thumbnails, or switch to a compact list. Sort results by date, name, folder or album without rescanning. Compare duplicate and similar captures side by side. Opening a match does not delete anything.
 - **Reuse artwork.** Save up to 24 styles with the star in Editor. Drag a picture or a project's visible image from Recents onto the canvas as a new layer. Color palettes share recent colors for the session.
 - **Set up the canvas.** In **Settings → Tools**, toggle automatic expansion, pick a preview color for transparency and assign letters to tools. The backdrop leaves exported transparency intact.
 - **Find a command** with **Command+K** on Mac or **Ctrl+K** on Windows. Search for a tool while editing or choose Save As for email, presentation, PDF and web presets.
 
 ## Bediz 4.5
 
-- **Four editor toolbars.** Magnetic Dock starts on the left. Drag the grip to another edge or use the magnet. Choose Floating Dock, Focus Dock or Classic in **Calico → Settings → Workspace**. Your pinned tools keep their order.
+- **Four editor toolbars.** Magnetic Dock starts on the left. Drag **More tools** to another edge. Choose Floating Dock, Focus Dock or Classic in **More tools → Toolbar options** or **Calico → Settings → Workspace**. Your pinned tools keep their order.
 - **Mixed text formatting.** Highlight a few words in a text box or callout to change just their typeface, size, color or emphasis. Projects saved with mixed formatting require build 231 or later.
 - **Faster tool switching.** Click an active tool again to return to Select. Click the highlighted stamp to stop placing copies. Use **Command+Shift+A** on Mac or **Ctrl+Shift+A** on Windows to select all annotations.
 
@@ -122,7 +129,9 @@ The macOS top **MyImage** menu now opens the same centered **About MyImage** dia
 
 ## New in 2.2.3 · build 102
 
-About now matches MyPDF’s clean, centered card: Calico icon, version band, developer credit, separate What’s New and Check for Updates buttons, and support links. The check button immediately uses Microsoft Store on Windows or GitHub on Mac. The dialog stays within smaller windows.
+About and What’s New include optional links to star Bediz on GitHub and review it on the platform store. Windows opens the Microsoft Store review form, with a web listing fallback. On Mac, set `BEDIZ_MAC_APP_STORE_ID` to the numeric App Store Connect Apple ID when building for a published listing. Leave it unset before publication to hide the Mac App Store link. No review prompt interrupts capture or editing.
+
+About also includes separate What’s New and Check for Updates buttons and support links. The check button uses Microsoft Store on Windows or GitHub on Mac. The dialog stays within smaller windows.
 
 ## New in 2.2.2 · build 101
 
@@ -182,7 +191,11 @@ Open **Calico → Settings** in the bottom-right corner. Bediz opens **Library**
 
 **Settings → Tools → Pointer** offers Standard (default) and Calico. Calico includes a cat-accented arrow, open/closed grab paws, and matching crosshair, text, link, move, resize, status and zoom pointers. Precision hotspots stay exact. Fill keeps its bucket and selected color with a small cat accent. The same preference applies in the editor and capture controls. This UI artwork is excluded from image exports.
 
-In **Settings → Workspace → Editor toolbar**, choose **Magnetic Dock** (default) to snap the toolbar to a canvas edge. Drag its six-dot grip or click the magnet to pick a side. **Floating Dock** stays where you drag it. Click the grip and use the arrow keys to reposition either dock. **Focus Dock** hides while you work. Hover over or tap the bottom tab to bring the tools back. **Classic** restores the original toolbar for each theme. Your pinned tools and their order carry over. Open **More tools** for anything that does not fit.
+In any layout, open **More tools → Toolbar options**. Choose **Customize toolbar** to add or remove tools with the checkboxes and reorder them with the arrows. Removed tools stay available in **More tools**.
+
+Switch toolbar styles in that menu or in **Settings → Workspace → Editor toolbar**. Your pinned tools and their order carry over.
+
+Drag the **More tools** button to move **Magnetic Dock** or **Floating Dock**, or click it and use the arrow keys. Magnetic Dock snaps to a canvas edge. You can also pick a side in **Toolbar options**. Floating Dock stays where you drop it. **Reset position** restores just the current dock. **Focus Dock** hides while you work. Hover over or tap the bottom tab to bring the tools back. **Classic** restores the original toolbar for each theme.
 
 Use the **Properties** icon on the editor toolbar to show or hide the right panel. The panel’s **X** closes it, and reopening brings back the selected section. Use the icons in the panel header to switch sections.
 
@@ -321,7 +334,7 @@ Dialogs and prompts share the **Studio Contrast** design: charcoal headers, cont
 
 Selected editable objects show a compact floating properties bar near their boundary and matching controls in the right inspector. Use swatches, visual style menus, presets and sliders. Arrows support solid/dashed/dotted lines and independent endpoint shapes/sizes. A slider drag creates one undo step; exact numeric entry remains optional. Arrangement stays in the inspector footer.
 
-Open **More tools → Customize toolbar** to pin and reorder tools. Extra tools remain in **More tools**. Open **Properties** to adjust the selected tool or object, manage layers and apply presets. Right-click the image for crop, resize, rotation, clipboard and zoom controls.
+Choose **More tools → Toolbar options → Customize toolbar**. Extra tools remain in **More tools**. Open **Properties** to adjust the selected tool or object, manage layers and apply presets. Right-click the image for crop, resize, rotation, clipboard and zoom controls.
 
 1. Capture an image or choose **File → Open…** to start in Editor. **Open Project…** opens editable `.myimage` and `.snagx` files.
 2. Choose **Text** and click the image, or double-click an existing caption or callout. Drag across a phrase and use **Aa** to change its typeface, size, bold, italic or underline. Use the swatch to change the selected words’ color. With a caret and no highlighted text, these controls affect the whole box. Alignment applies to the whole box. Press Command/Ctrl+Enter to apply or Esc to cancel. Choose **Arrow** or **Shapes**, then drag on the image. **Shapes** opens a compact picker in the right inspector. **2D** contains rectangle, rounded rectangle, ellipse, triangle, diamond, pentagon, hexagon, star, cross, and parallelogram. **3D** contains cylinder, prism, cone, sphere, hexagonal prism, torus and tetrahedron, drawn as editable projected diagrams with internal edges. The torus keeps its center transparent. Quick styles preview the chosen shape; color, stroke, and fill remain adjustable. Selecting an existing shape lets you change its type without losing its bounds or style, with undo support.

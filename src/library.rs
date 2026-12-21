@@ -202,6 +202,60 @@ pub struct AlbumSummary {
     pub entries: usize,
 }
 
+// Compressed, final thumbnails only. Never reuse a raw project image as a preview:
+// it may contain hidden, cropped or redacted pixels. Search and Library share this
+// cache, independently of the smaller set of currently uploaded GPU textures.
+struct SmallPreview {
+    png: Vec<u8>,
+    original_size: [u32; 2],
+}
+type PreviewStore = crate::session_cache::Cache<SmallPreview, 512, { 8 * 1024 * 1024 }>;
+#[derive(Default, Clone)]
+pub(crate) struct Thumbnails(std::sync::Arc<std::sync::Mutex<PreviewStore>>);
+impl Thumbnails {
+    pub(crate) fn project(&self, path: &Path) -> Result<Thumbnail, String> {
+        self.project_counted(path, &mut 0)
+    }
+    pub(crate) fn project_counted(
+        &self,
+        path: &Path,
+        decoded: &mut u64,
+    ) -> Result<Thumbnail, String> {
+        use image::{ImageEncoder, codecs::png::PngEncoder};
+        let mut fresh = None;
+        let preview = PreviewStore::get_or_build(&self.0, path, None, || {
+            let document = document::load_project(path)?;
+            *decoded = decoded.saturating_add(document.image.as_raw().len() as u64);
+            let original_size = document.output_size();
+            let image = render::thumbnail(&document, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)?;
+            drop(document);
+            let mut png = Vec::new();
+            PngEncoder::new(&mut png)
+                .write_image(
+                    image.as_raw(),
+                    image.width(),
+                    image.height(),
+                    image::ExtendedColorType::Rgba8,
+                )
+                .map_err(|e| e.to_string())?;
+            let cost = png.capacity();
+            fresh = Some(image);
+            Ok((SmallPreview { png, original_size }, cost))
+        })?;
+        let image = match fresh {
+            Some(image) => image,
+            None => image::load_from_memory_with_format(&preview.png, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?
+                .into_rgba8(),
+        };
+        Ok(Thumbnail {
+            image,
+            original_size: preview.original_size,
+            album: None,
+        })
+    }
+}
+
 /// Capture dates come from `root/YYYY/MM/DD`, including files in its subfolders.
 /// Other files use their modification date in the user's local timezone. Saving
 /// a project beside its original therefore never moves it to another day.
@@ -477,7 +531,7 @@ pub(crate) fn thumbnail_at(
     }
 }
 
-fn fit_image(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+pub(crate) fn fit_image(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     if image.width() <= width && image.height() <= height {
         image.clone()
     } else {
@@ -491,7 +545,7 @@ fn fit_image(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
 
 pub(crate) fn visible_pixels(path: &Path) -> Result<RgbaImage, String> {
     match entry_kind(path) {
-        Some(EntryKind::Project) => render::flatten(&document::load_project(path)?),
+        Some(EntryKind::Project) => render::flatten_owned(document::load_project(path)?),
         Some(EntryKind::Image) => decode_image(path),
         _ => Err("Choose an image or a Bediz project.".into()),
     }
@@ -900,6 +954,18 @@ mod tests {
         let preview = thumbnail(&entry).unwrap();
         assert_eq!(preview.original_size, [96, 64]);
         assert_eq!(preview.image, render::flatten(&doc).unwrap());
+        let owned = document::load_project(&path).unwrap();
+        let address = owned.image.as_ptr();
+        let rendered = render::flatten_owned(owned).unwrap();
+        assert_eq!(rendered.as_ptr(), address);
+        assert_eq!(rendered, preview.image);
+        let cache = Thumbnails::default();
+        let mut decoded = 0;
+        let first = cache.project_counted(&path, &mut decoded).unwrap();
+        assert_eq!(first.image, preview.image);
+        let second = cache.clone().project_counted(&path, &mut decoded).unwrap();
+        assert_eq!(second.image, preview.image);
+        assert_eq!(decoded, 96 * 64 * 4);
         assert!(
             preview
                 .image
@@ -911,6 +977,41 @@ mod tests {
         assert_eq!(reopened.annotations, doc.annotations);
         reopened.annotations.clear();
         assert_eq!(render::flatten(&reopened).unwrap(), *doc.image);
+        document::save_project(&reopened, &path).unwrap();
+        assert_eq!(
+            cache.project_counted(&path, &mut decoded).unwrap().image,
+            *doc.image
+        );
+        assert_eq!(decoded, 2 * 96 * 64 * 4);
+    }
+
+    #[test]
+    #[ignore = "optimized thumbnail cache measurement on a generated project"]
+    fn measure_thumbnail_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.myimage");
+        let doc = Document {
+            image: std::sync::Arc::new(RgbaImage::from_fn(3200, 2000, |x, y| {
+                Rgba([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8, 255])
+            })),
+            annotations: vec![],
+            geometry: Default::default(),
+        };
+        document::save_project(&doc, &path).unwrap();
+        drop(doc);
+        let cache = Thumbnails::default();
+        let start = std::time::Instant::now();
+        let first = cache.project(&path).unwrap();
+        let cold = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(cache.project(&path).unwrap().image, first.image);
+        }
+        let warm = start.elapsed() / 20;
+        eprintln!("Thumbnail, 3200x2000 project, cold {cold:?}, cached average {warm:?}");
+        if !cfg!(debug_assertions) {
+            assert!(warm < std::time::Duration::from_millis(16));
+        }
     }
 
     #[test]

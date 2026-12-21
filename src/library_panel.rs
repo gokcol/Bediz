@@ -118,13 +118,18 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(ctx: egui::Context, generation: Arc<AtomicU64>) -> Result<Self, String> {
+    fn start(
+        ctx: egui::Context,
+        generation: Arc<AtomicU64>,
+        thumbnails: library::Thumbnails,
+    ) -> Result<Self, String> {
         let (requests, receive) = mpsc::sync_channel(MAX_PENDING + 1);
         let (send, replies) = mpsc::channel();
         std::thread::Builder::new()
             .name("myimage-library".into())
             .spawn(move || {
                 let mut watch = availability::Watched::default();
+                let mut decoded = 0u64;
                 while let Some(request) = watch.next(&receive) {
                     let version = match &request {
                         Request::Scan(version, _)
@@ -154,7 +159,14 @@ impl Worker {
                         Request::CheckPaths(version, group, paths) => {
                             Reply::Missing(version, watch.replace(version, group, paths))
                         }
-                        Request::Recheck(version) => Reply::Missing(version, watch.check()),
+                        Request::Recheck(version) => {
+                            // Use the existing background file check after large thumbnail batches.
+                            if decoded >= 16 * 1024 * 1024 {
+                                crate::session_cache::release_unused();
+                                decoded = 0;
+                            }
+                            Reply::Missing(version, watch.check())
+                        }
                         Request::Scan(version, root) => Reply::Scan(
                             version,
                             library::scan(&root).map(|mut index| {
@@ -165,7 +177,12 @@ impl Worker {
                             }),
                         ),
                         Request::Thumbnail(version, entry) => {
-                            let result = library::thumbnail(&entry).map(PreparedThumbnail::from);
+                            let result = if entry.kind == EntryKind::Project {
+                                thumbnails.project_counted(&entry.path, &mut decoded)
+                            } else {
+                                library::thumbnail(&entry)
+                            }
+                            .map(PreparedThumbnail::from);
                             if result.is_err() && crate::library_files::is_missing(&entry.path) {
                                 Reply::Missing(version, vec![entry.path])
                             } else {
@@ -213,6 +230,8 @@ struct CachedPreview {
 pub(crate) struct RecentDrag(pub PathBuf);
 
 pub struct LibraryPanel {
+    pub(crate) thumbnails: library::Thumbnails,
+    album_index: Option<albums::AlbumIndex>,
     root: Option<PathBuf>,
     preferences: library::BrowserPreferences,
     preferences_dirty: bool,
@@ -260,6 +279,8 @@ pub struct LibraryPanel {
 impl Default for LibraryPanel {
     fn default() -> Self {
         Self {
+            thumbnails: Default::default(),
+            album_index: None,
             root: None,
             preferences: Default::default(),
             preferences_dirty: false,
@@ -641,11 +662,11 @@ impl LibraryPanel {
                             "Unsaved changes".into()
                         } else {
                             self.album_summary(path)
-                                .map_or_else(|| filename.into_owned(), |album| album.title.clone())
+                                .map_or_else(|| capture_time(&filename).unwrap_or_else(||filename.into_owned()), |album| album.title.clone())
                         };
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             label,
-                            FontId::proportional(10.),
+                            FontId::proportional(11.),
                             appearance::palette(ui.ctx()).ink,
                         );
                         job.wrap.max_width = rect.width() - 8.;
@@ -757,6 +778,7 @@ impl LibraryPanel {
     // Only membership and favorite edits affect the two sidebar totals.
     // Searching, sorting and scrolling all reuse them.
     fn collections_changed(&mut self) {
+        self.album_index = None;
         self.collection_counts = None;
         self.filter_dirty = true;
     }
@@ -818,6 +840,7 @@ impl LibraryPanel {
     /// A completed save changes one preview, not every visible library item.
     /// Keep the previous thumbnail on screen while its replacement is prepared.
     pub fn file_saved(&mut self, path: &Path) {
+        self.album_index = None;
         self.desk.invalidate(path);
         // Replies queued before the atomic save must not replace its new preview
         // or index. Other cached textures remain valid across this generation.
@@ -838,6 +861,19 @@ impl LibraryPanel {
 
     pub fn release_textures(&mut self) {
         self.refresh();
+        self.worker = None;
+        self.thumbnails = Default::default();
+    }
+
+    pub(crate) fn trim_inactive(&mut self) {
+        // Keep the visible Recents set to avoid reloading the strip.
+        let recents = &self.checked_paths[availability::WatchSet::Recents as usize];
+        self.previews.retain(|path, _| recents.contains(path));
+        self.preview_bytes = self.previews.values().map(|p| p.bytes).sum();
+        self.outdated_previews
+            .retain(|path| self.previews.contains_key(path));
+        self.gallery = None;
+        self.album_index = None;
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -978,7 +1014,11 @@ impl LibraryPanel {
             return;
         }
         if self.worker.is_none() {
-            match Worker::start(ctx.clone(), self.generation.clone()) {
+            match Worker::start(
+                ctx.clone(),
+                self.generation.clone(),
+                self.thumbnails.clone(),
+            ) {
                 Ok(worker) => {
                     self.checked_paths = Default::default();
                     self.worker = Some(worker);
@@ -1161,6 +1201,29 @@ fn build_calendar<'a>(entries: impl IntoIterator<Item = &'a LibraryEntry>) -> Ca
     calendar
 }
 
+/// The generated name preserves nanoseconds for uniqueness. The full file name
+/// stays available in hover text and accessibility labels.
+fn capture_time(filename: &str) -> Option<String> {
+    let (stem, ext) = filename.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("myimage") {
+        return None;
+    }
+    let (time, suffix) = stem.split_once('-')?;
+    if time.len() != 6
+        || suffix.len() != 9
+        || !time
+            .bytes()
+            .chain(suffix.bytes())
+            .all(|v| v.is_ascii_digit())
+        || &time[..2] > "23"
+        || &time[2..4] > "59"
+        || &time[4..] > "59"
+    {
+        return None;
+    }
+    Some(format!("{}:{}:{}", &time[..2], &time[2..4], &time[4..]))
+}
+
 fn filter_entries(entries: &[LibraryEntry], filter: DateFilter, search: &str) -> Vec<usize> {
     let search = search.trim().to_lowercase();
     entries
@@ -1168,7 +1231,10 @@ fn filter_entries(entries: &[LibraryEntry], filter: DateFilter, search: &str) ->
         .enumerate()
         .filter_map(|(index, entry)| {
             (filter.includes(entry.date)
-                && (search.is_empty() || entry.name.to_lowercase().contains(&search)))
+                && (search.is_empty()
+                    || entry.name.to_lowercase().contains(&search)
+                    || (search.contains(':')
+                        && capture_time(&entry.name).is_some_and(|time| time.contains(&search)))))
             .then_some(index)
         })
         .collect()
@@ -1269,6 +1335,40 @@ mod tests {
             .map(PathBuf::from)
         );
         assert_eq!(paths.last().unwrap(), Path::new("23.myimage"));
+    }
+
+    #[test]
+    fn generated_names_are_readable_and_searchable_without_rewriting_titles() {
+        let entry = entry("090713-123456789.myimage", 2026, 10, 17);
+        assert_eq!(capture_time(&entry.name).as_deref(), Some("09:07:13"));
+        for name in [
+            "310713-123456789.myimage",
+            "design-notes.myimage",
+            "090713-123456789.png",
+            "Üçüm-123456789.myimage",
+        ] {
+            assert!(capture_time(name).is_none());
+        }
+        for term in ["09:07", "090713"] {
+            assert_eq!(
+                filter_entries(std::slice::from_ref(&entry), DateFilter::Year(2026), term),
+                [0]
+            );
+        }
+    }
+
+    #[test]
+    fn inactive_cache_keeps_only_the_recents_strip() {
+        let mut panel = LibraryPanel::default();
+        let ctx = egui::Context::default();
+        let path = Path::new("recent.myimage");
+        let id = cached_texture(&mut panel, &ctx, path);
+        cached_texture(&mut panel, &ctx, Path::new("other.myimage"));
+        panel.checked_paths[availability::WatchSet::Recents as usize].push(path.to_owned());
+        panel.trim_inactive();
+        assert_eq!(texture_id(&panel, path), id);
+        assert_eq!(panel.previews.len(), 1);
+        assert_eq!(panel.preview_bytes, 64);
     }
 
     #[test]

@@ -255,8 +255,7 @@ impl LibraryPanel {
             action = Some(LibraryAction::Duplicate(paths.clone()));
             ui.close();
         }
-        if !recent
-            && !paths.is_empty()
+        if !paths.is_empty()
             && paths
                 .iter()
                 .all(|path| crate::project_store::is_project(path))
@@ -405,6 +404,33 @@ mod tests {
             .unwrap_or_else(|| panic!("Missing {label}"))
     }
     #[test]
+    fn recents_move_to_album_only_offers_eligible_selections() {
+        let ctx = egui::Context::default();
+        for (selected, eligible) in [
+            (vec!["Picture.myimage"], true),
+            (vec!["Video.mp4"], false),
+            (vec!["Album.bedizalbum"], false),
+            (vec!["Picture.myimage", "Video.mp4"], false),
+            (vec!["Picture.myimage", "Album.bedizalbum"], false),
+        ] {
+            let mut panel = LibraryPanel::default();
+            panel
+                .recent_selection
+                .paths
+                .extend(selected.iter().map(PathBuf::from));
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panel.file_menu(ui, Path::new(selected[0]), true);
+                });
+            });
+            let offered = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Move to Album…")
+            });
+            assert_eq!(offered, eligible, "{selected:?}");
+        }
+    }
+
+    #[test]
     fn library_and_recents_pointer_selection_delete_and_context_are_scoped() {
         for recent in [false, true] {
             let ctx = egui::Context::default();
@@ -510,10 +536,29 @@ mod tests {
             find(&out, "Move to Trash…");
             find(&out, "Duplicate");
             find(&out, "Copy");
+            let at = find(&out, "Move to Album…");
             if recent {
                 find(&out, "Remove from Recents");
-            } else {
-                find(&out, "Move to Album…");
+            }
+            for pressed in [true, false] {
+                let (_, action) = frame(
+                    &ctx,
+                    &mut p,
+                    recent,
+                    &paths,
+                    vec![
+                        egui::Event::PointerMoved(at),
+                        primary(at, pressed, egui::Modifiers::NONE),
+                    ],
+                    egui::Modifiers::NONE,
+                );
+                if pressed {
+                    assert!(action.is_none());
+                } else {
+                    assert!(
+                        matches!(action,Some(LibraryAction::MoveToAlbum(selected)) if selected==paths[..2])
+                    );
+                }
             }
         }
     }

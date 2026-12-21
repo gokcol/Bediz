@@ -12,6 +12,12 @@ fn real_captures_release_display_buffers() {
     let mut child = std::process::Command::new(app.join("Contents/MacOS/Bediz"))
         .arg("--demo")
         .env("BEDIZ_CAPTURE_TEST_DIR", scratch.path())
+        // Keep a generous limit for unoptimized debug builds. Performance runs
+        // with an optimized debug bundle can pass a tighter hardware budget.
+        .env(
+            "BEDIZ_CAPTURE_MAX_MS",
+            std::env::var("BEDIZ_CAPTURE_MAX_MS").unwrap_or_else(|_| "3000".into()),
+        )
         .env("MYIMAGE_RECOVERY_DIR", scratch.path().join("recovery"))
         .spawn()
         .expect("Launch the signed debug Bediz bundle");

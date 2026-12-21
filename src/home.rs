@@ -154,7 +154,7 @@ impl MyImageApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.spacing_mut().item_spacing = vec2(11., 11.);
-                            if home_heading(ui, self.settings.capture_shortcut.label()) {
+                            if home_heading(ui, &self.settings) {
                                 self.open_capture_hotkey(ctx);
                             }
                             ui.add_space(3.);
@@ -213,16 +213,14 @@ impl MyImageApp {
     }
 }
 
-fn home_heading(ui: &mut egui::Ui, shortcut: String) -> bool {
+fn home_heading(ui: &mut egui::Ui, settings: &Settings) -> bool {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Start here").font(appearance::heading(ui.ctx(), 24.)));
-        let shortcut = egui::RichText::new(shortcut).size(12.).weak();
         if ui.available_width() < 176. {
             return false;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Button::new(shortcut).frame(false))
-                .hover_hint("Change capture hotkey")
+            crate::capture_panel::shortcut_keys(ui, settings, appearance::palette(ui.ctx()))
                 .clicked()
         })
         .inner

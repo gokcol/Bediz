@@ -7,6 +7,7 @@ param(
     [string]$Publisher,
     [string]$PublisherDisplayName,
     [string]$DisplayName = 'Bediz',
+    [string]$PackageDisplayName = 'Bediz – Screenshot & Screen Recorder',
     [string]$PackageVersion,
     [string]$OutputDirectory = 'dist/msix',
     [switch]$SkipBuild
@@ -24,6 +25,7 @@ try {
         $Publisher = 'CN=MyImage Packaging Test'
         $PublisherDisplayName = 'MyImage packaging tests'
         $DisplayName = 'Bediz Packaging Test'
+        $PackageDisplayName = $DisplayName
     } else {
         if (-not $IdentityName -or -not $Publisher -or -not $PublisherDisplayName) {
             throw 'Store packaging requires IdentityName, Publisher and PublisherDisplayName from Partner Center. Use -TestIdentity only for validation.'
@@ -35,7 +37,7 @@ try {
     if ($IdentityName -notmatch '^[A-Za-z0-9.-]{3,50}$') { throw 'Invalid package identity name.' }
     if (-not $Publisher.StartsWith('CN=') -or $Publisher.Length -gt 8192) { throw 'Invalid publisher distinguished name.' }
     $null = [System.Security.Cryptography.X509Certificates.X500DistinguishedName]::new($Publisher)
-    foreach ($value in @($PublisherDisplayName, $DisplayName)) {
+    foreach ($value in @($PublisherDisplayName, $DisplayName, $PackageDisplayName)) {
         if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 256) { throw 'Display names must contain 1–256 characters.' }
     }
     $crateVersion = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
@@ -99,7 +101,8 @@ try {
         $manifest.Package.Identity.SetAttribute('Name', $IdentityName)
         $manifest.Package.Identity.SetAttribute('Publisher', $Publisher)
         $manifest.Package.Identity.SetAttribute('Version', $PackageVersion)
-        $manifest.Package.Properties.DisplayName = $DisplayName
+        # The Store uses the full title. Start and startup settings use the short app name.
+        $manifest.Package.Properties.DisplayName = $PackageDisplayName
         $manifest.Package.Properties.PublisherDisplayName = $PublisherDisplayName
         $visual = $manifest.GetElementsByTagName('VisualElements', 'http://schemas.microsoft.com/appx/manifest/uap/windows10')[0]
         $visual.SetAttribute('DisplayName', $DisplayName)
@@ -134,7 +137,7 @@ try {
         if ($roundTrip.Package.Identity.Name -ne $IdentityName -or $roundTrip.Package.Identity.Publisher -ne $Publisher -or
             $roundTrip.Package.Identity.Version -ne $PackageVersion) { throw 'Packaged identity does not match the requested identity.' }
         $roundTripVisual = $roundTrip.GetElementsByTagName('VisualElements', 'http://schemas.microsoft.com/appx/manifest/uap/windows10')[0]
-        if ($roundTrip.Package.Properties.DisplayName -cne $DisplayName -or
+        if ($roundTrip.Package.Properties.DisplayName -cne $PackageDisplayName -or
             $roundTrip.Package.Properties.PublisherDisplayName -cne $PublisherDisplayName -or
             $roundTripVisual.GetAttribute('DisplayName') -cne $DisplayName -or
             $roundTripStartup.GetAttribute('DisplayName') -cne $DisplayName) {
@@ -148,7 +151,8 @@ try {
         [ordered]@{
             identityMode = $(if ($TestIdentity) { 'test-only' } else { 'store' })
             name = $IdentityName; publisher = $Publisher; publisherDisplayName = $PublisherDisplayName
-            displayName = $DisplayName; appVersion = $crateVersion; version = $PackageVersion; architecture = 'x64'
+            displayName = $DisplayName; packageDisplayName = $PackageDisplayName
+            appVersion = $crateVersion; version = $PackageVersion; architecture = 'x64'
             minimumWindowsVersion = '10.0.19041.0'; sdkVersion = $sdk.Name
             sourceCommit = $commit; sha256 = $digest; signed = $false
         } | ConvertTo-Json | Set-Content "$package.json" -Encoding utf8

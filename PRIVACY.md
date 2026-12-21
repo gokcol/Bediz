@@ -1,11 +1,11 @@
 # Bediz privacy policy
 
-Updated 15 December 2026
+Updated 18 December 2026
 
 Bediz is a desktop capture and annotation app by Orhan Gökçöl for macOS and
 Windows. These notes cover the GitHub and Microsoft Store editions.
 
-## Step Recorder and search in Bediz 5.0
+## Step Recorder and search
 
 Step Recorder starts only when you choose a display and start recording.
 It samples the primary mouse button and pointer location. Each recorded click
@@ -16,7 +16,10 @@ ends the session and keeps saved steps in the Albums folder.
 
 Search inside and duplicate review process stored images and rendered projects
 on your computer when you start a scan. The scan does not create a permanent
-text index or send images or matches to a service. Review matches yourself
+text index or send images or matches to a service. Bediz keeps a limited
+amount of recognized text and small previews in memory for faster repeat
+searches and browsing. Use Settings → Library → Clear search index to
+discard recognized text. Quitting Bediz also clears these caches. Review matches yourself
 before removing any files. Annotation favorites store style information in
 your local preferences.
 

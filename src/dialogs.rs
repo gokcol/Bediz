@@ -107,8 +107,8 @@ impl<'a> Dialog<'a> {
         let header = Frame::new()
             .fill(palette.surface)
             .corner_radius(CornerRadius {
-                nw: 8,
-                ne: 8,
+                nw: 12,
+                ne: 12,
                 sw: 0,
                 se: 0,
             })
@@ -129,7 +129,7 @@ impl<'a> Dialog<'a> {
                         20.,
                     );
                     let text_width =
-                        (width - 28. - 44. - if closable { 32. } else { 0. }).max(100.);
+                        (width - 28. - 44. - if closable { 38. } else { 0. }).max(100.);
                     ui.allocate_ui_with_layout(
                         egui::vec2(text_width, 0.),
                         egui::Layout::top_down(egui::Align::Min),
@@ -146,7 +146,9 @@ impl<'a> Dialog<'a> {
                             if !self.subtitle.is_empty() {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(self.subtitle).size(12.).color(palette.muted),
+                                        RichText::new(self.subtitle)
+                                            .size(12.5)
+                                            .color(palette.muted),
                                     )
                                     .wrap(),
                                 );
@@ -154,10 +156,26 @@ impl<'a> Dialog<'a> {
                         },
                     );
                     if closable {
-                        let button = ui.add(
-                            egui::Button::new(RichText::new("×").size(19.).color(palette.muted))
-                                .frame(false),
+                        let (rect, button) =
+                            ui.allocate_exact_size(Vec2::splat(28.), egui::Sense::click());
+                        let active = button.hovered() || button.has_focus();
+                        ui.painter().rect_filled(
+                            rect,
+                            8,
+                            if active { palette.cream } else { palette.paper },
                         );
+                        appearance::icon(
+                            ui.painter(),
+                            rect.center(),
+                            Icon::Close,
+                            if active {
+                                palette.highlight()
+                            } else {
+                                palette.muted
+                            },
+                            13.,
+                        );
+                        let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
                         close = button.clone().hover_hint("Close").clicked();
                         button.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -196,7 +214,7 @@ pub fn surface(ctx: &egui::Context) -> Frame {
     Frame::new()
         .fill(appearance::palette(ctx).paper)
         .stroke(Stroke::new(1., appearance::palette(ctx).border))
-        .corner_radius(8)
+        .corner_radius(12)
         .shadow(Shadow {
             offset: [0, 12],
             blur: 30,
@@ -220,7 +238,7 @@ fn apply_style(ui: &mut egui::Ui) {
         &mut visuals.widgets.hovered,
         &mut visuals.widgets.active,
     ] {
-        widget.corner_radius = CornerRadius::same(5);
+        widget.corner_radius = CornerRadius::same(7);
         widget.bg_stroke = Stroke::new(1., palette.border);
     }
     visuals.widgets.inactive.bg_fill = palette.surface;
@@ -274,8 +292,8 @@ pub fn button(
         egui::Button::new("")
             .fill(fill)
             .stroke(Stroke::new(1., line))
-            .corner_radius(6)
-            .min_size(egui::vec2(label_width + 64., 32.)),
+            .corner_radius(8)
+            .min_size(egui::vec2(label_width + 46., 32.)),
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled && ui.is_enabled(), label)
@@ -287,7 +305,7 @@ pub fn button(
                 appearance::satin(
                     ui.painter(),
                     response.rect,
-                    6.,
+                    8.,
                     matches!(action, Action::Primary),
                     response.is_pointer_button_down_on(),
                 );
@@ -300,12 +318,12 @@ pub fn button(
                     spread: 0,
                     color: Color32::from_black_alpha(22),
                 }
-                .as_shape(response.rect, 6),
+                .as_shape(response.rect, 8),
             );
             if response.hovered() || response.has_focus() {
                 ui.painter().rect_stroke(
                     response.rect.expand(1.),
-                    7,
+                    9,
                     Stroke::new(1.5, appearance::palette(ui.ctx()).accent),
                     egui::StrokeKind::Outside,
                 );
@@ -343,10 +361,14 @@ pub fn danger(ui: &mut egui::Ui, label: &str, icon: Icon) -> Response {
     button(ui, label, icon, Action::Danger, true)
 }
 pub fn actions<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.add_space(4.);
+    ui.add_space(6.);
     ui.separator();
-    ui.add_space(3.);
-    ui.horizontal_wrapped(content).inner
+    ui.add_space(5.);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        content(ui)
+    })
+    .inner
 }
 pub fn notice(ui: &mut egui::Ui, icon: Icon, title: &str, text: &str, error: bool) {
     Frame::new()

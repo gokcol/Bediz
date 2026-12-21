@@ -460,6 +460,11 @@ impl MyImageApp {
                 &mut reference.preview,
             );
             self.settings.editor_dock_position = reference.editor.dock_position();
+            if let Some(mode) = reference.editor.take_dock_mode_change() {
+                self.settings.editor_dock = mode;
+            }
+            // The main editor persists toolbar preferences after this frame.
+            self.editor.sync_frame_toolbar(&mut reference.editor);
         });
         if reference.confirm_cancel {
             let modal =

@@ -155,6 +155,8 @@ impl MyImageApp {
                         ui.add_space(10.);
                         release_section(ui, platform_title, platform_notes);
                         ui.add_space(14.);
+                        super::about_ui::review_links(ui);
+                        ui.add_space(10.);
                         let status_card = Frame::new().fill(palette.base).corner_radius(12).inner_margin(14)
                             .show(ui, |ui| {
                                 ui.set_width((width - 28.).max(160.));

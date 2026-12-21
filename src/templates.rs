@@ -1,3 +1,4 @@
+use crate::appearance::{self, Icon, TileTone};
 use crate::document::{Annotation, AnnotationKind, Document, Point};
 use eframe::egui::{self, Color32, Rect, Vec2};
 use std::sync::Arc;
@@ -90,162 +91,345 @@ impl Default for CreatePanel {
         }
     }
 }
+impl Kind {
+    fn tone(self) -> TileTone {
+        match self {
+            Self::Blank => TileTone::Slate,
+            Self::Single | Self::FourSteps => TileTone::Blue,
+            Self::TwoSteps | Self::Landscape => TileTone::Teal,
+            Self::ThreeSteps => TileTone::Violet,
+            Self::BeforeAfter => TileTone::Clay,
+        }
+    }
+
+    // Draw directly at display resolution, even for a custom 4096px canvas.
+    fn preview(self, ui: &egui::Ui, bounds: Rect, detail: Option<&CreatePanel>) {
+        let p = appearance::palette(ui.ctx());
+        let tone = appearance::satin_ink(ui.ctx(), self.tone());
+        let painter = ui
+            .painter()
+            .with_clip_rect(bounds.intersect(ui.clip_rect()));
+        painter.rect_filled(
+            bounds,
+            8,
+            p.surface
+                .lerp_to_gamma(tone, if p.is_dark() { 0.17 } else { 0.10 }),
+        );
+        let [w, h] = detail.map_or_else(|| self.size(), CreatePanel::dimensions);
+        let scale = ((bounds.width() - 20.) / w as f32).min((bounds.height() - 20.) / h as f32);
+        let page = Rect::from_center_size(bounds.center(), Vec2::new(w as f32, h as f32) * scale);
+        painter.add(
+            egui::Shadow {
+                offset: [0, 2],
+                blur: 5,
+                spread: 0,
+                color: Color32::from_black_alpha(42),
+            }
+            .as_shape(page, 2),
+        );
+        let mut fill = Color32::WHITE;
+        if self == Self::Blank
+            && let Some(panel) = detail
+        {
+            let [r, g, b, a] = panel.background;
+            fill = Color32::from_rgba_unmultiplied(r, g, b, a);
+            if a < 255 {
+                egui::color_picker::show_color_at(&painter, Color32::TRANSPARENT, page);
+            }
+        }
+        painter.rect_filled(page, 2, fill);
+        if self == Self::Blank {
+            if detail.is_none() {
+                appearance::icon(&painter, page.center(), Icon::Create, tone, 19.);
+            }
+            return;
+        }
+        let mark = |x, y, width, height, color| {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    page.min + Vec2::new(x, y) * scale,
+                    Vec2::new(width, height) * scale,
+                ),
+                1,
+                color,
+            );
+        };
+        let slate = Color32::from_rgb(155, 173, 196);
+        if let Some(panel) = detail {
+            let title = panel.title.trim();
+            painter.with_clip_rect(page.shrink(1.)).text(
+                page.min + Vec2::new(70., 47.) * scale,
+                egui::Align2::LEFT_TOP,
+                if title.is_empty() { self.name() } else { title },
+                appearance::heading(ui.ctx(), (48. * scale).max(9.)),
+                Color32::from_rgb(0, 115, 128),
+            );
+        } else {
+            mark(70., 58., w as f32 * 0.55, 48., tone);
+        }
+        mark(70., 148., w as f32 * 0.39, 19., slate);
+        for (i, [x, y, sw, sh]) in self.slots().into_iter().enumerate() {
+            let slot = Rect::from_min_size(
+                page.min + Vec2::new(x, y) * scale,
+                Vec2::new(sw, sh) * scale,
+            );
+            let point = |a: f32, b: f32| slot.min + Vec2::new(slot.width() * a, slot.height() * b);
+            let sky = Color32::WHITE.lerp_to_gamma(tone, 0.17);
+            painter.rect_filled(slot, 1, sky);
+            painter.circle_filled(
+                point(0.78, 0.26),
+                slot.height().min(slot.width()) * 0.105,
+                Color32::from_rgb(250, 178, 74),
+            );
+            for (peak, height, alpha) in [
+                (0.65, 0.46, 0.45),
+                (0.29, if i % 2 == 0 { 0.27 } else { 0.41 }, 0.90),
+            ] {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![point(0., 1.), point(peak, height), point(1., 1.)],
+                    sky.lerp_to_gamma(tone, alpha),
+                    egui::Stroke::NONE,
+                ));
+            }
+            let (cx, cy) = if self == Self::ThreeSteps {
+                (610., y + 40.)
+            } else {
+                (x, y + sh + 24.)
+            };
+            mark(cx, cy, sw * 0.49, 27., slate);
+            mark(
+                cx,
+                cy + 47.,
+                sw * 0.67,
+                16.,
+                slate.lerp_to_gamma(Color32::WHITE, 0.38),
+            );
+        }
+    }
+}
+
 impl CreatePanel {
+    fn dimensions(&self) -> [u32; 2] {
+        if self.kind == Kind::Blank {
+            self.size
+        } else {
+            self.kind.size()
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Spec> {
-        let mut create = None;
-        // egui counts quick clicks across controls. Only pair clicks on the same card.
+        let mut create = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let width = ui.available_width().min(1060.);
+                ui.add_space(10.);
+                ui.vertical_centered(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, 0.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(32.), egui::Sense::hover());
+                                appearance::sculpted_tile(
+                                    ui.painter(),
+                                    r.center(),
+                                    TileTone::Violet,
+                                    30.,
+                                );
+                                appearance::icon(
+                                    ui.painter(),
+                                    r.center(),
+                                    Icon::Create,
+                                    Color32::WHITE,
+                                    18.,
+                                );
+                                ui.label(
+                                    egui::RichText::new("Create an image")
+                                        .font(appearance::heading(ui.ctx(), 22.)),
+                                );
+                                if width > 390. {
+                                    ui.weak(format!("{} templates", KINDS.len()));
+                                }
+                            });
+                            ui.add_space(10.);
+                            if width >= 640. {
+                                let right = (width * 0.34).clamp(264., 344.);
+                                ui.spacing_mut().item_spacing.x = 18.;
+                                ui.horizontal_top(|ui| {
+                                    let left = width - right - 18.;
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(left, 0.),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(left);
+                                            create |= self.gallery(ui);
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(right, 0.),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(right);
+                                            create |= self.options(ui);
+                                        },
+                                    );
+                                });
+                            } else {
+                                create |= self.gallery(ui);
+                                ui.add_space(10.);
+                                create |= self.options(ui);
+                            }
+                            ui.add_space(14.);
+                        },
+                    );
+                });
+            });
+        create.then(|| Spec {
+            kind: self.kind,
+            title: self.title.trim().into(),
+            size: self.dimensions(),
+            background: if self.kind == Kind::Blank {
+                self.background
+            } else {
+                [255; 4]
+            },
+        })
+    }
+
+    fn gallery(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = appearance::palette(ui.ctx());
         let now = ui.input(|i| i.time);
         let repeated = ui.input(|i| i.pointer.any_click())
             && self.last_card_click.take().is_some_and(|last| {
                 now - last < ui.ctx().options(|o| o.input_options.max_double_click_delay)
             });
-        let mut double_clicked = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Create an image");
-            ui.weak(
-                "Click a template to adjust its settings. Double-click to create it right away.",
-            );
-            ui.add_space(12.);
-            let columns = ((ui.available_width() / 210.).floor() as usize).clamp(2, 4);
-            egui::Grid::new("template-gallery")
-                .spacing([12., 12.])
-                .num_columns(columns)
-                .show(ui, |ui| {
-                    for (index, kind) in KINDS.into_iter().enumerate() {
-                        let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(190., 172.), egui::Sense::click());
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::SelectableLabel,
-                                ui.is_enabled(),
-                                kind == self.kind,
-                                kind.name(),
-                            )
-                        });
-                        ui.painter().rect(
-                            rect,
-                            8,
-                            crate::appearance::surface(ui.ctx()),
-                            egui::Stroke::new(
-                                if kind == self.kind { 2. } else { 1. },
-                                if kind == self.kind {
-                                    crate::appearance::palette(ui.ctx()).accent
-                                } else {
-                                    Color32::from_gray(215)
-                                },
-                            ),
-                            egui::StrokeKind::Inside,
-                        );
-                        let [w, h] = kind.size();
-                        let scale = (160. / w as f32).min(130. / h as f32);
-                        let page = Rect::from_center_size(
-                            rect.center_top() + Vec2::new(0., 74.),
-                            Vec2::new(w as f32, h as f32) * scale,
-                        );
-                        ui.painter()
-                            .rect_filled(page, 1, Color32::from_rgb(247, 250, 252));
-                        if kind != Kind::Blank {
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    page.min + Vec2::new(70., 65.) * scale,
-                                    Vec2::new(w as f32 * 0.55, 35.) * scale,
-                                ),
-                                1,
-                                crate::appearance::palette(ui.ctx()).accent,
-                            );
-                        }
-                        for [x, y, w, h] in kind.slots() {
-                            let slot = Rect::from_min_size(
-                                page.min + Vec2::new(x, y) * scale,
-                                Vec2::new(w, h) * scale,
-                            );
-                            ui.painter()
-                                .rect_filled(slot, 2, Color32::from_rgb(218, 231, 238));
-                            crate::appearance::icon(
-                                ui.painter(),
-                                slot.center(),
-                                crate::appearance::Icon::View,
-                                Color32::from_rgb(127, 155, 169),
-                                slot.width().min(slot.height()) * 0.3,
-                            );
-                        }
-                        ui.painter().text(
-                            rect.center_bottom() - Vec2::new(0., 17.),
-                            egui::Align2::CENTER_CENTER,
-                            kind.name(),
-                            egui::FontId::proportional(12.),
-                            crate::appearance::palette(ui.ctx()).ink,
-                        );
-                        if response.clicked() {
-                            if response.clicked_by(egui::PointerButton::Primary) {
-                                double_clicked = repeated && self.kind == kind;
-                                self.last_card_click = (!double_clicked).then_some(now);
-                            }
-                            self.kind = kind;
-                        }
-                        if index % columns == columns - 1 {
-                            ui.end_row();
-                        }
-                    }
-                });
-            ui.add_space(12.);
-            ui.separator();
+        let mut create = false;
+        let columns = ((ui.available_width() + 10.) / 172.).floor().clamp(1., 3.) as usize;
+        let width = ((ui.available_width() + 10.) / columns as f32 - 10.).floor();
+        ui.spacing_mut().item_spacing = Vec2::splat(10.);
+        for row in KINDS.chunks(columns) {
             ui.horizontal(|ui| {
+                for &kind in row {
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(width, 138.), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            ui.is_enabled(),
+                            kind == self.kind,
+                            kind.name(),
+                        )
+                    });
+                    if response.clicked() {
+                        create = repeated && kind == self.kind;
+                        self.last_card_click = (!create).then_some(now);
+                        self.kind = kind;
+                    }
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    let selected = kind == self.kind;
+                    let active = response.hovered() || response.has_focus();
+                    ui.painter().rect(
+                        rect,
+                        12,
+                        if selected {
+                            p.surface.lerp_to_gamma(p.accent, 0.07)
+                        } else {
+                            p.surface
+                        },
+                        egui::Stroke::new(
+                            if selected { 2. } else { 1. },
+                            if selected || active {
+                                p.accent
+                            } else {
+                                p.border
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    let mut preview = rect.shrink(7.);
+                    preview.max.y -= 29.;
+                    kind.preview(ui, preview, None);
+                    if selected {
+                        let mark = rect.right_top() + Vec2::new(-20., 20.);
+                        ui.painter().circle_filled(mark, 9., p.accent);
+                        appearance::icon(ui.painter(), mark, Icon::Check, Color32::WHITE, 10.);
+                    }
+                    ui.painter().text(
+                        rect.center_bottom() - Vec2::new(0., 19.),
+                        egui::Align2::CENTER_CENTER,
+                        kind.name(),
+                        appearance::heading(ui.ctx(), if width < 178. { 12. } else { 13. }),
+                        if selected { p.highlight() } else { p.ink },
+                    );
+                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+            });
+        }
+        ui.weak("Double-click a template to create it right away.");
+        create
+    }
+
+    fn options(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = appearance::palette(ui.ctx());
+        egui::Frame::new()
+            .inner_margin(14)
+            .corner_radius(14)
+            .fill(p.surface)
+            .stroke((1., p.border))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(7., 9.);
+                ui.label(
+                    egui::RichText::new(self.kind.name()).font(appearance::heading(ui.ctx(), 17.)),
+                );
+                let (bounds, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 182.),
+                    egui::Sense::hover(),
+                );
+                self.kind.preview(ui, bounds, Some(self));
+                if self.kind == Kind::Blank {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.size[0])
+                                .range(64..=4096)
+                                .suffix(" px"),
+                        );
+                        ui.label("×");
+                        ui.add(
+                            egui::DragValue::new(&mut self.size[1])
+                                .range(64..=4096)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Background");
+                        ui.color_edit_button_srgba_unmultiplied(&mut self.background);
+                    });
+                } else {
+                    let [w, h] = self.dimensions();
+                    ui.weak(format!("{w} × {h} px"));
+                }
                 ui.label("Title");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.title)
-                        .desired_width(330.)
+                        .desired_width(ui.available_width())
                         .char_limit(100),
                 );
-            });
-            if self.kind == Kind::Blank {
-                ui.horizontal(|ui| {
-                    ui.label("Canvas");
-                    ui.add(
-                        egui::DragValue::new(&mut self.size[0])
-                            .range(64..=4096)
-                            .suffix(" px"),
-                    );
-                    ui.label("×");
-                    ui.add(
-                        egui::DragValue::new(&mut self.size[1])
-                            .range(64..=4096)
-                            .suffix(" px"),
-                    );
-                    ui.label("Background");
-                    ui.color_edit_button_srgba_unmultiplied(&mut self.background);
-                });
-            } else {
-                let [w, h] = self.kind.size();
-                ui.weak(format!(
-                    "{w} × {h} px · Replace each image placeholder and edit the captions in Editor."
-                ));
-            }
-            let create_button = crate::appearance::action_button(
-                ui,
-                "Create image",
-                crate::appearance::Icon::Create,
-                true,
-                true,
-            );
-            if double_clicked || create_button.clicked() {
-                create = Some(Spec {
-                    kind: self.kind,
-                    title: self.title.trim().into(),
-                    size: if self.kind == Kind::Blank {
-                        self.size
-                    } else {
-                        self.kind.size()
-                    },
-                    background: if self.kind == Kind::Blank {
-                        self.background
-                    } else {
-                        [255; 4]
-                    },
-                });
-            }
-        });
-        create
+                ui.add_space(2.);
+                let clicked =
+                    appearance::action_button(ui, "Create image", Icon::Create, true, true)
+                        .clicked();
+                if self.kind != Kind::Blank {
+                    ui.weak("Replace images and edit captions in Editor.");
+                }
+                clicked
+            })
+            .inner
     }
 }
 pub(crate) fn annotation(kind: AnnotationKind, rect: [f32; 4]) -> Annotation {
@@ -408,6 +592,63 @@ mod tests {
             ]);
         }
         created
+    }
+
+    #[test]
+    fn gallery_and_preview_fit_all_workspaces_and_wrap_on_small_windows() {
+        let ctx = egui::Context::default();
+        for style in appearance::WorkspaceStyle::ALL {
+            appearance::set_workspace(&ctx, style, Default::default());
+            for width in [360., 604., 660., 820., 1100., 1600.] {
+                let mut panel = CreatePanel {
+                    kind: Kind::Landscape,
+                    title: "Release notes".into(),
+                    ..Default::default()
+                };
+                let frame = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            Vec2::new(width, 1600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            assert!(panel.ui(ui).is_none());
+                        });
+                    },
+                );
+                let label = |name: &str| {
+                    frame
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == name => {
+                                Some(Rect::from_min_size(t.pos, t.galley.size()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("Missing {name} at {width}"))
+                };
+                let button = label("Create image");
+                let title = label("Release notes");
+                assert!(title.bottom() < button.top());
+                for kind in KINDS {
+                    let card = label(kind.name());
+                    assert!(
+                        card.left() >= 0. && card.right() <= width,
+                        "{width}: {card:?}"
+                    );
+                    if width < 640. {
+                        assert!(card.bottom() < title.top());
+                    } else {
+                        assert!(card.right() < button.left(), "{width}: {card:?} {button:?}");
+                    }
+                }
+                assert!(button.right() <= width, "{width}: {button:?}");
+            }
+        }
     }
 
     #[test]

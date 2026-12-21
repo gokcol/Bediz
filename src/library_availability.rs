@@ -158,7 +158,12 @@ mod tests {
     use super::*;
     #[test]
     fn unchanged_files_stay_quiet_and_later_removal_wakes_the_ui() {
-        let worker = Worker::start(egui::Context::default(), Arc::new(AtomicU64::new(0))).unwrap();
+        let worker = Worker::start(
+            egui::Context::default(),
+            Arc::new(AtomicU64::new(0)),
+            Default::default(),
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("watched.png");
         std::fs::write(&file, b"test").unwrap();
@@ -285,7 +290,8 @@ mod tests {
         );
         std::fs::remove_file(&missing).unwrap();
         let ctx = egui::Context::default();
-        p.worker = Some(Worker::start(ctx.clone(), p.generation.clone()).unwrap());
+        p.worker =
+            Some(Worker::start(ctx.clone(), p.generation.clone(), p.thumbnails.clone()).unwrap());
         p.check_paths(&ctx, &paths);
         let reply = p
             .worker

@@ -4065,7 +4065,7 @@ fn paint_selection(
             handle,
             Handle::ArrowCurvePoint(_) | Handle::CalloutTail | Handle::MagnifySource
         ) || (matches!(handle, Handle::ArrowBend)
-            && annotation.arrow.curve.is_none());
+            && (annotation.arrow.curve.is_none() || annotation.arrow.elbow));
         paint_object_handle(painter, center, adjustment);
     }
 }
@@ -4322,6 +4322,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dragging_both_curve_handles_keeps_thick_arrowheads_connected_and_selectable() {
+        let mut a = annotation(AnnotationKind::Arrow);
+        a.start = Point { x: 45., y: 333. };
+        a.end = Point { x: 256., y: 54. };
+        a.stroke_width = 21.;
+        a.arrow.start = crate::arrow_style::Endpoint::Triangle;
+        a = resized(&a, Handle::ArrowBend, Point { x: 250., y: 167. });
+        a = resized(&a, Handle::ArrowCurvePoint(0), Point { x: 172., y: 244. });
+        a = resized(&a, Handle::ArrowCurvePoint(1), Point { x: 278., y: 104. });
+        let d = Document {
+            image: std::sync::Arc::new(image::RgbaImage::new(360, 380)),
+            annotations: vec![a],
+            geometry: Default::default(),
+        };
+        let a = &d.annotations[0];
+        let flat = crate::render::flatten(&d).unwrap();
+        let parts = crate::arrow_style::parts(a);
+        let shaft = &parts[0].points;
+        for (tip, join) in [
+            (point(a.start), shaft[0]),
+            (point(a.end), *shaft.last().unwrap()),
+        ] {
+            // Follow the solid center line from just inside each tip through its join.
+            for i in 3..=50 {
+                let p = tip.lerp(join, i as f32 / 50.);
+                assert!(
+                    flat.get_pixel(p.x as u32, p.y as u32)[3] > 127,
+                    "Gap at {p:?}"
+                );
+                assert!(hits_transformed(a, from_pos(p), 1., &d), "Miss at {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn switching_a_curve_to_an_elbow_places_the_bend_handle_on_the_visible_route() {
+        let mut a = annotation(AnnotationKind::Arrow);
+        a.start = Point { x: 20., y: 30. };
+        a.end = Point { x: 260., y: 180. };
+        a.arrow.curve = Some([Point { x: 60., y: 260. }, Point { x: 210., y: 260. }]);
+        let original_bend = crate::arrow_style::curve_point(&a, 0.5);
+        a.arrow.elbow = true;
+        let (_, bend) = handles(&a)
+            .into_iter()
+            .find(|(h, _)| *h == Handle::ArrowBend)
+            .unwrap();
+        assert!(hits_at(&a, bend, 1.));
+        let target = bend + Vec2::new(0., 35.);
+        let adjusted = resized(&a, Handle::ArrowBend, from_pos(target));
+        assert!(crate::arrow_style::curve_point(&adjusted, 0.5).distance(target) < 0.001);
+        a.arrow.elbow = false;
+        assert_eq!(crate::arrow_style::curve_point(&a, 0.5), original_bend);
     }
 
     #[test]

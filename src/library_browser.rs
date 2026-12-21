@@ -178,10 +178,10 @@ impl LibraryPanel {
                             }
                             let width = (ui.available_width() - 12.).clamp(130., 230.);
                             let search = egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("Search your library…")
+                                .hint_text("Filter by name or time…")
                                 .desired_width(width)
                                 .margin(egui::vec2(9., 6.));
-                            if ui.add(search).changed() {
+                            if ui.add(search).hover_hint("Filter file names or capture times. Use the toolbar magnifier to search inside images.").changed() {
                                 self.filter_dirty = true;
                                 self.update_filter();
                             }
@@ -190,7 +190,7 @@ impl LibraryPanel {
                             appearance::icon(
                                 ui.painter(),
                                 search_icon.center(),
-                                appearance::Icon::Search,
+                                appearance::Icon::List,
                                 appearance::palette(ui.ctx()).muted,
                                 14.,
                             );
@@ -1039,11 +1039,13 @@ impl LibraryPanel {
             rect.right() - text_pos.x - if list { 36. } else { 9. }
         }
         .max(1.);
+        let name = self.display_name(entry);
+        let caption = capture_time(name);
         clipped_label(
             ui,
             text_pos,
             text_width,
-            self.display_name(entry),
+            caption.as_deref().unwrap_or(name),
             if contact_sheet { 12. } else { 13. },
             palette.ink,
         );
@@ -1661,6 +1663,13 @@ mod tests {
                     panel.collection_counts = None;
                 }
                 frame(&mut panel);
+            }
+            if !cfg!(debug_assertions) && !recount {
+                assert!(
+                    start.elapsed() / 20 < std::time::Duration::from_millis(16),
+                    "Slow Library frame {:?}",
+                    start.elapsed() / 20
+                );
             }
             eprintln!(
                 "Library UI frame, 10000 projects, 100 favorites, recount={recount}, {:?}",

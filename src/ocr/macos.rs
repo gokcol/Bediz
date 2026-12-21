@@ -481,6 +481,13 @@ mod tests {
         for iteration in 1..=2 {
             let start = std::time::Instant::now();
             let text = super::recognize_with_cpu_only(&image, cpu_only).unwrap();
+            if !cfg!(debug_assertions) && iteration == 2 {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_millis(800),
+                    "Warm text extraction took {:?}",
+                    start.elapsed()
+                );
+            }
             eprintln!(
                 "CPU only: {cpu_only}; dimensions: {:?}; iteration: {iteration}; elapsed: {:?}; text: {text:?}",
                 image.dimensions(),

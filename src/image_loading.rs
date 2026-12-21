@@ -381,7 +381,13 @@ impl Loader {
                     }
                     match request {
                         Request::Stop => break,
-                        Request::Clear => cache = LoadCache::default(),
+                        Request::Clear => {
+                            let large = cache.bytes >= 16 * 1024 * 1024;
+                            cache = LoadCache::default();
+                            if large {
+                                crate::session_cache::release_unused();
+                            }
+                        }
                         Request::Prefetch(request) => {
                             if worker_revision.load(Ordering::Relaxed) == request.revision
                                 && !cache.contains_current(&request.path, request.side)
@@ -737,6 +743,12 @@ mod tests {
             .unwrap()
             .unwrap();
         let ready_time = start.elapsed();
+        if !cfg!(debug_assertions) {
+            assert!(
+                ready_time < std::time::Duration::from_millis(50),
+                "Prefetched strip selection took {ready_time:?}"
+            );
+        }
         assert!(Arc::ptr_eq(&warmed.source, &prepared.upgrade().unwrap()));
         eprintln!(
             "strip project 3200x2000: cold={cold_time:?}; prefetched selection={ready_time:?}; original={}x{}",

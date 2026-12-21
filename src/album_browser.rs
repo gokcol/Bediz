@@ -11,6 +11,11 @@ const ACTION_SIZE: f32 = 30.;
 const ACTION_GAP: f32 = 4.;
 const ACTION_COUNT: usize = 5;
 
+pub(super) struct AlbumIndex {
+    known: Vec<PathBuf>,
+    entries: Arc<Vec<LibraryEntry>>,
+}
+
 pub(crate) enum AlbumAction {
     New,
     Open(PathBuf),
@@ -167,9 +172,18 @@ impl LibraryPanel {
     }
 
     pub(super) fn album_entries<'a>(
-        &self,
+        &mut self,
         known: impl Iterator<Item = &'a PathBuf>,
-    ) -> Vec<LibraryEntry> {
+    ) -> Arc<Vec<LibraryEntry>> {
+        // Only the short list of external paths needs checking between scans.
+        let known: Vec<_> = known
+            .filter(|p| album::is_album(p) && !self.missing_paths.contains(*p))
+            .collect();
+        if let Some(index) = &self.album_index
+            && index.known.iter().eq(known.iter().copied())
+        {
+            return index.entries.clone();
+        }
         let mut entries: Vec<_> = self
             .entries
             .iter()
@@ -184,9 +198,7 @@ impl LibraryPanel {
                 .then_with(|| a.path.cmp(&b.path))
         });
         let mut seen: HashSet<_> = entries.iter().map(|entry| entry.path.clone()).collect();
-        for path in
-            known.filter(|path| album::is_album(path) && !self.missing_paths.contains(*path))
-        {
+        for &path in &known {
             if seen.insert(path.clone()) {
                 entries.push(LibraryEntry {
                     path: path.clone(),
@@ -203,6 +215,11 @@ impl LibraryPanel {
                 });
             }
         }
+        let entries = Arc::new(entries);
+        self.album_index = Some(AlbumIndex {
+            known: known.into_iter().cloned().collect(),
+            entries: entries.clone(),
+        });
         entries
     }
 
@@ -296,16 +313,21 @@ impl LibraryPanel {
             let galley = ui
                 .painter()
                 .layout_no_wrap(text, FontId::proportional(11.5), fg);
-            let size = galley.size() + Vec2::new(12., 6.);
+            let size = galley.size() + Vec2::new(if off { 26. } else { 14. }, 7.);
             let pos = if off {
                 cover.left_bottom() + Vec2::new(8., -8. - size.y)
             } else {
-                cover.max - Vec2::splat(8.) - size
+                let corner = if !accepts && cover.width() < 116. + size.x {
+                    cover.right_top() + Vec2::new(-8., 8. + size.y)
+                } else {
+                    cover.max - Vec2::splat(8.)
+                };
+                corner - size
             };
             let rect = Rect::from_min_size(pos, size);
             ui.painter().rect(
                 rect,
-                6,
+                11,
                 bg,
                 if off {
                     Stroke::new(1., palette.border)
@@ -314,7 +336,17 @@ impl LibraryPanel {
                 },
                 egui::StrokeKind::Inside,
             );
-            ui.painter().galley(pos + Vec2::new(6., 3.), galley, fg);
+            if off {
+                appearance::icon(
+                    ui.painter(),
+                    rect.left_center() + Vec2::new(11., 0.),
+                    Icon::Pause,
+                    palette.muted,
+                    10.,
+                );
+            }
+            ui.painter()
+                .galley(pos + Vec2::new(if off { 19. } else { 7. }, 3.5), galley, fg);
         };
         if !accepts {
             badge("Captures off".into(), true);
@@ -518,6 +550,16 @@ mod tests {
         panel.missing_paths.insert(absent.clone());
         let known = [&outside, &outside, &absent, &image];
         let albums = panel.album_entries(known.into_iter());
+        assert!(Arc::ptr_eq(
+            &albums,
+            &panel.album_entries(known.into_iter())
+        ));
+        assert_eq!(panel.album_entries(std::iter::empty()).len(), 1);
+        panel.collections_changed();
+        assert!(!Arc::ptr_eq(
+            &albums,
+            &panel.album_entries(known.into_iter())
+        ));
         let paths: Vec<_> = albums.iter().map(|entry| entry.path.as_path()).collect();
         assert_eq!(paths, [old.as_path(), outside.as_path()]);
         let summary = library::thumbnail(&albums[0]).unwrap().album.unwrap();
@@ -657,7 +699,7 @@ mod tests {
         let ctx = egui::Context::default();
         let path = PathBuf::from("Design.bedizalbum");
         let mut panel = LibraryPanel::default();
-        let entry = panel.album_entries(std::iter::once(&path)).pop().unwrap();
+        let entry = panel.album_entries(std::iter::once(&path))[0].clone();
         let texture = ctx.load_texture(
             "cover",
             egui::ColorImage::filled([8, 4], Color32::WHITE),

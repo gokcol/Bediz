@@ -1,8 +1,53 @@
 //! Capture Album template selection and page previews.
 use super::*;
+use crate::app::file_browser::NewMoveAlbum;
+use crate::dialogs;
 use egui::{Align2, Color32, FontId, Sense, StrokeKind, vec2};
 
 impl MyImageApp {
+    pub(in crate::app) fn new_move_album_ui(
+        &mut self,
+        ctx: &egui::Context,
+        mut draft: Box<NewMoveAlbum>,
+    ) {
+        let mut create = false;
+        let mut back = false;
+        let dialog = dialogs::Dialog::new(
+            "New album",
+            "Create an empty album, then review the move.",
+            Icon::Album,
+            584.,
+        )
+        .modal(ctx, egui::Id::new("new-album-for-move"), |ui| {
+            album_name_field(ui, &mut draft.name);
+            ui.add_space(6.);
+            ui.label(egui::RichText::new("Template").strong());
+            template_picker(ui, ui.available_width(), &mut draft.layout);
+            if let Some(error) = &draft.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            dialogs::actions(ui, |ui| {
+                back = dialogs::secondary(ui, "Back", Icon::Back).clicked();
+                create = dialogs::primary(ui, "Create album", Icon::Create).clicked();
+            });
+        });
+        if back || dialog.should_close() {
+            self.file_dialog = Some(FileDialog::MoveToAlbum {
+                paths: draft.paths,
+                picker: draft.picker,
+            });
+            ctx.request_repaint();
+        } else if create {
+            let folder = self.settings.output_dir.join("Albums");
+            self.album_work(ctx, "Creating album…", move || {
+                let result = album::create(&folder, &draft.name, draft.layout);
+                Event::CreatedForMove(draft, result)
+            });
+        } else {
+            self.file_dialog = Some(FileDialog::NewMoveAlbum(draft));
+        }
+    }
+
     pub(in crate::app) fn new_album_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if appearance::action_button(ui, "Back to Albums", Icon::Back, true, false).clicked() {
             self.view = View::Albums;
@@ -192,19 +237,23 @@ fn selected_preview(ui: &mut egui::Ui, layout: Layout) {
     });
 }
 
+fn album_name_field(ui: &mut egui::Ui, name: &mut String) {
+    let label = ui.label(egui::RichText::new("Album name").strong());
+    ui.add_sized(
+        vec2(ui.available_width(), 29.),
+        egui::TextEdit::singleline(name)
+            .hint_text("Untitled album")
+            .char_limit(album::TITLE_LIMIT),
+    )
+    .labelled_by(label.id);
+}
+
 fn album_details(ui: &mut egui::Ui, name: &mut String, folder: &Path) -> bool {
     setup_card(ui)
         .show(ui, |ui| {
             let p = appearance::palette(ui.ctx());
             ui.set_width(ui.available_width());
-            let label = ui.label(egui::RichText::new("Album name").strong());
-            ui.add_sized(
-                vec2(ui.available_width(), 29.),
-                egui::TextEdit::singleline(name)
-                    .hint_text("Untitled album")
-                    .char_limit(album::TITLE_LIMIT),
-            )
-            .labelled_by(label.id);
+            album_name_field(ui, name);
             ui.add_space(8.);
             ui.label(egui::RichText::new("Save to").strong());
             egui::Frame::new()

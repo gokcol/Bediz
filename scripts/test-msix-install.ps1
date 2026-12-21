@@ -49,7 +49,7 @@ try {
     if ($manifest.Package.Applications.Application.Id -ne 'MyImage') { throw 'Missing desktop application registration.' }
     $visual = $manifest.SelectSingleNode("//*[local-name()='VisualElements']")
     $startup = $manifest.SelectSingleNode("//*[local-name()='StartupTask']")
-    if ($manifest.Package.Properties.DisplayName -cne $info.displayName -or
+    if ($manifest.Package.Properties.DisplayName -cne $info.packageDisplayName -or
         -not $visual -or $visual.GetAttribute('DisplayName') -cne $info.displayName -or
         -not $startup -or $startup.GetAttribute('DisplayName') -cne $info.displayName) {
         throw 'Installed package display names differ from the requested branding.'

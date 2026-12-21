@@ -1,5 +1,6 @@
 //! Compact Studio Contrast app controls, separate from the image workspace.
 use super::*;
+use crate::appearance::settings_choice;
 use crate::storage::EditorDock;
 use egui::{Align2, FontId, RichText, Sense};
 
@@ -369,7 +370,7 @@ impl MyImageApp {
             // One stable panel, with independent scrolling on small displays.
             egui::ScrollArea::vertical()
                 .id_salt(("settings-body", self.settings_tab))
-                .max_height((ctx.content_rect().height() - 222.).clamp(88., 272.))
+                .max_height((ctx.content_rect().height() - 222.).clamp(88., 338.))
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.settings_tab {
                     SettingsTab::Workspace => {
@@ -385,7 +386,8 @@ impl MyImageApp {
                         });
                         appearance::segmented_row(ui, "interface-size", &mut size, &sizes);
                         ui.add_space(4.);
-                        editor_dock_picker(ui, &mut editor_dock);
+                        setting_title(ui, "Editor toolbar");
+                        appearance::dock_choices(ui, &mut editor_dock, 4, egui::Response::clicked);
                         if self.editor.panel_info_setting(ui) {
                             self.persist_settings();
                             ctx.request_repaint();
@@ -412,6 +414,9 @@ impl MyImageApp {
                             &mut confirm_trash,
                             "Ask before moving files to Trash",
                         );
+                        ui.separator();
+                        setting_title(ui, "Search inside captures");
+                        self.discovery.index_settings(ui);
                     }
                 });
             dialogs::actions(ui, |ui| dialogs::primary(ui, "Done", Icon::Check).clicked())
@@ -678,122 +683,6 @@ fn pointer_choice(
         palette.ink,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Compact preview tile; the complete name and selected state remain accessible.
-fn settings_choice(
-    ui: &mut egui::Ui,
-    label: &str,
-    selected: bool,
-    width: f32,
-    preview: impl FnOnce(&egui::Painter, Pos2),
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 58.), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::RadioButton,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
-    });
-    let palette = appearance::palette(ui.ctx());
-    let highlighted = selected || response.hovered() || response.has_focus();
-    ui.painter().rect(
-        rect,
-        6,
-        if selected {
-            palette.cream
-        } else {
-            palette.base
-        },
-        Stroke::new(
-            if selected { 1.5 } else { 1. },
-            if highlighted {
-                palette.highlight()
-            } else {
-                palette.border
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    preview(ui.painter(), egui::pos2(rect.center().x, rect.top() + 18.));
-    ui.painter().text(
-        egui::pos2(rect.center().x, rect.bottom() - 15.),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(11.),
-        palette.ink,
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn editor_dock_picker(ui: &mut egui::Ui, active: &mut EditorDock) {
-    let style = appearance::workspace(ui.ctx());
-    let p = appearance::palette(ui.ctx());
-    setting_title(ui, "Editor toolbar");
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 3. * ui.spacing().item_spacing.x) / 4.;
-        for dock in EditorDock::ALL {
-            let hint = match dock {
-                EditorDock::Magnetic => "Drag the grip to snap the tools to any canvas edge.",
-                EditorDock::Floating => "Drag the grip to place the tools anywhere on the canvas.",
-                EditorDock::Focus => {
-                    "Tools hide as you work. Hover over or tap the bottom tab to bring them back."
-                }
-                EditorDock::Classic => style.description(),
-            };
-            let response = settings_choice(
-                ui,
-                dock.label(),
-                *active == dock,
-                width,
-                |painter, center| {
-                    let frame = Rect::from_center_size(center, Vec2::new(50., 26.));
-                    painter.rect(
-                        frame,
-                        4,
-                        p.surface,
-                        Stroke::new(1., p.muted.gamma_multiply(0.55)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let (x, y, w, h) = match dock {
-                        EditorDock::Magnetic => (-22., -10., 6., 20.),
-                        EditorDock::Floating => (-15., 0., 30., 8.),
-                        EditorDock::Focus => (-8., 4., 16., 7.),
-                        EditorDock::Classic => match style {
-                            appearance::WorkspaceStyle::Daylight => (-24., -12., 48., 7.),
-                            appearance::WorkspaceStyle::NightStudio => (-16., 4., 32., 7.),
-                            appearance::WorkspaceStyle::Linen => (-24., -12., 7., 24.),
-                        },
-                    };
-                    let bar = Rect::from_min_size(center + Vec2::new(x, y), Vec2::new(w, h));
-                    painter.rect_filled(bar, 3, p.highlight());
-                    if dock == EditorDock::Focus {
-                        let tip = bar.center() - Vec2::Y;
-                        for x in [-2.5, 2.5] {
-                            painter.line_segment(
-                                [tip, tip + Vec2::new(x, 2.)],
-                                Stroke::new(1.3, p.on_highlight()),
-                            );
-                        }
-                    } else {
-                        let step = if w > h { Vec2::X * 5. } else { Vec2::Y * 4. };
-                        for i in -2..=2 {
-                            painter.circle_filled(
-                                bar.center() + i as f32 * step,
-                                1.15,
-                                p.on_highlight(),
-                            );
-                        }
-                    }
-                },
-            );
-            if response.hover_hint(hint).clicked() {
-                *active = dock;
-            }
-        }
-    });
 }
 
 fn workspace_picker(

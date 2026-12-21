@@ -62,6 +62,7 @@ mod runtime;
 mod screen_color;
 mod scroll_capture;
 mod selection;
+mod session_cache;
 mod shapes;
 mod snagit_import;
 mod stamp_designer;

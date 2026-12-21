@@ -1,5 +1,7 @@
 DRAFT — not a live or certified Store listing.
-Use the exact reserved app name from MyImage's Partner Center product.
+Product ID 9PL3HWB23J38
+English (United States) Store title for 5.1 — Bediz – Screenshot & Screen Recorder
+Keep Bediz as the installed app name.
 Developer: Orhan Gökçöl
 Suggested category: Photo & video
 Privacy: https://github.com/gokcol/Bediz/blob/main/PRIVACY.md
@@ -16,4 +18,8 @@ Before submission:
 - Explain runFullTrust using the MSIX README. Do not request unvirtualizedResources.
 - Include the support email in certification notes and the listing support field.
 - Upload the unsigned Store submission artifact, not a TEST-ONLY package or portable ZIP.
+- After uploading the package, reopen the English (United States) listing in submission 40.
+  Verify the full title above is selected under Product name. Save and reopen to confirm.
+- Keep the existing Partner Center description and short description when changing the title.
+  The older local drafts predate video recording.
 - Wait for certification and Microsoft signing before claiming a Store release.

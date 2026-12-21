@@ -323,6 +323,9 @@ pub fn controls(a: &Annotation) -> [Pos2; 2] {
     let e = Pos2::new(a.end.x, a.end.y);
     a.arrow
         .curve
+        // Keep a saved curve when toggling routes, but place an elbow's
+        // bend handle at its visible midpoint, independent of that curve.
+        .filter(|_| !a.arrow.elbow)
         .map(|c| c.map(|p| Pos2::new(p.x, p.y)))
         .unwrap_or([s + (e - s) / 3., s + (e - s) * 2. / 3.])
 }
@@ -384,8 +387,15 @@ fn polyline_parts(a: &Annotation, mut points: Vec<Pos2>, [c1, c2]: [Pos2; 2]) ->
         Endpoint::Circle | Endpoint::Diamond => size * 0.5,
         _ => 0.,
     };
-    let from = inset(a.arrow.start, sl);
-    let to = length - inset(a.arrow.end, el);
+    let mut from = inset(a.arrow.start, sl);
+    let mut to = length - inset(a.arrow.end, el);
+    // A large cap must not cut around a corner and strand the shaft on the
+    // perpendicular leg. Collinear elbow routes have no corners after dedup.
+    if a.arrow.elbow && points.len() == 4 {
+        from = from.min(distances[1]);
+        to = to.max(distances[2]);
+    }
+    to = to.max(from);
     let at_distance = |d: f32| {
         let i = distances
             .partition_point(|v| *v < d)
@@ -419,7 +429,12 @@ fn polyline_parts(a: &Annotation, mut points: Vec<Pos2>, [c1, c2]: [Pos2; 2]) ->
             result.push(slice(from + lo, from + hi));
         }
     }
-    let tangent = |v: Vec2, fallback: Vec2| {
+    // Aim a filled cap through the actual shaft join. The straight distance
+    // to it cannot exceed the length trimmed along the curve, so the join
+    // stays inside the cap. Open arrows and bars retain the tip tangent.
+    let start_axis = if from > 0. { at_distance(from) } else { c1 };
+    let end_axis = if to < length { at_distance(to) } else { c2 };
+    let direction = |v: Vec2, fallback: Vec2| {
         if v.length_sq() > 0.0001 {
             v.normalized()
         } else {
@@ -428,7 +443,7 @@ fn polyline_parts(a: &Annotation, mut points: Vec<Pos2>, [c1, c2]: [Pos2; 2]) ->
     };
     if let Some(p) = endpoint(
         start,
-        -tangent(c1 - start, points[1] - start),
+        direction(start - start_axis, start - points[1]),
         sl,
         a.arrow.start,
     ) {
@@ -436,7 +451,7 @@ fn polyline_parts(a: &Annotation, mut points: Vec<Pos2>, [c1, c2]: [Pos2; 2]) ->
     }
     if let Some(p) = endpoint(
         end,
-        tangent(end - c2, end - points[points.len() - 2]),
+        direction(end - end_axis, end - points[points.len() - 2]),
         el,
         a.arrow.end,
     ) {
@@ -568,6 +583,65 @@ mod tests {
         let mut invalid = d.annotations[0].arrow.clone();
         invalid.curve.as_mut().unwrap()[0].x = f32::NAN;
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn large_arrowheads_do_not_trim_past_an_elbow() {
+        for end in [[140., 130.], [130., 140.]] {
+            let mut a = object(AnnotationKind::Arrow, [20., 20.], end);
+            a.arrow.elbow = true;
+            a.arrow.start = Endpoint::Triangle;
+            a.stroke_width = 24.;
+            let pieces = parts(&a);
+            let shaft = &pieces[0].points;
+            for (join, head) in [(shaft[0], &pieces[1]), (*shaft.last().unwrap(), &pieces[2])] {
+                let tip = head.points[0];
+                let base = head.points[1].lerp(head.points[2], 0.5);
+                let along = if end[0] > end[1] { Vec2::X } else { Vec2::Y };
+                assert!((join - tip).dot(along.rot90()).abs() < 0.001);
+                assert!((base - tip).dot(along.rot90()).abs() < 0.001);
+                assert!(join.distance(tip) <= base.distance(tip) + 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn tight_bends_keep_both_shaft_ends_inside_filled_tips() {
+        let mut a = object(AnnotationKind::Arrow, [80., 90.], [320., 90.]);
+        a.arrow.curve = Some([Point { x: 50., y: 120. }, Point { x: 350., y: 120. }]);
+        for cap in [Endpoint::Triangle, Endpoint::Diamond, Endpoint::Circle] {
+            a.arrow.start = cap;
+            a.arrow.end = cap;
+            for width in [8., 24., 96.] {
+                a.stroke_width = width;
+                let pieces = parts(&a);
+                let shaft = &pieces[0].points;
+                for (join, head) in [(shaft[0], &pieces[1]), (*shaft.last().unwrap(), &pieces[2])] {
+                    assert!(
+                        crate::shapes::contains(&head.points, join),
+                        "{cap:?} {width} at {join:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_arrow_and_bar_stay_at_the_tips_and_follow_the_tangents() {
+        let mut a = object(AnnotationKind::Arrow, [60., 100.], [220., 100.]);
+        a.arrow.curve = Some([Point { x: 60., y: 20. }, Point { x: 300., y: 100. }]);
+        a.arrow.start = Endpoint::Open;
+        a.arrow.end = Endpoint::Bar;
+        a.stroke_width = 16.;
+        let pieces = parts(&a);
+        let shaft = &pieces[0].points;
+        let open = &pieces[1].points;
+        let bar = &pieces[2].points;
+        assert_eq!(open[1], shaft[0]);
+        assert_eq!(open[0].y, open[2].y);
+        assert!(open[0].y < open[1].y);
+        assert_eq!(bar[0].lerp(bar[1], 0.5), *shaft.last().unwrap());
+        assert_eq!(bar[0].x, bar[1].x);
     }
 
     #[test]

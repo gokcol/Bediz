@@ -151,8 +151,14 @@ impl MyImageApp {
         {
             return;
         }
-        // Let the editor and video timeline keep their own Undo commands.
-        let in_browser = match self.view {
+        if self.browser_undo_has_priority(ctx) && Self::take_browser_undo(ctx) {
+            self.restore_trash(ctx);
+        }
+    }
+
+    // Let the editor and video timeline keep their own Undo commands.
+    pub(super) fn browser_undo_has_priority(&self, ctx: &egui::Context) -> bool {
+        match self.view {
             View::Home | View::Library | View::Albums | View::Album | View::Viewer => true,
             View::Editor => {
                 self.library.recents_have_focus(ctx)
@@ -162,9 +168,6 @@ impl MyImageApp {
             }
             View::Video => self.library.recents_have_focus(ctx),
             _ => false,
-        };
-        if in_browser && Self::take_browser_undo(ctx) {
-            self.restore_trash(ctx);
         }
     }
 

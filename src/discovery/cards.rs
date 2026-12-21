@@ -19,10 +19,14 @@ pub(super) struct Previews {
 }
 
 impl Item {
-    fn thumbnail(&self) -> Result<RgbaImage, String> {
+    fn thumbnail(&self, cache: &library::Thumbnails) -> Result<RgbaImage, String> {
         match self.entry {
             Some(id) => album::Reader::open(&self.path)?.preview(id),
-            None => render::thumbnail(&document::load_project(&self.path)?, 272, 152),
+            None => Ok(library::fit_image(
+                &cache.project(&self.path)?.image,
+                272,
+                152,
+            )),
         }
     }
 
@@ -55,13 +59,13 @@ impl Item {
 }
 
 impl Previews {
-    pub(super) fn new(ctx: &egui::Context) -> Self {
+    pub(super) fn new(ctx: &egui::Context, cache: library::Thumbnails) -> Self {
         let (send, jobs) = mpsc::sync_channel::<Item>(PENDING_LIMIT);
         let (complete, receive) = mpsc::sync_channel(PENDING_LIMIT);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             for item in jobs {
-                let image = item.thumbnail().ok();
+                let image = item.thumbnail(&cache).ok();
                 if complete.send((item, image)).is_err() {
                     break;
                 }

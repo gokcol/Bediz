@@ -71,7 +71,12 @@ impl MyImageApp {
                                         } else {
                                             "Commands · Ctrl+K"
                                         };
-                                        if appearance::icon_button(ui, hint, Icon::Search).clicked()
+                                        if appearance::document_icon_button(
+                                            ui,
+                                            hint,
+                                            Icon::Keyboard,
+                                        )
+                                        .clicked()
                                         {
                                             self.commands.begin();
                                         }
@@ -80,7 +85,7 @@ impl MyImageApp {
                                         match previous {
                                             View::Editor => {
                                                 if let Some(doc) = &mut self.document {
-                                                    let star = appearance::icon_button(
+                                                    let star = appearance::document_icon_button(
                                                         ui,
                                                         "Annotation favorites",
                                                         Icon::Favorite,
@@ -95,10 +100,10 @@ impl MyImageApp {
                                                 }
                                             }
                                             View::Library | View::Album | View::Albums => {
-                                                if appearance::icon_button(
+                                                if appearance::document_icon_button(
                                                     ui,
                                                     "Search inside captures and find duplicates",
-                                                    Icon::Scan,
+                                                    Icon::Search,
                                                 )
                                                 .clicked()
                                                 {
