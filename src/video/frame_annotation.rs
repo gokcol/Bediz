@@ -467,25 +467,21 @@ impl MyImageApp {
             self.editor.sync_frame_toolbar(&mut reference.editor);
         });
         if reference.confirm_cancel {
-            let modal =
-                egui::Modal::new(egui::Id::new("discard-frame-annotations")).show(ui.ctx(), |ui| {
-                    ui.heading("Cancel frame annotations?");
-                    ui.horizontal(|ui| {
-                        if appearance::action_button(ui, "Keep editing", Icon::Back, true, false)
-                            .clicked()
-                        {
-                            reference.confirm_cancel = false;
-                        }
-                        cancel |= appearance::action_button(
-                            ui,
-                            "Discard annotations",
-                            Icon::Trash,
-                            true,
-                            true,
-                        )
-                        .clicked();
-                    });
+            let modal = crate::dialogs::Dialog::new(
+                "Discard frame annotations?",
+                "Keep editing to return to your annotations.",
+                Icon::Edit,
+                410.,
+            )
+            .modal(ui.ctx(), egui::Id::new("discard-frame-annotations"), |ui| {
+                crate::dialogs::actions(ui, |ui| {
+                    if crate::dialogs::secondary(ui, "Keep editing", Icon::Back).clicked() {
+                        reference.confirm_cancel = false;
+                    }
+                    cancel |=
+                        crate::dialogs::danger(ui, "Discard annotations", Icon::Trash).clicked();
                 });
+            });
             if modal.should_close() {
                 reference.confirm_cancel = false;
             }

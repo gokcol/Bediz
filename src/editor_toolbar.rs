@@ -515,7 +515,11 @@ impl EditorState {
             return;
         }
         self.precision.measure_dragging = false;
-        self.inspector.select(InspectorPanel::Styles);
+        if !self.locked_reference && self.inspector.preferences.pinned && tool.kind().is_some() {
+            self.inspector.show(InspectorPanel::Styles);
+        } else {
+            self.inspector.select(InspectorPanel::Styles);
+        }
         self.move_pixels = true;
         self.area_aspect_ratio = None;
         if tool == Tool::Fill {
@@ -873,9 +877,10 @@ impl EditorState {
             self.set_toolbar_order(Vec::new());
         }
         let mut open = true;
+        let mut done = false;
         Dialog::new(
             "Customize toolbar",
-            "Check tools to add them. Uncheck to move them to More tools.",
+            "Changes apply immediately. Unchecked tools move to More tools.",
             DialogIcon::Settings,
             350.,
         )
@@ -886,7 +891,8 @@ impl EditorState {
             ui.spacing_mut().item_spacing = egui::vec2(5., 3.);
             ui.spacing_mut().button_padding = egui::vec2(5., 3.);
             ui.spacing_mut().interact_size.y = 25.;
-            toolbar_scroll(ui).max_height(360.).show(ui, |ui| {
+            let list_height = (ui.available_height() - 60.).clamp(80., 360.);
+            toolbar_scroll(ui).max_height(list_height).show(ui, |ui| {
                 for (tool, label, _) in tools {
                     ui.horizontal(|ui| {
                         ui.allocate_ui_with_layout(
@@ -939,18 +945,23 @@ impl EditorState {
                 }
             });
             ui.separator();
-            if self.dock.clicked(&dialogs::secondary(
-                ui,
-                "Restore default toolbar",
-                DialogIcon::Refresh,
-            )) {
-                self.toolbar_pins = default_toolbar();
-                self.toolbar_order.clear();
-                self.set_toolbar_order(Vec::new());
-            }
+            ui.horizontal_wrapped(|ui| {
+                if self.dock.clicked(&dialogs::secondary(
+                    ui,
+                    "Restore default toolbar",
+                    DialogIcon::Refresh,
+                )) {
+                    self.toolbar_pins = default_toolbar();
+                    self.toolbar_order.clear();
+                    self.set_toolbar_order(Vec::new());
+                }
+                done = self
+                    .dock
+                    .clicked(&dialogs::primary(ui, "Done", DialogIcon::Check));
+            });
             self.toolbar_changed |= before != self.toolbar_pins;
         });
-        self.toolbar_customizer = open;
+        self.toolbar_customizer = open && !done;
     }
 }
 

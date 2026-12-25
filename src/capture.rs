@@ -356,20 +356,7 @@ pub fn capture_display(id: u32, pointer: bool) -> Result<RgbaImage, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        // Re-enumerate: the display may have disappeared since the user opened
-        // the capture menu. Never silently capture a different monitor.
-        let monitors = Monitor::all().map_err(capture_error)?;
-        let mut selected = None;
-        for monitor in monitors {
-            if monitor.id().map_err(capture_error)? == id {
-                selected = Some(monitor);
-                break;
-            }
-        }
-        let monitor = selected.ok_or_else(|| {
-            format!("Display {id} is no longer available. Refresh the display list and select a connected display.")
-        })?;
-
+        let monitor = selected_monitor(id)?;
         let mut image = monitor.capture_image().map_err(capture_error)?;
         if pointer {
             windows_cursor::draw(
@@ -388,6 +375,71 @@ pub fn capture_display(id: u32, pointer: bool) -> Result<RgbaImage, String> {
         let _ = id;
         Err("Screen capture is supported on macOS and Windows.".into())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn selected_monitor(id: u32) -> Result<Monitor, String> {
+    // Check on each sample. Never silently switch displays after a disconnect.
+    for monitor in Monitor::all().map_err(capture_error)? {
+        if monitor.id().map_err(capture_error)? == id {
+            return Ok(monitor);
+        }
+    }
+    Err(format!(
+        "Display {id} is no longer available. Refresh the display list and select a connected display."
+    ))
+}
+
+#[derive(Clone, Copy)]
+struct ScrollRegion {
+    display_size: (u32, u32),
+    rect: crate::selection::PixelRect,
+}
+
+impl ScrollRegion {
+    fn check(self, size: (u32, u32)) -> Result<(), String> {
+        let r = self.rect;
+        if size != self.display_size
+            || r.width == 0
+            || r.height == 0
+            || r.x.checked_add(r.width).is_none_or(|x| x > size.0)
+            || r.y.checked_add(r.height).is_none_or(|y| y > size.1)
+        {
+            return Err(
+                "The display changed. Finish this capture and select the region again.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Sample just the selected pixels. The selection is relative to the original
+/// display image, including on monitors with a negative desktop origin.
+pub(crate) fn capture_scroll_region(
+    id: u32,
+    display_size: (u32, u32),
+    rect: crate::selection::PixelRect,
+) -> Result<RgbaImage, String> {
+    let region = ScrollRegion { display_size, rect };
+    #[cfg(target_os = "windows")]
+    let image = {
+        let monitor = selected_monitor(id)?;
+        region.check((
+            monitor.width().map_err(capture_error)?,
+            monitor.height().map_err(capture_error)?,
+        ))?;
+        monitor
+            .capture_region(rect.x, rect.y, rect.width, rect.height)
+            .map_err(capture_error)?
+    };
+    #[cfg(target_os = "macos")]
+    let image = macos::capture_with_region(id, false, false, None, Some(region))?;
+    if image.dimensions() != (rect.width, rect.height) {
+        return Err(
+            "The captured region changed size. Finish this capture and select it again.".into(),
+        );
+    }
+    Ok(image)
 }
 
 #[cfg(target_os = "windows")]
@@ -538,6 +590,16 @@ mod macos {
         pointer: bool,
         max_side: Option<u32>,
     ) -> CaptureResult {
+        capture_with_region(target_id, window, pointer, max_side, None)
+    }
+
+    pub(super) fn capture_with_region(
+        target_id: u32,
+        window: bool,
+        pointer: bool,
+        max_side: Option<u32>,
+        region: Option<super::ScrollRegion>,
+    ) -> CaptureResult {
         if !objc2::available!(macos = 14.0) {
             return Err("Native screenshots require macOS 14 or later.".into());
         }
@@ -548,7 +610,9 @@ mod macos {
         }
 
         let (sender, receiver) = mpsc::channel::<CaptureResult>();
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // A scroll already has permission and a reference frame. Do not
+        // leave the controller waiting a full permission-dialog timeout.
+        let deadline = Instant::now() + Duration::from_secs(if region.is_some() { 4 } else { 60 });
         autoreleasepool(|_| {
             let completion = RcBlock::new(
                 move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -569,7 +633,7 @@ mod macos {
                                     target_id,
                                     window,
                                     pointer,
-                                    max_side,
+                                    (max_side, region),
                                     sender.clone(),
                                     deadline,
                                 )
@@ -605,7 +669,7 @@ mod macos {
         target_id: u32,
         window: bool,
         pointer: bool,
-        max_side: Option<u32>,
+        (max_side, region): (Option<u32>, Option<super::ScrollRegion>),
         sender: mpsc::Sender<CaptureResult>,
         deadline: Instant,
     ) -> Result<(), String> {
@@ -664,6 +728,13 @@ mod macos {
                 return Err("ScreenCaptureKit returned invalid display dimensions.".into());
             }
             let configuration = SCStreamConfiguration::new();
+            let (width, height) = if let Some(region) = region {
+                region.check((width as u32, height as u32))?;
+                configuration.setSourceRect(source_rect(region.rect, scale));
+                (f64::from(region.rect.width), f64::from(region.rect.height))
+            } else {
+                (width, height)
+            };
             let factor = max_side.map_or(1., |max_side| {
                 (f64::from(max_side) / width.max(height)).min(1.)
             });
@@ -706,7 +777,33 @@ mod macos {
         Ok(())
     }
 
+    fn source_rect(rect: crate::selection::PixelRect, scale: f64) -> CGRect {
+        use objc2_core_foundation::{CGPoint, CGSize};
+        CGRect::new(
+            CGPoint::new(f64::from(rect.x) / scale, f64::from(rect.y) / scale),
+            CGSize::new(
+                f64::from(rect.width) / scale,
+                f64::from(rect.height) / scale,
+            ),
+        )
+    }
+
     fn describe_error(action: &str, error: &NSError) -> String {
+        use objc2_screen_capture_kit::{SCStreamErrorCode, SCStreamErrorDomain};
+        // A locked Mac can report an internal stream failure even with full
+        // screen recording access. Avoid telling the user to quit mid-scroll.
+        // SAFETY: ScreenCaptureKit exports an immutable error-domain string.
+        if &*error.domain() == unsafe { SCStreamErrorDomain }
+            && matches!(
+                SCStreamErrorCode(error.code()),
+                SCStreamErrorCode::InternalError | SCStreamErrorCode::FailedToStart
+            )
+        {
+            return format!(
+                "macOS couldn't {action}. Check that your Mac is unlocked and the display is awake, then try again. (Error {})",
+                error.code()
+            );
+        }
         format!(
             "ScreenCaptureKit could not {action}: {} ({} {}). Check Bediz's Screen & System Audio Recording permission, then quit and reopen this exact app bundle. If access is already enabled, macOS may be retaining a grant for an older signing identity.",
             error.localizedDescription(),
@@ -826,6 +923,19 @@ mod macos {
         };
 
         #[test]
+        fn scroll_source_rect_preserves_odd_retina_pixel_edges() {
+            let rect = crate::selection::PixelRect {
+                x: 13,
+                y: 25,
+                width: 1355,
+                height: 723,
+            };
+            let source = super::source_rect(rect, 2.);
+            assert_eq!((source.origin.x, source.origin.y), (6.5, 12.5));
+            assert_eq!((source.size.width, source.size.height), (677.5, 361.5));
+        }
+
+        #[test]
         fn window_picker_accepts_app_windows_below_system_overlays() {
             for layer in [
                 kCGNormalWindowLevel,
@@ -890,6 +1000,26 @@ mod macos {
 #[cfg(test)]
 mod display_tests {
     use super::{DisplayInfo, resolve_display, resolve_display_id};
+
+    #[test]
+    fn scroll_region_refuses_resized_displays_and_invalid_edges() {
+        let region = super::ScrollRegion {
+            display_size: (1920, 1080),
+            rect: crate::selection::PixelRect {
+                x: 120,
+                y: 80,
+                width: 1800,
+                height: 1000,
+            },
+        };
+        assert!(region.check((1920, 1080)).is_ok());
+        assert!(region.check((2560, 1440)).is_err());
+        for x in [121, u32::MAX] {
+            let mut invalid = region;
+            invalid.rect.x = x;
+            assert!(invalid.check((1920, 1080)).is_err());
+        }
+    }
 
     fn mirror_source(id: u32) -> u32 {
         match id {

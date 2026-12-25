@@ -286,7 +286,7 @@ impl MyImageApp {
         if !self.recovery.prompt {
             return;
         }
-        Dialog::new("Pick up where you left off", "Unfinished work from your previous session.", DialogIcon::Refresh, 490.).modal(ctx, egui::Id::new("recover_unfinished_work"), |ui| {
+        let prompt = Dialog::new("Pick up where you left off", "Unfinished work from your previous session.", DialogIcon::Refresh, 490.).modal(ctx, egui::Id::new("recover_unfinished_work"), |ui| {
             ui.weak("Recover opens an editable copy. Discard removes only the recovery copy; your saved images and projects stay unchanged.");
             ui.add_space(12.);
             if let Some(error) = &self.recovery.warning {
@@ -318,6 +318,10 @@ impl MyImageApp {
             }
             ui.weak("You can return here from the calico App menu.");
         });
+        if prompt.should_close() {
+            // Closing is "Decide later", never a discard.
+            self.recovery.prompt = false;
+        }
     }
 }
 

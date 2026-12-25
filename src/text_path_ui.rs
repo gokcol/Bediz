@@ -171,12 +171,11 @@ impl EditorState {
         let mut apply = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let mut cancel = !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        egui::Window::new("Edit path text")
-            .id(egui::Id::new("path-text-editor"))
-            .default_width(286.)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
+        Dialog::new("Edit path text", "", DialogIcon::Edit, 350.).window(
+            ctx,
+            egui::Id::new("path-text-editor"),
+            &mut open,
+            |ui| {
                 let id = egui::Id::new(("focused-annotation-text", self.text_editor_generation));
                 let response = crate::rich_text::edit(annotation, |buffer, _| {
                     ui.add(
@@ -192,25 +191,22 @@ impl EditorState {
                 let old = crate::rich_text::Formatting::selected(annotation, &range);
                 let mut format = old.clone();
                 egui::ScrollArea::vertical()
-                    .max_height(440.)
+                    .max_height((ui.available_height() - 64.).clamp(80., 440.))
                     .show(ui, |ui| {
                         let color = object_properties::palette(ui, &mut format.color);
                         object_properties::text_controls(ui, &mut format.style, &mut format.size);
                         controls(ui, &mut format.style);
                         format.apply(annotation, range, &old, color, false);
                     });
-                ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
-                        apply = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
+                dialogs::actions(ui, |ui| {
+                    cancel |= dialogs::secondary(ui, "Cancel", DialogIcon::Close).clicked();
+                    apply |= dialogs::primary(ui, "Apply", DialogIcon::Check).clicked();
                 });
-            });
+            },
+        );
         self.text_dialog = Some(draft);
         if apply || cancel || !open {
-            self.finish_text_editor(document, history, !cancel);
+            self.finish_text_editor(document, history, apply && open && !cancel);
         }
     }
 }

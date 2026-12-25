@@ -141,6 +141,11 @@ impl WindowPicker {
                         None,
                     );
                     ui.heading(title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::dialogs::close_button(ui) {
+                            ui.close();
+                        }
+                    });
                 });
                 let mut target = target;
                 let target_changed = target.ui(ui, look);
@@ -265,7 +270,11 @@ impl WindowPicker {
                     action
                 }
             });
-        modal.inner
+        if modal.should_close() {
+            Some(Action::Back)
+        } else {
+            modal.inner
+        }
     }
 
     fn card(

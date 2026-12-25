@@ -87,6 +87,17 @@ impl RegisteredHotkey {
         let changed = self.pressed.swap(down, Ordering::Relaxed) != down;
         changed && state == trigger
     }
+
+    fn capture_pressed(&self, state: HotKeyState, native_no_repeat: bool) -> bool {
+        // On Windows global-hotkey registers MOD_NOREPEAT. Each WM_HOTKEY
+        // already represents a distinct press. Its release is synthesized by a
+        // polling thread and can arrive late or be missed across focus changes.
+        if native_no_repeat {
+            self.registered.load(Ordering::Acquire) && state == HotKeyState::Pressed
+        } else {
+            self.triggers(state, HotKeyState::Pressed)
+        }
+    }
 }
 
 impl EventSink {
@@ -174,8 +185,9 @@ fn install_callbacks() {
                         .find(|hotkey| hotkey.shortcut.hotkey.id() == event.id)
                         .cloned()
                 });
-                // Start immediately. Repeats are ignored until key-up rearms the shortcut.
-                if hotkey.is_some_and(|key| key.triggers(event.state, HotKeyState::Pressed)) {
+                if hotkey.is_some_and(|key| {
+                    key.capture_pressed(event.state, cfg!(target_os = "windows"))
+                }) {
                     sink.send(DesktopEvent::Capture);
                 }
             });
@@ -818,11 +830,27 @@ mod tests {
     }
 
     #[test]
+    fn windows_capture_accepts_each_native_press_even_without_key_up() {
+        use HotKeyState::{Pressed, Released};
+        let keys = capture_keys();
+        let trigger = |state| keys[0].capture_pressed(state, true);
+        assert!(!trigger(Pressed));
+        register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
+        assert!(trigger(Pressed));
+        assert!(trigger(Pressed));
+        assert!(!trigger(Released));
+        assert!(!trigger(Released));
+        assert!(trigger(Pressed));
+        keys[0].registered.store(false, Ordering::Release);
+        assert!(!trigger(Pressed));
+    }
+
+    #[test]
     fn held_shortcut_captures_on_first_press_and_rearms_on_release() {
         use HotKeyState::{Pressed, Released};
         let keys = capture_keys();
         register_missing_hotkeys(&keys, |_| Ok(())).unwrap();
-        let trigger = |state| keys[0].triggers(state, Pressed);
+        let trigger = |state| keys[0].capture_pressed(state, false);
         assert!(!trigger(Released));
         for _ in 0..2 {
             assert!(trigger(Pressed));

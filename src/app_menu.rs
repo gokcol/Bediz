@@ -345,6 +345,7 @@ impl MyImageApp {
         let mut finish = self.settings.gui_finish;
         let mut size = self.settings.ui_text_size;
         let mut capture_theme = self.settings.capture_theme;
+        let mut scroll_speed = self.settings.scroll_speed;
         let mut icon_style = self.settings.icon_style;
         let mut pointer_style = self.settings.pointer_style;
         let mut confirm_trash = self.settings.confirm_trash;
@@ -402,6 +403,15 @@ impl MyImageApp {
                     }
                     SettingsTab::Capture => {
                         capture_settings(ui, &mut capture_theme);
+                        if !cfg!(mac_app_store) {
+                            ui.separator();
+                            setting_title(ui, "Auto-scroll speed");
+                            ui.horizontal(|ui| {
+                                super::capture_session::scroll_speed_picker(ui, &mut scroll_speed)
+                            });
+                            ui.weak(scroll_speed.hint());
+                            ui.weak("All speeds keep the original resolution.");
+                        }
                         ui.separator();
                         setting_title(ui, "Startup");
                         self.startup.ui(ui);
@@ -426,7 +436,10 @@ impl MyImageApp {
             ctx.set_zoom_factor(size.factor());
             self.persist_settings();
         }
-        if capture_theme != self.settings.capture_theme {
+        if capture_theme != self.settings.capture_theme
+            || scroll_speed != self.settings.scroll_speed
+        {
+            self.settings.scroll_speed = scroll_speed;
             self.settings.capture_theme = capture_theme;
             self.persist_settings();
         }

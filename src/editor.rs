@@ -4153,6 +4153,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editor_dialog_buttons_close_and_only_apply_commits_path_text() {
+        fn click(label: &str, mut draw: impl FnMut(&egui::Context)) {
+            let ctx = egui::Context::default();
+            crate::appearance::apply(&ctx);
+            ctx.enable_accesskit();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 560.));
+            let mut frame = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    &mut draw,
+                )
+            };
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+            let tree = frame(vec![]).platform_output.accesskit_update.unwrap();
+            let bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(label))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let pos = Pos2::new(
+                ((bounds.x0 + bounds.x1) / 2.) as f32,
+                ((bounds.y0 + bounds.y1) / 2.) as f32,
+            );
+            assert!(screen.contains(pos), "{label} outside window at {pos:?}");
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+
+        for label in ["Close dialog", "Done"] {
+            let mut editor = EditorState {
+                toolbar_customizer: true,
+                ..Default::default()
+            };
+            click(label, |ctx| editor.customize_toolbar(ctx));
+            assert!(!editor.toolbar_customizer, "{label}");
+        }
+        let mut stamp = crate::stamp_designer::Designer::new(None, None, "Custom".into());
+        let mut result = None;
+        click("Close dialog", |ctx| {
+            if result.is_none() {
+                result = stamp.show(ctx, &[]);
+            }
+        });
+        assert!(matches!(
+            result,
+            Some(crate::stamp_designer::Action::Cancel)
+        ));
+        for label in ["Close dialog", "Cancel", "Apply"] {
+            let mut editor = EditorState::default();
+            let mut text = editor.new_annotation(AnnotationKind::Text, Point { x: 20., y: 20. });
+            text.text_style.path = Some(Default::default());
+            text.text = "Original".into();
+            let mut document = Document {
+                image: std::sync::Arc::new(image::RgbaImage::new(200, 200)),
+                annotations: vec![text],
+                geometry: Default::default(),
+            };
+            let mut history = EditHistory::new(document.edit_state());
+            editor.open_text_editor(0, document.edit_state(), &document);
+            document.annotations[0].text = "Draft".into();
+            click(label, |ctx| {
+                if let Some(draft) = editor.text_dialog.take() {
+                    editor.path_text_dialog(ctx, draft, &mut document, &mut history);
+                }
+            });
+            assert!(editor.text_dialog.is_none(), "{label}");
+            assert_eq!(
+                document.annotations[0].text,
+                if label == "Apply" {
+                    "Draft"
+                } else {
+                    "Original"
+                }
+            );
+            assert_eq!(history.can_undo(), label == "Apply");
+        }
+    }
+
+    #[test]
     fn checkerboard_reuses_one_texture_and_stays_anchored_across_clipping() {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920., 1080.));

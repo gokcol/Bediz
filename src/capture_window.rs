@@ -3,7 +3,7 @@
 #[cfg(target_os = "windows")]
 pub(crate) mod win32;
 
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "windows", path = "capture_window/windows_scroll.rs")]
 pub(crate) mod panorama;
 
 #[cfg(target_os = "macos")]
@@ -408,8 +408,8 @@ pub fn exclude_scroll_controls() -> Result<(), String> {
             Win32::{
                 Foundation::{HWND, LPARAM},
                 UI::WindowsAndMessaging::{
-                    EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
-                    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+                    EnumWindows, GetWindowDisplayAffinity, GetWindowTextW,
+                    GetWindowThreadProcessId, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
                 },
             },
             core::BOOL,
@@ -424,8 +424,11 @@ pub fn exclude_scroll_controls() -> Result<(), String> {
                 if pid == std::process::id() {
                     let mut name = [0u16; 256];
                     let count = GetWindowTextW(window, &mut name).max(0) as usize;
+                    let mut affinity = 0;
                     if String::from_utf16_lossy(&name[..count])
                         .starts_with(&format!("{} Scroll — ", crate::branding::NAME))
+                        && (GetWindowDisplayAffinity(window, &mut affinity).is_err()
+                            || affinity != WDA_EXCLUDEFROMCAPTURE.0)
                         && let Err(error) = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)
                     {
                         *(data.0 as *mut Option<String>) = Some(format!(

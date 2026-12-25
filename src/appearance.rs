@@ -416,7 +416,7 @@ pub fn value_slider<N: egui::emath::Numeric>(
 ) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.;
-        let mut response = slider_track(ui, value, range.clone(), label, false);
+        let mut response = slider_track(ui, value, range.clone(), label, Track::Value);
         let field = ui
             .scope(|ui| {
                 ui.spacing_mut().button_padding = Vec2::new(8., 4.);
@@ -444,7 +444,30 @@ pub fn zoom_slider(
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
 ) -> egui::Response {
-    slider_track(ui, value, range, "Zoom", true)
+    slider_track(ui, value, range, "Zoom", Track::Zoom)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn playback_slider(
+    ui: &mut egui::Ui,
+    position: &mut f64,
+    duration: f64,
+) -> egui::Response {
+    slider_track(
+        ui,
+        position,
+        0.0..=duration,
+        "Playback timeline",
+        Track::Playback,
+    )
+    .hover_hint("Playback timeline")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Track {
+    Value,
+    Zoom,
+    Playback,
 }
 
 fn slider_track<N: egui::emath::Numeric>(
@@ -452,8 +475,10 @@ fn slider_track<N: egui::emath::Numeric>(
     value: &mut N,
     range: std::ops::RangeInclusive<N>,
     label: &str,
-    logarithmic: bool,
+    track: Track,
 ) -> egui::Response {
+    let logarithmic = track == Track::Zoom;
+    let playback = track == Track::Playback;
     let start = range.start().to_f64();
     let end = range.end().to_f64();
     let response = ui
@@ -465,6 +490,7 @@ fn slider_track<N: egui::emath::Numeric>(
             ui.add(
                 egui::Slider::new(value, range)
                     .show_value(false)
+                    .smart_aim(!playback)
                     .logarithmic(logarithmic)
                     .handle_shape(egui::style::HandleShape::Circle),
             )
@@ -484,15 +510,21 @@ fn slider_track<N: egui::emath::Numeric>(
         .clamp(0., 1.) as f32;
         let center = Pos2::new(egui::lerp(left..=right, fraction), rect.center().y);
         let painter = ui.painter();
+        let p = palette(ui.ctx());
+        let (thickness, color) = if playback {
+            (5., p.muted)
+        } else {
+            (3., p.border)
+        };
         let rail = Rect::from_center_size(
             Pos2::new((left + right) * 0.5, center.y),
-            Vec2::new(right - left, 3.),
+            Vec2::new(right - left, thickness),
         );
-        painter.rect_filled(rail, 2, palette(ui.ctx()).border);
+        painter.rect_filled(rail, 3, color);
         painter.rect_filled(
             Rect::from_min_max(rail.min, Pos2::new(center.x, rail.max.y)),
-            2,
-            palette(ui.ctx()).highlight(),
+            3,
+            p.highlight(),
         );
         if response.has_focus() {
             painter.circle_stroke(center, 10., Stroke::new(1.5, palette(ui.ctx()).accent));
@@ -553,7 +585,7 @@ pub enum Icon {
     Capture,
     Camera,
     Microphone,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", test))]
     Volume,
     Timer,
     Scan,
@@ -768,7 +800,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
             }
             p.line_segment([point(0.26, 0.69), point(0.74, 0.69)], s);
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", test))]
         Icon::Volume => {
             p.add(egui::Shape::closed_line(
                 vec![
@@ -2381,7 +2413,13 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
-                            response = Some(slider_track(ui, value, 1.0..=100.0, "Opacity", false));
+                            response = Some(slider_track(
+                                ui,
+                                value,
+                                1.0..=100.0,
+                                "Opacity",
+                                Track::Value,
+                            ));
                         });
                     });
                 },

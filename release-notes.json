@@ -1,8 +1,12 @@
 {
   "version": "5.1.0",
-  "build": 256,
-  "store_version": "5.1.4.0",
+  "build": 257,
+  "store_version": "5.1.5.0",
   "changes": [
+    "Dismiss dialogs with the close button or Escape. Settings show when changes take effect, and closing the path text editor cancels unfinished edits.",
+    "Choose Precise, Balanced, or Fast for vertical and horizontal auto-scroll. Balanced is the default. Fast stays in one direction. Every speed keeps the original resolution.",
+    "Scroll capture handles delayed page updates and temporary mismatches more reliably. Windows can now scroll the selected area automatically.",
+    "Find Export and a clearer playback timeline in the Windows video player. Capture shortcuts recover after a missed key release.",
     "Rotate straight, curved, and elbow arrows from Styles or the floating toolbar. Drag the slider or type an exact angle.",
     "Home now sits at the left edge of the toolbar, leaving more room for other controls.",
     "Rotate individual shapes from Styles or the floating toolbar. Tilt and turn 3D shapes to see different faces with perspective and shading.",

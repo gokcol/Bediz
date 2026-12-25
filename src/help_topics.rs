@@ -144,8 +144,8 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             #[cfg(not(mac_app_store))]
             step(
-                "Auto-scroll on Mac",
-                "Choose the up or down arrow to have Bediz scroll the selected window for you. To scroll up, choose an arrow before collecting manual sections. Pause or Resume the scroll, or choose Manual to scroll yourself. Bediz needs Accessibility access for the automatic controls.",
+                "Auto-scroll",
+                "Choose Precise for slow pages, Balanced for everyday use, or Fast for one-way scrolling. All keep full resolution. Choose the up or down arrow to have Bediz scroll the selected window for you. To scroll up, choose an arrow before collecting manual sections. Pause or Resume the scroll, or choose Manual to scroll yourself. Keep the selected content visible. On Mac, allow Accessibility access. If the app ignores wheel steps, choose Manual.",
             ),
             step(
                 "Keep the result",
@@ -172,8 +172,8 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             #[cfg(not(mac_app_store))]
             step(
-                "Auto-scroll on Mac",
-                "Choose the left or right arrow to pan the selected window in small steps. Pause stops movement, Resume continues, and Manual gives you control of the scroll. Bediz needs Accessibility access to move the window’s scrollbar or send a scroll step.",
+                "Auto-scroll",
+                "Pick a speed and choose the left or right arrow. Fast locks the direction until you restart. Check the preview for seams. Pause stops movement, Resume continues, and Manual gives you control of the scroll. On Mac, allow Accessibility access. If the app ignores horizontal wheel steps, choose Manual.",
             ),
             step(
                 "Check the preview and finish",
@@ -657,7 +657,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             #[cfg(target_os = "windows")]
             step(
                 "Review and export",
-                "Click Preview Edits and play the rendered preview. Choose Export MP4 and select a save location for the edited video.",
+                "Click Preview Edits to check your changes. Below the video, choose Export MP4 beside Annotate This Frame. Choose a folder and a new filename ending in .mp4. Bediz keeps the original file.",
             ),
             step(
                 "Check the final file",

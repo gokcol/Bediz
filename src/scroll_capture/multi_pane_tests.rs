@@ -320,7 +320,8 @@ fn independent_panes_do_not_change_region_capture_bounds_or_alignment_rules() {
     let original = fixture.frame([0, 0]);
     let mut region = Stitcher::region(original.clone());
     assert!(!region.observe_window(fixture.frame([150, 100])).unwrap());
-    assert!(region.observe_window(fixture.frame([150, 100])).is_err());
+    assert!(!region.observe_window(fixture.frame([150, 100])).unwrap());
+    assert!(region.needs_overlap());
     assert_eq!(region.image, original);
     assert_eq!(region.sections, 1);
 }

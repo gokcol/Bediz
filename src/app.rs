@@ -35,6 +35,9 @@ mod updates_ui;
 #[path = "video_session.rs"]
 pub(crate) mod video_session;
 #[cfg(any(target_os = "windows", test))]
+#[path = "video/windows_controls.rs"]
+mod windows_controls;
+#[cfg(any(target_os = "windows", test))]
 #[path = "video/windows_project.rs"]
 mod windows_project;
 #[cfg(target_os = "windows")]
@@ -122,6 +125,9 @@ enum WorkEvent {
     WindowsVideoRendered(Result<windows_timeline::Rendered, String>),
 }
 
+#[cfg(test)]
+#[path = "dialog_tests.rs"]
+mod dialog_tests;
 #[path = "file_browser.rs"]
 mod file_browser;
 #[path = "home.rs"]
@@ -1705,8 +1711,10 @@ impl MyImageApp {
                     let mut finish = false;
                     let mut collect_final = false;
                     let failed = result.is_err();
+                    let unchanged = matches!(result, Ok(false));
                     if let Some(session) = &mut self.scroll_session {
                         session.clear_pending_pan();
+                        session.sync_direction(&stitcher);
                         match result {
                             Ok(true) => {
                                 if !session.paused {
@@ -1725,6 +1733,13 @@ impl MyImageApp {
                                             ScrollMode::Panorama => "Return to the same rows to continue. Your preview is safe.",
                                             ScrollMode::Vertical => "Return to the same columns to continue. Your preview is safe.",
                                         }
+                                    } else if stitcher.needs_overlap() && session.speed == crate::scroll_capture::ScrollSpeed::Fast {
+                                        "No overlap. Choose Done or restart from this view."
+                                    } else if stitcher.needs_overlap() {
+                                        match session.mode {
+                                            ScrollMode::Vertical => "Scroll back up a little. Matching will resume automatically.",
+                                            ScrollMode::Panorama => "Pan back a little. Matching will resume automatically.",
+                                        }
                                     } else if let Some(message) = session.auto_scroll_message() {
                                         message
                                     } else {
@@ -1736,22 +1751,25 @@ impl MyImageApp {
                             Err(error) => {
                                 session.message = error;
                                 session.paused = true;
-                                if session.auto_scroll_message().is_some() {
+                                if final_sample || session.auto_scroll_message().is_some() {
                                     session.texture = None;
                                 }
                             }
                         }
                         session.stitcher = Some(*stitcher);
                         session.next_capture =
-                            std::time::Instant::now() + Duration::from_millis(200);
+                            std::time::Instant::now() + session.sample_interval();
                         if final_sample && failed {
                             session.finish_requested = false;
                             session.message.push_str(
                                 " Resume to retry, or choose Done to keep the accepted sections.",
                             );
                         }
+                        // Done may cancel a step after the wheel event but before
+                        // the redraw. Sample that last view without sending input.
                         finish = session.finish_requested
-                            && (final_sample || session.auto_scroll_message().is_some());
+                            && (final_sample
+                                || (!unchanged && session.auto_scroll_message().is_some()));
                         collect_final = session.finish_requested && !finish;
                     }
                     if finish {

@@ -1,22 +1,62 @@
 //! Guided scrolling capture. Failed or ambiguous matches never modify accepted pixels.
 use image::RgbaImage;
 
+// A window can cast a thin shadow onto the outermost document pixels.
+// Place seams inside the matched overlap so that edge is included only once.
+const JOIN_INSET: u32 = 2;
+
+mod automatic;
+pub(crate) use automatic::ScrollSpeed;
 #[cfg(test)]
 mod multi_pane_tests;
 mod panorama;
+#[cfg(test)]
+mod robustness_tests;
 mod window;
 pub(crate) use panorama::PanSample;
-#[cfg(target_os = "macos")]
 pub(crate) use panorama::{ScrollDirection, settled_pan_frames, transpose};
+
+// Losing overlap is recoverable while the user is scrolling. A capture
+// failure or an image-size limit must still stop collection immediately.
+#[derive(Debug)]
+enum JoinError {
+    Overlap(&'static str),
+    Stop(String),
+}
+
+impl From<String> for JoinError {
+    fn from(message: String) -> Self {
+        Self::Stop(message)
+    }
+}
+
+impl From<&str> for JoinError {
+    fn from(message: &str) -> Self {
+        Self::Stop(message.to_owned())
+    }
+}
+
+impl From<JoinError> for String {
+    fn from(error: JoinError) -> Self {
+        match error {
+            JoinError::Overlap(message) => message.to_owned(),
+            JoinError::Stop(message) => message,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Stitcher {
+    pub(crate) speed: ScrollSpeed,
+    // Also applies to late frames after Pause, Manual or Done.
+    pub(crate) one_way: Option<i32>,
     pub image: RgbaImage,
     last: RgbaImage,
     pub sections: usize,
     window_size: Option<(u32, u32)>,
     window_area: Option<crate::selection::PixelRect>,
     pending: Option<RgbaImage>,
+    missing_overlap: bool,
     preserve_bounds: bool,
     footer_height: u32,
     window_tracks: Option<window::WindowTracks>,
@@ -25,12 +65,15 @@ pub struct Stitcher {
 impl Stitcher {
     pub fn new(image: RgbaImage) -> Self {
         Self {
+            speed: ScrollSpeed::default(),
+            one_way: None,
             last: image.clone(),
             image,
             sections: 1,
             window_size: None,
             window_area: None,
             pending: None,
+            missing_overlap: false,
             preserve_bounds: false,
             footer_height: 0,
             window_tracks: None,
@@ -62,20 +105,32 @@ impl Stitcher {
     pub fn pane_count(&self) -> usize {
         self.window_tracks.as_ref().map_or(0, |window| window.len())
     }
+    pub fn needs_overlap(&self) -> bool {
+        self.missing_overlap || self.panorama_off_axis()
+    }
+
     /// Collect reliable overlaps while the user scrolls. A changing/animated frame
     /// may fail transiently; report an alignment problem only once it settles.
     pub fn observe_window(&mut self, frame: RgbaImage) -> Result<bool, String> {
         self.observe(frame, PanSample::default())
     }
 
-    #[cfg(target_os = "macos")]
     pub fn observe_down_step(&mut self, frame: &RgbaImage) -> Result<bool, String> {
-        self.join_window(frame)
+        let added = self.join_window(frame)?;
+        self.missing_overlap = false;
+        Ok(added)
     }
 
     pub fn observe(&mut self, frame: RgbaImage, pan: PanSample) -> Result<bool, String> {
         if Some(frame.dimensions()) != self.window_size {
             return Err("The window changed size. Finish this capture and start another.".into());
+        }
+        // A stationary page after a wheel jump can stay unmatched for a
+        // while. Never rescore the same pixels on every tick. Panorama may
+        // receive an updated direction signal even for identical pixels.
+        if self.missing_overlap && self.panorama.is_none() && self.pending.as_ref() == Some(&frame)
+        {
+            return Ok(false);
         }
         let stable = self
             .pending
@@ -89,13 +144,13 @@ impl Stitcher {
         // The overlap checks only borrow this sample. Keep its existing buffer
         // for the next stability check, even when alignment failed.
         self.pending = Some(frame);
-        if result.is_err() && !stable {
-            Ok(false)
-        } else {
-            result
+        self.missing_overlap = self.preserve_bounds && matches!(result, Err(JoinError::Overlap(_)));
+        match result {
+            Err(JoinError::Overlap(_)) if self.missing_overlap || !stable => Ok(false),
+            other => other.map_err(Into::into),
         }
     }
-    fn join_window(&mut self, frame: &RgbaImage) -> Result<bool, String> {
+    fn join_window(&mut self, frame: &RgbaImage) -> Result<bool, JoinError> {
         if let Some(window) = &mut self.window_tracks {
             let Some(image) = window.observe(frame)? else {
                 return Ok(false);
@@ -105,8 +160,11 @@ impl Stitcher {
             return Ok(true);
         }
         if let Some(rect) = self.window_area {
+            if self.last.dimensions() == frame.dimensions() && similar_frame(&self.last, frame) {
+                return Ok(false);
+            }
             let next = crop(frame, rect);
-            if similar_frame(&self.last, &next) {
+            if self.last.dimensions() != frame.dimensions() && similar_frame(&self.last, &next) {
                 return Ok(false);
             }
             match self.append(next) {
@@ -128,7 +186,7 @@ impl Stitcher {
                 // A region can include a PDF toolbar or footer. Locate its
                 // moving middle before giving up, retaining the selected width
                 // and including fixed edges only once in the final image.
-                Err(_) if self.sections == 1 && self.preserve_bounds => {}
+                Err(JoinError::Overlap(_)) if self.sections == 1 && self.preserve_bounds => {}
                 Err(error) => return Err(error),
             }
         }
@@ -145,7 +203,7 @@ impl Stitcher {
                 rect.width = frame.width();
             }
             let mut candidate = Self::new(crop(&self.last, rect));
-            if candidate.append(crop(frame, rect)).is_ok_and(|added| added) {
+            if candidate.try_candidate(crop(frame, rect))? {
                 if self.preserve_bounds {
                     let footer_height = frame.height() - rect.y - rect.height;
                     let height = rect.y + candidate.image.height() + footer_height;
@@ -181,9 +239,21 @@ impl Stitcher {
                 return Ok(true);
             }
         }
-        Err("Cannot find a reliable overlap. Scroll back a little, then continue down more slowly. Keep at least half the previous content visible.".into())
+        Err(JoinError::Overlap(
+            "Cannot find a reliable overlap. Scroll back a little, then continue down more slowly. Keep at least half the previous content visible.",
+        ))
     }
-    pub fn append(&mut self, next: RgbaImage) -> Result<bool, String> {
+    fn try_candidate(&mut self, next: RgbaImage) -> Result<bool, JoinError> {
+        // A small changed patch may be a blinking caret rather than a pane.
+        if next.height() < 48 || next.width() < 32 {
+            return Ok(false);
+        }
+        match self.append(next) {
+            Err(JoinError::Overlap(_)) => Ok(false),
+            result => result,
+        }
+    }
+    fn append(&mut self, next: RgbaImage) -> Result<bool, JoinError> {
         if next.dimensions() != self.last.dimensions() || next.height() < 48 || next.width() < 32 {
             return Err(
                 "Keep the window and capture region the same size (at least 32 × 48 pixels)."
@@ -194,7 +264,9 @@ impl Stitcher {
             return Ok(false);
         }
         let Some(added) = match_offset(&self.last, &next, Axis::Vertical, None) else {
-            return Err("Could not align this section. Scroll back to leave at least a third overlapping. Select only the moving content, excluding fixed headers and sidebars.".into());
+            return Err(JoinError::Overlap(
+                "Could not align this section. Scroll back a little to overlap the previous view.",
+            ));
         };
         let added = added as u32;
         let overlap = next.height() - added;
@@ -209,28 +281,28 @@ impl Stitcher {
                     .into(),
             );
         }
-        let mut joined = RgbaImage::new(next.width(), height);
-        image::imageops::replace(&mut joined, &self.image, 0, 0);
-        let tail = image::imageops::crop_imm(&next, 0, overlap, next.width(), added).to_image();
-        let insertion = self.image.height() - self.footer_height;
-        image::imageops::replace(&mut joined, &tail, 0, i64::from(insertion));
-        if self.footer_height > 0 {
-            let footer = image::imageops::crop_imm(
-                &self.image,
-                0,
-                insertion,
-                self.image.width(),
-                self.footer_height,
-            )
-            .to_image();
-            image::imageops::replace(
-                &mut joined,
-                &footer,
-                0,
-                i64::from(height - self.footer_height),
-            );
+        // Grow the accepted rows in place. Repainting an ever taller
+        // image on every wheel notch used to stall the next sample.
+        let stride = next.width() as usize * 4;
+        let old_height = self.image.height();
+        let mut bytes = std::mem::take(&mut self.image).into_raw();
+        let extra = added as usize * stride;
+        if bytes.capacity() - bytes.len() < extra {
+            let spare = (bytes.len() / 4).min(16 * 1024 * 1024);
+            if bytes.try_reserve_exact(extra.max(spare)).is_err()
+                && bytes.try_reserve_exact(extra).is_err()
+            {
+                self.image = RgbaImage::from_raw(next.width(), old_height, bytes).unwrap();
+                return Err("Not enough memory. Choose Done to keep the accepted sections.".into());
+            }
         }
-        self.image = joined;
+        let inset = JOIN_INSET.min(overlap / 2);
+        let insertion = (old_height - self.footer_height - inset) as usize * stride;
+        bytes.truncate(insertion);
+        bytes.extend_from_slice(&next.as_raw()[(overlap - inset) as usize * stride..]);
+        // join_window supplies the current fixed footer immediately afterward.
+        bytes.resize(height as usize * stride, 0);
+        self.image = RgbaImage::from_raw(next.width(), height, bytes).unwrap();
         self.last = next;
         self.sections += 1;
         Ok(true)
@@ -752,11 +824,12 @@ mod tests {
         };
 
         // Routing Window through the Region path cannot preserve this selected
-        // width and align the moving page. It pauses without corrupting pixels.
+        // width and align the moving page. It waits without corrupting pixels.
         let first = frame(0);
         let mut region = Stitcher::region(first.clone());
         assert!(!region.observe_window(frame(150)).unwrap());
-        assert!(region.observe_window(frame(150)).is_err());
+        assert!(!region.observe_window(frame(150)).unwrap());
+        assert!(region.needs_overlap());
         assert_eq!(region.sections, 1);
         assert_eq!(region.image, first);
 

@@ -1,6 +1,6 @@
 //! Independent vertical tracks for a whole native window. Region capture keeps
 //! its original boundary-preserving stitcher; only Window uses this compositor.
-use super::{Stitcher, crop, moving_regions_with_margin, similar_frame_area};
+use super::{JoinError, Stitcher, crop, moving_regions_with_margin, similar_frame_area};
 use crate::selection::PixelRect;
 use image::RgbaImage;
 
@@ -36,7 +36,7 @@ impl WindowTracks {
         self.panes.len()
     }
 
-    pub(super) fn observe(&mut self, frame: &RgbaImage) -> Result<Option<RgbaImage>, String> {
+    pub(super) fn observe(&mut self, frame: &RgbaImage) -> Result<Option<RgbaImage>, JoinError> {
         // Stage changed tracks separately. An ambiguous neighbor must not leave
         // the other track, composed image, or counters partially advanced.
         let mut updates = Vec::new();
@@ -52,7 +52,10 @@ impl WindowTracks {
                 continue;
             }
             let mut stitcher = pane.stitcher.clone();
-            if stitcher.append(next).map_err(|_| ALIGNMENT_ERROR)? {
+            if stitcher.append(next).map_err(|error| match error {
+                JoinError::Overlap(_) => JoinError::Overlap(ALIGNMENT_ERROR),
+                other => other,
+            })? {
                 updates.push((index, stitcher));
             }
         }
@@ -76,7 +79,7 @@ impl WindowTracks {
                     ..core
                 };
                 let mut stitcher = Stitcher::new(crop(&self.initial, rect));
-                if stitcher.append(crop(frame, rect)).is_ok_and(|added| added) {
+                if stitcher.try_candidate(crop(frame, rect))? {
                     found = Some(Pane {
                         rect,
                         core,
@@ -88,7 +91,7 @@ impl WindowTracks {
             if let Some(pane) = found {
                 discovered.push(pane);
             } else if significant {
-                return Err(ALIGNMENT_ERROR.into());
+                return Err(JoinError::Overlap(ALIGNMENT_ERROR));
             }
         }
         if updates.is_empty() && discovered.is_empty() {

@@ -37,7 +37,14 @@ impl<'a> Dialog<'a> {
         egui::Modal::new(id)
             .frame(surface(ctx))
             .backdrop_color(Color32::from_black_alpha(85))
-            .show(ctx, |ui| self.contents(ui, false, content).0)
+            .show(ctx, |ui| {
+                let (inner, close) = self.contents(ui, content);
+                if close {
+                    // Use the normal dismissal path so X and Esc both cancel a draft.
+                    ui.close();
+                }
+                inner
+            })
     }
     /// Centered modal with the same accessible close control as our windows.
     pub fn modal_closable<R>(
@@ -47,17 +54,14 @@ impl<'a> Dialog<'a> {
         open: &mut bool,
         content: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::ModalResponse<R> {
-        let response = egui::Modal::new(id)
-            .frame(surface(ctx))
-            .backdrop_color(Color32::from_black_alpha(85))
-            .show(ctx, |ui| {
-                let (inner, close) = self.contents(ui, true, content);
-                if close {
-                    *open = false;
-                }
-                inner
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let response = self.modal(ctx, id, content);
+        // On the first frame after capture, egui has no previous modal layer.
+        // Keep Escape available to a popup or an existing modal above us.
+        if response.should_close()
+            || (!response.any_popup_open
+                && ctx.memory(|m| m.top_modal_layer().is_none())
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
             *open = false;
         }
         response
@@ -84,9 +88,13 @@ impl<'a> Dialog<'a> {
         } else {
             window
         };
-        window.show(ctx, |ui| {
-            close = self.contents(ui, true, content).1;
+        let popup_open = egui::Popup::is_any_open(ctx);
+        let shown = window.show(ctx, |ui| {
+            close = self.contents(ui, content).1;
         });
+        if shown.is_some() && !popup_open && ctx.memory(|m| m.top_modal_layer().is_none()) {
+            close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
         if close {
             *open = false;
         }
@@ -94,7 +102,6 @@ impl<'a> Dialog<'a> {
     fn contents<R>(
         &self,
         ui: &mut egui::Ui,
-        closable: bool,
         content: impl FnOnce(&mut egui::Ui) -> R,
     ) -> (R, bool) {
         let width = self
@@ -128,8 +135,7 @@ impl<'a> Dialog<'a> {
                         palette.highlight(),
                         20.,
                     );
-                    let text_width =
-                        (width - 28. - 44. - if closable { 38. } else { 0. }).max(100.);
+                    let text_width = (width - 28. - 44. - 38.).max(100.);
                     ui.allocate_ui_with_layout(
                         egui::vec2(text_width, 0.),
                         egui::Layout::top_down(egui::Align::Min),
@@ -155,36 +161,7 @@ impl<'a> Dialog<'a> {
                             }
                         },
                     );
-                    if closable {
-                        let (rect, button) =
-                            ui.allocate_exact_size(Vec2::splat(28.), egui::Sense::click());
-                        let active = button.hovered() || button.has_focus();
-                        ui.painter().rect_filled(
-                            rect,
-                            8,
-                            if active { palette.cream } else { palette.paper },
-                        );
-                        appearance::icon(
-                            ui.painter(),
-                            rect.center(),
-                            Icon::Close,
-                            if active {
-                                palette.highlight()
-                            } else {
-                                palette.muted
-                            },
-                            13.,
-                        );
-                        let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        close = button.clone().hover_hint("Close").clicked();
-                        button.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
-                                true,
-                                "Close dialog",
-                            )
-                        });
-                    }
+                    close = close_button(ui);
                 });
             });
         let max_height =
@@ -208,6 +185,30 @@ impl<'a> Dialog<'a> {
             .inner;
         (inner, close)
     }
+}
+
+pub(crate) fn close_button(ui: &mut egui::Ui) -> bool {
+    let palette = appearance::palette(ui.ctx());
+    let (rect, button) = ui.allocate_exact_size(Vec2::splat(28.), egui::Sense::click());
+    let active = button.hovered() || button.has_focus();
+    ui.painter()
+        .rect_filled(rect, 8, if active { palette.cream } else { palette.paper });
+    appearance::icon(
+        ui.painter(),
+        rect.center(),
+        Icon::Close,
+        if active {
+            palette.highlight()
+        } else {
+            palette.muted
+        },
+        13.,
+    );
+    let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let clicked = button.clone().hover_hint("Close").clicked();
+    button
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close dialog"));
+    clicked
 }
 
 pub fn surface(ctx: &egui::Context) -> Frame {

@@ -141,9 +141,11 @@ impl MyImageApp {
                             ui.add(egui::Image::new(&self.app_icon).fit_to_exact_size(Vec2::splat(56.)));
                             ui.add_space(6.);
                             ui.vertical(|ui| {
+                                ui.set_width((ui.available_width() - 38.).max(80.));
                                 ui.label(RichText::new("What's New").size(28.).strong().color(palette.ink));
                                 ui.label(RichText::new(format!("The latest improvements in {}", crate::branding::NAME)).size(12.).color(palette.muted));
                             });
+                            close |= dialogs::close_button(ui);
                         });
                         ui.add_space(8.);
                         Frame::new().fill(palette.cream).corner_radius(8)
@@ -224,7 +226,7 @@ impl MyImageApp {
                 ui.horizontal_wrapped(|ui| {
                     check = dialogs::button(ui, updates::CHECK_LABEL, Icon::Refresh,
                         dialogs::Action::Primary, !self.updates.checking()).clicked();
-                    close = dialogs::secondary(ui, "Close", Icon::Close).clicked();
+                    close |= dialogs::secondary(ui, "Close", Icon::Close).clicked();
                 });
             });
         if changed {

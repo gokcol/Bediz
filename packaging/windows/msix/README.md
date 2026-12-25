@@ -48,7 +48,7 @@ the packager sets the package display name to **Bediz – Screenshot & Screen Re
 Verify this exact title in the English Store listing after uploading the package.
 The Start menu and startup settings continue to use **Bediz**.
 
-The current app version is **5.1.0**, build **256**, with MSIX version **5.1.4.0**.
+The current app version is **5.1.0**, build **257**, with MSIX version **5.1.5.0**.
 Windows display branding is Bediz; the registered package identity remains MyImage. See [rename compatibility](../../../docs/SKYIMAGE-STORE.md).
 Set the GitHub Actions variable `MSIX_DISPLAY_NAME` to `Bediz` before packaging
 the Store release; an older variable value overrides the script's new default.

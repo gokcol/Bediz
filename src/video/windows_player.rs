@@ -1,6 +1,6 @@
 use super::windows_media::Media;
+use crate::app::windows_controls;
 use crate::appearance::{self, Icon};
-use crate::tooltip::TooltipExt as _;
 use eframe::egui;
 use std::{path::Path, time::Duration};
 use windows::{
@@ -244,22 +244,9 @@ impl Player {
                                 }
                             }
                         });
-                    ui.monospace(clock(position));
-                    ui.spacing_mut().slider_width = (ui.available_width() - 110.).max(60.);
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut position,
-                                0. ..=if ready { duration } else { 1. },
-                            )
-                            .show_value(false),
-                        )
-                        .hover_hint("Playback timeline")
-                        .changed()
-                    {
+                    if windows_controls::seek_bar(ui, &mut position, duration).changed() {
                         let _ = self.engine.SetCurrentTime(position);
                     }
-                    ui.monospace(clock(duration));
                 });
             });
             if error {
@@ -282,19 +269,4 @@ impl Drop for Player {
         // SAFETY: Shut down the engine before dropping the child window or Media Foundation.
         let _ = unsafe { self.engine.Shutdown() };
     }
-}
-
-fn clock(seconds: f64) -> String {
-    let ms = if seconds.is_finite() {
-        (seconds * 1_000.) as u64
-    } else {
-        0
-    };
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        ms / 3_600_000,
-        ms / 60_000 % 60,
-        ms / 1_000 % 60,
-        ms % 1_000
-    )
 }

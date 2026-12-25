@@ -150,11 +150,17 @@ impl MyImageApp {
                     .min_scrolled_height(0.)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.add_space((ui.available_width() - 80.) / 2.);
                             ui.add(
                                 egui::Image::new(&self.app_icon)
                                     .fit_to_exact_size(Vec2::splat(80.)),
                             );
+                            ui.with_layout(egui::Layout::right_to_left(Align::TOP), |ui| {
+                                close |= dialogs::close_button(ui);
+                            });
+                        });
+                        ui.vertical_centered(|ui| {
                             ui.add_space(4.);
                             ui.label(
                                 RichText::new(crate::branding::NAME)
@@ -233,7 +239,7 @@ impl MyImageApp {
                         self.error = Some("Could not open the bundled privacy page.".into());
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        close = dialogs::primary(ui, "Close", Icon::Close).clicked();
+                        close |= dialogs::primary(ui, "Close", Icon::Close).clicked();
                     });
                 });
             });

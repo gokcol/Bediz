@@ -104,6 +104,12 @@ mod tests {
     fn print_shortcut_prepares_once_and_cancel_or_error_preserve_edits() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, ctx) = fixture(dir.path());
+        // Lay out the docked inspector before testing the shortcut. Its first
+        // sizing pass can rerun update and consume the prepared print job in
+        // the same frame, before the test can inspect the worker response.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.update(ctx, &mut eframe::Frame::_new_kittest());
+        });
         let before = app.document.as_ref().unwrap().edit_state();
         let document = app.document.as_mut().unwrap();
         document.geometry.flip_horizontal = true;
@@ -123,7 +129,7 @@ mod tests {
             },
             |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
         );
-        assert!(app.busy);
+        assert!(app.busy, "status {:?}, error {:?}", app.status, app.error);
         assert_eq!(app.status, "Preparing print preview…");
         app.begin_print(&ctx); // Repeated actions cannot queue another print job.
         let event = app.work_rx.recv_timeout(Duration::from_secs(5)).unwrap();

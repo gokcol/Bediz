@@ -1,6 +1,5 @@
 use super::*;
-#[cfg(target_os = "macos")]
-use crate::scroll_capture::{ScrollDirection, settled_pan_frames, transpose};
+use crate::scroll_capture::{ScrollDirection, ScrollSpeed, transpose};
 use crate::{capture::CaptureMode, capture_magnifier::CAPTURE_ACCENT, scroll_capture::Stitcher};
 
 #[path = "four_corner_capture.rs"]
@@ -673,13 +672,11 @@ pub(super) struct ScrollSession {
     pub texture: Option<egui::TextureHandle>,
     pub window_id: Option<u32>,
     window_crop: Option<selection::PixelRect>,
-    #[cfg(target_os = "macos")]
     pan_signals: Option<crate::capture_window::panorama::Signals>,
-    #[cfg(target_os = "macos")]
     auto_pan: Option<ScrollDirection>,
-    #[cfg(target_os = "macos")]
+    pub speed: ScrollSpeed,
+    one_way: Option<i32>,
     pending_pan_stop: Option<Arc<AtomicBool>>,
-    #[cfg(target_os = "macos")]
     vertical_auto_track: bool,
     bounds: Rect,
     return_hidden: bool,
@@ -1839,7 +1836,6 @@ impl MyImageApp {
                     selection.image.dimensions(),
                     rect,
                 );
-                #[cfg(target_os = "macos")]
                 let pan_signals = (!self.demo)
                     .then(|| {
                         let window = selection
@@ -1874,13 +1870,11 @@ impl MyImageApp {
                     demo_offset: 0,
                     window_id: None,
                     window_crop: None,
-                    #[cfg(target_os = "macos")]
                     pan_signals,
-                    #[cfg(target_os = "macos")]
                     auto_pan: None,
-                    #[cfg(target_os = "macos")]
+                    speed: self.settings.scroll_speed,
+                    one_way: None,
                     pending_pan_stop: None,
-                    #[cfg(target_os = "macos")]
                     vertical_auto_track: false,
                     bounds,
                     return_hidden: selection.return_hidden,
@@ -1888,7 +1882,7 @@ impl MyImageApp {
                     paused: false,
                     finish_requested: false,
                     single_frame_warning: false,
-                    next_capture: std::time::Instant::now() + Duration::from_millis(300),
+                    next_capture: std::time::Instant::now() + Duration::from_millis(100),
                 });
                 self.restore_frames_left = 0;
                 self.hidden.store(true, Ordering::Relaxed);
@@ -1941,7 +1935,6 @@ impl MyImageApp {
         } else {
             image
         };
-        #[cfg(target_os = "macos")]
         let pan_signals = (!self.demo)
             .then(|| {
                 let screen = Rect::from_min_size(
@@ -1969,13 +1962,11 @@ impl MyImageApp {
             demo_offset: 0,
             window_id: Some(id),
             window_crop,
-            #[cfg(target_os = "macos")]
             pan_signals,
-            #[cfg(target_os = "macos")]
             auto_pan: None,
-            #[cfg(target_os = "macos")]
+            speed: self.settings.scroll_speed,
+            one_way: None,
             pending_pan_stop: None,
-            #[cfg(target_os = "macos")]
             vertical_auto_track: false,
             bounds: area.bounds,
             return_hidden: area.return_hidden,
@@ -1998,6 +1989,40 @@ impl MyImageApp {
         let Some(session) = &mut self.scroll_session else {
             return;
         };
+        if session.auto_pan.is_some()
+            && !session.paused
+            && !session.finish_requested
+            && !session.reset_requested
+        {
+            // Do not replace the first accepted frame in preparation for an
+            // automatic step that cannot be sent or has no reliable baseline.
+            if !session
+                .pan_signals
+                .as_ref()
+                .is_some_and(|signals| signals.can_step())
+            {
+                session.paused = true;
+                session.message =
+                    "Center the selection on a visible document, or choose Manual.".into();
+                ctx.request_repaint();
+                return;
+            }
+            if session
+                .stitcher
+                .as_ref()
+                .is_some_and(|s| s.sections == 1 && s.needs_overlap())
+            {
+                session.paused = true;
+                session.message = if session.speed == ScrollSpeed::Fast {
+                    "No overlap. Restart from the current view or choose Done."
+                } else {
+                    "Choose Manual and scroll back to the preview before restarting auto-scroll."
+                }
+                .into();
+                ctx.request_repaint();
+                return;
+            }
+        }
         let Some(mut stitcher) = session.stitcher.take() else {
             return;
         };
@@ -2009,12 +2034,12 @@ impl MyImageApp {
         let mode = session.mode;
         let final_sample = session.finish_requested;
         let reset = std::mem::take(&mut session.reset_requested);
-        #[cfg(target_os = "macos")]
         if mode == ScrollMode::Vertical && !session.paused && !final_sample {
             if reset {
                 session.vertical_auto_track = false;
             } else if session.auto_pan.is_none()
                 && session.vertical_auto_track
+                && session.one_way != Some(-1)
                 && stitcher.sections == 1
             {
                 stitcher = mode.stitcher(
@@ -2025,10 +2050,6 @@ impl MyImageApp {
             } else if session.auto_pan.is_some()
                 && !session.vertical_auto_track
                 && stitcher.sections == 1
-                && session
-                    .pan_signals
-                    .as_ref()
-                    .is_some_and(crate::capture_window::panorama::Signals::can_step)
             {
                 stitcher = Stitcher::panorama(
                     transpose(&stitcher.image),
@@ -2037,15 +2058,14 @@ impl MyImageApp {
                 session.vertical_auto_track = true;
             }
         }
-        #[cfg(target_os = "macos")]
+        stitcher.speed = session.speed;
+        stitcher.one_way = session.one_way;
         let vertical_auto_track = session.vertical_auto_track;
-        #[cfg(target_os = "macos")]
         let sampler = session
             .pan_signals
             .as_ref()
             .map(crate::capture_window::panorama::Signals::sampler);
         let pan_sample = move || {
-            #[cfg(target_os = "macos")]
             if let Some(sampler) = &sampler {
                 let pan = sampler();
                 return if vertical_auto_track {
@@ -2056,7 +2076,6 @@ impl MyImageApp {
             }
             crate::scroll_capture::PanSample::default()
         };
-        #[cfg(target_os = "macos")]
         let auto_pan = session
             .auto_pan
             .filter(|_| !session.paused && !final_sample && !reset)
@@ -2072,7 +2091,7 @@ impl MyImageApp {
                 } else {
                     session.bounds.height()
                 };
-                let points = (length / 4.).round().clamp(10., 100.) as i32;
+                let points = session.speed.points(length);
                 (direction, stop, stepper, points)
             });
         let demo = self.demo;
@@ -2091,112 +2110,51 @@ impl MyImageApp {
         let tx = self.work_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let capture = || {
-                if demo {
-                    Ok(image::RgbaImage::from_fn(
-                        capture_size.0,
-                        capture_size.1,
-                        |x, y| demo_scroll_pixel(x + demo_x, y + demo_y),
-                    ))
-                } else if let Some(id) = window_id {
-                    capture::capture_window(id, false)
+            let sample_frame = || -> Result<_, String> {
+                let image = if let Some(id) = window_id {
+                    let image = if demo {
+                        image::RgbaImage::from_fn(capture_size.0, capture_size.1, |x, y| {
+                            demo_scroll_pixel(x + demo_x, y + demo_y)
+                        })
+                    } else {
+                        capture::capture_window(id, false)?
+                    };
+                    if image.dimensions() != capture_size {
+                        return Err(
+                            "The capture area changed size. Choose Done and start another capture."
+                                .into(),
+                        );
+                    }
+                    if let Some(rect) = window_crop {
+                        selection::crop_owned_selection(image, rect, CaptureShape::Rectangle, 0)?
+                    } else {
+                        image
+                    }
+                } else if demo {
+                    image::RgbaImage::from_fn(rect.width, rect.height, |x, y| {
+                        demo_scroll_pixel(rect.x + x + demo_x, rect.y + y + demo_y)
+                    })
                 } else {
-                    capture::capture_display(display.id, false)
-                }
-            };
-            let sample_frame = || {
-                let image = capture()?;
-                if image.dimensions() != capture_size {
-                    return Err(
-                        "The capture area changed size. Choose Done and start another capture."
-                            .into(),
-                    );
-                }
-                let area = if window_id.is_some() {
-                    window_crop
-                } else {
-                    Some(rect)
+                    capture::capture_scroll_region(display.id, capture_size, rect)?
                 };
-                let image = if let Some(rect) = area {
-                    selection::crop_owned_selection(image, rect, CaptureShape::Rectangle, 0)?
-                } else {
-                    image
-                };
-                #[cfg(target_os = "macos")]
                 if vertical_auto_track {
                     return Ok(transpose(&image));
                 }
                 Ok(image)
             };
-            #[cfg(target_os = "macos")]
             if let Some((direction, stop, stepper, points)) = auto_pan {
-                let result = (|| {
-                    if stop.load(Ordering::Acquire) {
-                        return Ok(false);
-                    }
-                    let stepper = stepper.ok_or("Auto-scroll needs a visible window and Bediz Accessibility access. Manual panning is available.")?;
-                    let baseline = sample_frame()?;
-                    let before = pan_sample();
-                    let follows_manual = mode == ScrollMode::Vertical && !vertical_auto_track;
-                    if follows_manual {
-                        if direction == ScrollDirection::Up {
-                            return Err("Choose Done to keep this capture. Start a new capture to auto-scroll up.".into());
-                        }
-                        stitcher.observe_down_step(&baseline)?;
-                    } else {
-                        stitcher.prepare_pan_step(&baseline, before)?;
-                    }
-                    let settled_view = || -> Result<_, String> {
-                        std::thread::sleep(Duration::from_millis(150));
-                        let mut previous = sample_frame()?;
-                        for check in 0..4 {
-                            std::thread::sleep(Duration::from_millis(120));
-                            let current = sample_frame()?;
-                            if settled_pan_frames(&previous, &current) {
-                                let after = pan_sample();
-                                // Allow a delayed paint before trying a second scroll.
-                                // Column letters and row numbers may be the only motion.
-                                let moved = !after.same_scroll_position(before)
-                                    || !settled_pan_frames(&baseline, &current);
-                                if moved || check == 3 {
-                                    return Ok((current, after, moved));
-                                }
-                            }
-                            previous = current;
-                        }
-                        Err("The scroll did not settle. Return to the last matched view, then Resume.".into())
-                    };
-                    for wheel_retry in [false, true] {
-                        if !stepper(direction, points, wheel_retry, stop.clone())? {
-                            return Ok(false);
-                        }
-                        let settled = settled_view();
-                        if stop.load(Ordering::Acquire) && settled.is_err() {
-                            return Ok(false);
-                        }
-                        let (current, after, moved) = settled?;
-                        if !moved {
-                            continue;
-                        }
-                        return if follows_manual {
-                            if stitcher.observe_down_step(&current)? {
-                                Ok(true)
-                            } else {
-                                Err("No new rows matched. Choose Manual or Done.".into())
-                            }
-                        } else {
-                            stitcher.observe_pan_step(&current, after, direction)
-                        };
-                    }
-                    if stop.load(Ordering::Acquire) {
-                        Ok(false)
-                    } else {
-                        Err(
-                            "The window did not scroll. Try the other arrow or choose Manual."
-                                .into(),
-                        )
-                    }
-                })();
+                let result = stitcher.auto_step(
+                    direction,
+                    &stop,
+                    || Ok((sample_frame()?, pan_sample())),
+                    |retry| {
+                        let stepper = stepper
+                            .as_ref()
+                            .ok_or("Keep the selected window visible or choose Manual.")?;
+                        stepper(direction, points, retry, stop.clone())
+                    },
+                    std::thread::sleep,
+                );
                 let _ = tx.send(WorkEvent::ScrollSection(
                     generation,
                     Box::new(stitcher),
@@ -2209,7 +2167,6 @@ impl MyImageApp {
             let mut reset = reset;
             let mut observe = || {
                 sample_frame().and_then(|image| {
-                    #[cfg(target_os = "macos")]
                     if vertical_auto_track {
                         return stitcher.observe(image, pan_sample());
                     }
@@ -2229,6 +2186,9 @@ impl MyImageApp {
             if final_sample && result.is_ok() {
                 std::thread::sleep(Duration::from_millis(250));
                 result = observe().map(|added| added || result.unwrap_or(false));
+                if result.is_ok() && stitcher.needs_overlap() {
+                    result = Err("The last view did not match the preview.".into());
+                }
             }
             let _ = tx.send(WorkEvent::ScrollSection(
                 generation,
@@ -2263,7 +2223,6 @@ impl MyImageApp {
         self.generation += 1;
         if let Some(stitcher) = session.stitcher {
             let image = stitcher.image;
-            #[cfg(target_os = "macos")]
             let image = if session.vertical_auto_track {
                 transpose(&image)
             } else {
@@ -2330,7 +2289,11 @@ impl MyImageApp {
         let selected =
             Rect::from_min_max(session.bounds.min / divisor, session.bounds.max / divisor)
                 .intersect(screen);
-        let control_size = Vec2::new(460_f32.min(screen.width() - 16.), 94.);
+        let control_size = Vec2::new(
+            460_f32.min(screen.width() - 16.),
+            if cfg!(mac_app_store) { 94. } else { 128. },
+        );
+        let old_speed = session.speed;
         let controls = Rect::from_min_size(
             controls_position(screen, selected, control_size),
             control_size,
@@ -2421,7 +2384,6 @@ impl MyImageApp {
                                 |(_, title)| format!("Add to {title}"),
                             ))
                             .clicked();
-                        #[cfg(target_os = "macos")]
                         if !cfg!(mac_app_store) {
                             ui.add_enabled_ui(!session.finish_requested, |ui| {
                                 ui.small("Auto-scroll");
@@ -2453,13 +2415,17 @@ impl MyImageApp {
                                     ]
                                 };
                                 for (direction, label, icon) in directions {
-                                    if capture_icon(
-                                        ui,
-                                        label,
-                                        icon,
-                                        session.auto_pan == Some(direction),
-                                    )
-                                    .clicked()
+                                    if ui
+                                        .add_enabled_ui(session.allows(direction), |ui| {
+                                            capture_icon(
+                                                ui,
+                                                label,
+                                                icon,
+                                                session.auto_pan == Some(direction),
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
                                     {
                                         session.choose_pan_direction(Some(direction));
                                     }
@@ -2476,7 +2442,7 @@ impl MyImageApp {
                                 }
                             });
                         }
-                        #[cfg(any(not(target_os = "macos"), mac_app_store))]
+                        #[cfg(mac_app_store)]
                         {
                             ui.label(if session.finish_requested {
                                 "Finishing…"
@@ -2509,10 +2475,8 @@ impl MyImageApp {
                                 .clicked()
                             {
                                 session.stop_pending_pan();
-                                #[cfg(target_os = "macos")]
-                                {
-                                    session.auto_pan = None;
-                                }
+                                session.auto_pan = None;
+                                session.one_way = None;
                                 session.reset_requested = true;
                                 session.paused = false;
                                 session.single_frame_warning = false;
@@ -2544,6 +2508,30 @@ impl MyImageApp {
                             }
                         });
                     });
+                    if !cfg!(mac_app_store) {
+                        ui.horizontal(|ui| {
+                            ui.small("Speed");
+                            ui.add_enabled_ui(
+                                !session.finish_requested
+                                    && session.one_way.is_none()
+                                    && (session.auto_pan.is_none() || session.paused),
+                                |ui| {
+                                    scroll_speed_picker(ui, &mut session.speed);
+                                },
+                            )
+                            .response
+                            .on_disabled_hover_text(
+                                if session.one_way.is_some() {
+                                    "Restart to change speed or direction."
+                                } else {
+                                    "Pause to change speed."
+                                },
+                            );
+                            if session.speed == ScrollSpeed::Fast {
+                                ui.small("One way");
+                            }
+                        });
+                    }
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&session.message)
@@ -2570,14 +2558,8 @@ impl MyImageApp {
         {
             let width = (preview_image_size.x * 2.) as u32;
             let height = (preview_image_size.y * 2.) as u32;
-            #[cfg(target_os = "macos")]
-            let thumbnail = if session.vertical_auto_track {
-                transpose(&image::imageops::thumbnail(&stitcher.image, height, width))
-            } else {
-                image::imageops::thumbnail(&stitcher.image, width, height)
-            };
-            #[cfg(not(target_os = "macos"))]
-            let thumbnail = image::imageops::thumbnail(&stitcher.image, width, height);
+            let thumbnail =
+                scroll_thumbnail(&stitcher.image, width, height, session.vertical_auto_track);
             session.texture = Some(crate::capture_window::track_texture(load_texture(
                 ctx,
                 "scroll-preview",
@@ -2628,6 +2610,17 @@ impl MyImageApp {
             session.paused = true;
             session.message = error;
         }
+        if session.speed != old_speed {
+            if session.speed == ScrollSpeed::Fast {
+                session.one_way = session.auto_pan.map(ScrollDirection::sign);
+            }
+            self.settings.scroll_speed = session.speed;
+            self.persist_settings();
+            ctx.request_repaint();
+        }
+        let Some(session) = &self.scroll_session else {
+            return;
+        };
         if cancel {
             self.cancel_capture(ctx);
             return;
@@ -2638,11 +2631,23 @@ impl MyImageApp {
         }
         if !placing && !session.paused && !session.finish_requested {
             let next = !self.busy && std::time::Instant::now() >= session.next_capture;
-            ctx.request_repaint_after(Duration::from_millis(100));
             if next {
                 self.capture_scroll_section(ctx);
+            } else if !self.busy {
+                ctx.request_repaint_after(
+                    session
+                        .next_capture
+                        .saturating_duration_since(std::time::Instant::now()),
+                );
             }
         }
+    }
+}
+
+pub(super) fn scroll_speed_picker(ui: &mut egui::Ui, speed: &mut ScrollSpeed) {
+    for choice in ScrollSpeed::ALL {
+        ui.selectable_value(speed, choice, choice.label())
+            .hover_hint(choice.hint());
     }
 }
 
@@ -2670,6 +2675,16 @@ fn scroll_id(index: usize) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("scroll-capture", index))
 }
 impl ScrollSession {
+    pub fn sample_interval(&self) -> Duration {
+        if self.auto_pan.is_some() {
+            self.speed.interval()
+        } else if self.window_id.is_none() {
+            Duration::from_millis(70)
+        } else {
+            Duration::from_millis(200)
+        }
+    }
+
     pub fn guidance(&self) -> &'static str {
         self.mode
             .guidance(self.window_id.is_some() && self.window_crop.is_none())
@@ -2691,8 +2706,29 @@ impl ScrollSession {
         }
         .into();
     }
-    #[cfg(target_os = "macos")]
+    fn allows(&self, direction: ScrollDirection) -> bool {
+        !self.reset_requested && self.one_way.is_none_or(|sign| sign == direction.sign())
+    }
+    pub(super) fn sync_direction(&mut self, stitcher: &Stitcher) {
+        if !self.reset_requested && self.speed == ScrollSpeed::Fast && self.one_way.is_none() {
+            self.one_way = stitcher.one_way.or_else(|| {
+                // Manual vertical scrolling collects downward only.
+                (self.mode == ScrollMode::Vertical
+                    && !self.vertical_auto_track
+                    && stitcher.sections > 1)
+                    .then_some(1)
+            });
+        }
+    }
     fn choose_pan_direction(&mut self, direction: Option<ScrollDirection>) {
+        if let Some(dir) = direction {
+            if !self.allows(dir) {
+                return;
+            }
+            if self.speed == ScrollSpeed::Fast {
+                self.one_way = Some(dir.sign());
+            }
+        }
         if self.auto_pan != direction || self.paused {
             self.stop_pending_pan();
             self.auto_pan = direction;
@@ -2706,7 +2742,6 @@ impl ScrollSession {
         }
     }
     pub fn auto_scroll_message(&self) -> Option<&'static str> {
-        #[cfg(target_os = "macos")]
         if let Some(direction) = self.auto_pan {
             return Some(match direction {
                 ScrollDirection::Left => "Auto-scrolling left. Pause or choose Done at any point.",
@@ -2720,13 +2755,9 @@ impl ScrollSession {
         None
     }
     pub fn clear_pending_pan(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.pending_pan_stop = None;
-        }
+        self.pending_pan_stop = None;
     }
     fn stop_pending_pan(&self) {
-        #[cfg(target_os = "macos")]
         if let Some(stop) = &self.pending_pan_stop {
             stop.store(true, Ordering::Release);
         }
@@ -2809,6 +2840,42 @@ fn scroll_edges(rect: Rect) -> [Rect; 4] {
         ),
         Rect::from_min_size(rect.right_top(), Vec2::new(width, rect.height())),
     ]
+}
+
+/// Bound preview work to the size of the floating panel. Rescanning the
+/// whole document on the UI thread can make Pause and Done unresponsive.
+fn scroll_thumbnail(
+    image: &image::RgbaImage,
+    width: u32,
+    height: u32,
+    transposed: bool,
+) -> image::RgbaImage {
+    let (w, h) = if transposed {
+        (image.height(), image.width())
+    } else {
+        image.dimensions()
+    };
+    let scale = (width as f64 / w as f64)
+        .min(height as f64 / h as f64)
+        .min(1.);
+    let out_w = (w as f64 * scale).round().max(1.) as u32;
+    let out_h = (h as f64 * scale).round().max(1.) as u32;
+    let sample = |position: u32, extent: u32, out: u32| {
+        if out == 1 {
+            extent / 2
+        } else {
+            position * (extent - 1) / (out - 1)
+        }
+    };
+    image::RgbaImage::from_fn(out_w, out_h, |x, y| {
+        let x = sample(x, w, out_w);
+        let y = sample(y, h, out_h);
+        if transposed {
+            *image.get_pixel(y, x)
+        } else {
+            *image.get_pixel(x, y)
+        }
+    })
 }
 
 fn scroll_preview_rect(screen: Rect, selected: Rect, controls: Rect, size: Vec2) -> Rect {
@@ -3385,6 +3452,162 @@ mod tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| app.handle_events(ctx));
         }
         assert!(!app.busy, "scroll sample timed out");
+    }
+
+    #[test]
+    fn scroll_preview_keeps_aspect_and_both_ends_of_a_long_capture() {
+        let page = image::RgbaImage::from_fn(96, 9600, demo_scroll_pixel);
+        let preview = scroll_thumbnail(&page, 200, 300, false);
+        assert_eq!(preview.dimensions(), (3, 300));
+        assert_eq!(preview.get_pixel(0, 0), page.get_pixel(0, 0));
+        assert_eq!(preview.get_pixel(2, 299), page.get_pixel(95, 9599));
+        assert_eq!(preview, scroll_thumbnail(&transpose(&page), 200, 300, true));
+    }
+
+    #[test]
+    fn fast_direction_lock_survives_pause_and_manual_but_not_a_new_capture() {
+        use ScrollDirection::*;
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        app.settings.scroll_speed = ScrollSpeed::Fast;
+        for (dir, reverse) in [(Up, Down), (Down, Up), (Left, Right), (Right, Left)] {
+            let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            let rect = selection::PixelRect {
+                x: 12,
+                y: 23,
+                width: 180,
+                height: 150,
+            };
+            app.start_scroll_session(
+                &ctx,
+                screen,
+                rect,
+                if dir.horizontal() {
+                    ScrollMode::Panorama
+                } else {
+                    ScrollMode::Vertical
+                },
+            );
+            let s = app.scroll_session.as_mut().unwrap();
+            assert!(s.allows(reverse));
+            s.choose_pan_direction(Some(dir));
+            s.toggle_pause();
+            s.choose_pan_direction(Some(reverse));
+            assert!(s.paused && s.auto_pan == Some(dir));
+            s.toggle_pause();
+            s.choose_pan_direction(None);
+            s.choose_pan_direction(Some(reverse));
+            assert!(s.auto_pan.is_none());
+            s.choose_pan_direction(Some(dir));
+            assert!(s.auto_pan == Some(dir));
+        }
+    }
+
+    #[test]
+    fn auto_scroll_done_checks_the_last_view_if_a_step_was_in_flight() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let rect = selection::PixelRect {
+            x: 12,
+            y: 23,
+            width: 180,
+            height: 150,
+        };
+        app.start_scroll_session(&ctx, screen, rect, ScrollMode::Panorama);
+        let session = app.scroll_session.as_mut().unwrap();
+        session.auto_pan = Some(ScrollDirection::Right);
+        let stop = Arc::new(AtomicBool::new(false));
+        session.pending_pan_stop = Some(stop.clone());
+        session.demo_offset = 13; // Next visible area has no overlap.
+        let stitcher = session.stitcher.take().unwrap();
+        app.busy = true;
+        app.request_scroll_finish(&ctx);
+        assert!(stop.load(Ordering::Acquire));
+        app.work_tx
+            .send(WorkEvent::ScrollSection(
+                app.generation,
+                Box::new(stitcher),
+                Ok(false),
+                false,
+            ))
+            .unwrap();
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_ref().unwrap();
+        assert!(session.paused && !session.finish_requested);
+        assert!(session.message.contains("last view"), "{}", session.message);
+        assert!(session.pending_pan_stop.is_none());
+        assert!(app.document.is_none());
+        app.cancel_capture(&ctx);
+    }
+
+    #[test]
+    fn region_scroll_done_does_not_silently_drop_an_unmatched_tail() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let rect = selection::PixelRect {
+            x: 100,
+            y: 100,
+            width: 180,
+            height: 150,
+        };
+        app.start_scroll_session(&ctx, screen, rect, ScrollMode::Vertical);
+        app.capture_scroll_section(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        app.scroll_session.as_mut().unwrap().demo_offset = 13;
+        app.request_scroll_finish(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_mut().unwrap();
+        assert!(session.paused && !session.finish_requested);
+        assert!(session.message.contains("last view"));
+        assert_eq!(session.stitcher.as_ref().unwrap().sections, 2);
+        assert!(app.document.is_none());
+        session.toggle_pause();
+        session.demo_offset = 3;
+        app.capture_scroll_section(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_ref().unwrap();
+        assert!(!session.paused);
+        assert_eq!(session.stitcher.as_ref().unwrap().sections, 3);
+        app.cancel_capture(&ctx);
+    }
+
+    #[test]
+    fn region_scroll_recovers_after_a_wheel_jump_without_pressing_resume() {
+        for mode in [ScrollMode::Vertical, ScrollMode::Panorama] {
+            let ctx = egui::Context::default();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            let rect = selection::PixelRect {
+                x: 37,
+                y: 21,
+                width: 156,
+                height: 180,
+            };
+            app.start_scroll_session(&ctx, screen, rect, mode);
+            // Demo samples advance by a third of the viewport per step.
+            // Jump beyond the overlap, stop there, then scroll back into range.
+            for (step, sections) in [(1, 2), (6, 2), (6, 2), (6, 2), (2, 3), (3, 4)] {
+                app.scroll_session.as_mut().unwrap().demo_offset = step * 2 - 1;
+                app.capture_scroll_section(&ctx);
+                wait_for_scroll_sample(&mut app, &ctx);
+                let session = app.scroll_session.as_ref().unwrap();
+                assert!(!session.paused, "{mode:?}: {}", session.message);
+                assert_eq!(session.stitcher.as_ref().unwrap().sections, sections);
+            }
+            let (w, h) = if mode == ScrollMode::Vertical {
+                (156, 360)
+            } else {
+                (312, 180)
+            };
+            let expected =
+                image::RgbaImage::from_fn(w, h, |x, y| demo_scroll_pixel(x + rect.x, y + rect.y));
+            let session = app.scroll_session.as_ref().unwrap();
+            assert_eq!(session.stitcher.as_ref().unwrap().image, expected);
+            app.cancel_capture(&ctx);
+        }
     }
 
     #[test]

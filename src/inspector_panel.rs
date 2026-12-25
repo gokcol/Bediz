@@ -2251,6 +2251,24 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_tools_restore_docked_styles_after_closing_properties() {
+        let mut w = Workspace::new();
+        w.editor
+            .set_inspector_preferences(crate::storage::Settings::default().editor_inspector);
+        w.settle();
+        for label in ["Text", "Arrow"] {
+            w.click("Close properties");
+            assert!(!w.editor.inspector.preferences.expanded);
+            w.click(label);
+            assert!(w.editor.inspector.preferences.expanded);
+            assert!(w.editor.inspector.preferences.pinned);
+            assert!(w.editor.inspector.is(Panel::Styles));
+            assert!(w.center("Close properties").x > w.size.x * 0.7);
+        }
+        assert!(!w.history.can_undo());
+    }
+
+    #[test]
     fn styles_default_on_restore_and_document_reset_preserving_pin_and_tool_appearances() {
         let mut workspace = Workspace::new();
         workspace.click("Properties");
@@ -2304,7 +2322,11 @@ mod tests {
             })
         );
         let legacy: crate::storage::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.editor_inspector, Preferences::default());
+        assert_eq!(
+            legacy.editor_inspector,
+            crate::storage::Settings::default().editor_inspector
+        );
+        assert!(legacy.editor_inspector.pinned && legacy.editor_inspector.expanded);
         let existing: Preferences =
             serde_json::from_str(r#"{"panel":"layers","pinned":true,"expanded":true}"#).unwrap();
         assert_eq!(existing, inspector);

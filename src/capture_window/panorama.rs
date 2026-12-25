@@ -8,9 +8,10 @@ use objc2_core_foundation::{
     CFArray, CFDictionary, CFGetTypeID, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
 };
 use objc2_core_graphics::{
-    CGError, CGEvent, CGEventFlags, CGEventTapLocation, CGPreflightPostEventAccess,
-    CGRectContainsPoint, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
-    CGWarpMouseCursorPosition, CGWindowListCopyWindowInfo, CGWindowListOption,
+    CGDisplayBounds, CGError, CGEvent, CGEventFlags, CGEventTapLocation, CGGetDisplaysWithPoint,
+    CGPreflightPostEventAccess, CGRectContainsPoint, CGRectContainsRect,
+    CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit, CGWarpMouseCursorPosition,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use std::{
     cell::Cell,
@@ -95,10 +96,6 @@ impl Signals {
             None
         } else {
             window.and_then(|id| {
-                // SAFETY: This is a read-only permission check and shows no prompt.
-                if !unsafe { AXIsProcessTrusted() } {
-                    return None;
-                }
                 let point = if whole_window {
                     exposed_scroll_point(id, bounds).unwrap_or_else(|| bounds.center())
                 } else {
@@ -129,7 +126,9 @@ impl Signals {
         let commands = self.commands.clone();
         move |direction, points, wheel_retry, stop| {
             let Some(commands) = &commands else {
-                return Err("Auto-scroll needs a visible window and Bediz Accessibility access. Manual panning is available.".into());
+                return Err(
+                    "Center the selection over a visible document, or choose Manual.".into(),
+                );
             };
             let (result, reply) = mpsc::channel();
             commands
@@ -214,7 +213,15 @@ fn watch_scrollbars(
     samples: Arc<[AtomicU64; 2]>,
     commands: mpsc::Receiver<Step>,
 ) {
-    let bars = find_scrollbars(pid, point, horizontal).unwrap_or_default();
+    // Reading accessibility elements and posting a wheel event are separate
+    // permissions. A denied or missing AX tree must not disable wheel input.
+    // SAFETY: The trust query does not prompt or change access.
+    let mut trusted = unsafe { AXIsProcessTrusted() };
+    let mut bars = if trusted {
+        find_scrollbars(pid, point, horizontal).unwrap_or_default()
+    } else {
+        [None, None]
+    };
     let value = CFString::from_str("AXValue");
     let mut route_under_pointer = false;
     loop {
@@ -226,6 +233,17 @@ fn watch_scrollbars(
         }
         match commands.recv_timeout(Duration::from_millis(90)) {
             Ok(step) => {
+                // The user can grant or revoke access while capture is paused.
+                // SAFETY: This only checks the current process's AX access.
+                let access = unsafe { AXIsProcessTrusted() };
+                if access != trusted {
+                    trusted = access;
+                    bars = if trusted {
+                        find_scrollbars(pid, point, horizontal).unwrap_or_default()
+                    } else {
+                        [None, None]
+                    };
+                }
                 let axis = usize::from(!step.direction.horizontal());
                 let route = step.wheel_retry || route_under_pointer;
                 let result = move_step(
@@ -248,6 +266,70 @@ fn watch_scrollbars(
     }
 }
 
+fn screen_at(point: CGPoint) -> Option<CGRect> {
+    let mut display = 0;
+    let mut count = 0;
+    // SAFETY: Both outputs are writable for the requested single display.
+    let result = unsafe { CGGetDisplaysWithPoint(point, 1, &mut display, &mut count) };
+    (result == CGError::Success && count == 1).then(|| CGDisplayBounds(display))
+}
+
+// In full-screen Spaces the Dock and menu bar can both publish transparent
+// surfaces covering a display. The Dock also has real, smaller windows.
+// Keep real menus, other overlays and Bediz's own scroll controls as blockers.
+fn is_system_backdrop(
+    owner: Option<&CFString>,
+    title: Option<&CFString>,
+    level: Option<i32>,
+    bounds: CGRect,
+    screen: impl FnOnce() -> Option<CGRect>,
+) -> bool {
+    level.is_some_and(|level| level > objc2_core_graphics::kCGUtilityWindowLevel)
+        && owner.is_some_and(|name| {
+            name == &*CFString::from_str("MenuBarAgent")
+                || (level == Some(objc2_core_graphics::kCGDockWindowLevel)
+                    && name == &*CFString::from_str("Dock")
+                    && title == Some(name))
+        })
+        && screen().is_some_and(|display| CGRectContainsRect(bounds, display))
+}
+
+#[test]
+fn auto_scroll_does_not_look_through_a_menu_or_another_app() {
+    use objc2_core_foundation::CGSize;
+    let desktop = CGRect::new(CGPoint::new(-1512., 0.), CGSize::new(1512., 993.));
+    let menu = CGRect::new(desktop.origin, CGSize::new(300., 420.));
+    let agent = CFString::from_str("MenuBarAgent");
+    let other = CFString::from_str("Other");
+    let check = |owner: &CFString, level, bounds| {
+        is_system_backdrop(Some(owner), Some(owner), Some(level), bounds, || {
+            Some(desktop)
+        })
+    };
+    let dock = CFString::from_str("Dock");
+    assert!(check(&dock, 20, desktop));
+    assert!(!check(&dock, 20, menu));
+    assert!(!check(&dock, 0, desktop));
+    assert!(!is_system_backdrop(
+        Some(&dock),
+        Some(&other),
+        Some(20),
+        desktop,
+        || Some(desktop)
+    ));
+    assert!(check(&agent, 26, desktop));
+    assert!(!check(&agent, 26, menu));
+    assert!(!check(&agent, 0, desktop));
+    assert!(!check(&other, 26, desktop));
+    assert!(!is_system_backdrop(
+        Some(&agent),
+        None,
+        Some(26),
+        desktop,
+        || None
+    ));
+}
+
 fn window_at(point: Pos2, required: Option<u32>, include_controls: bool) -> Option<(u32, i32)> {
     let point = CGPoint::new(point.x.into(), point.y.into());
     let list = CGWindowListCopyWindowInfo(
@@ -264,6 +346,7 @@ fn window_at(point: Pos2, required: Option<u32>, include_controls: bool) -> Opti
     let name = CFString::from_str("kCGWindowName");
     let owner_name = CFString::from_str("kCGWindowOwnerName");
     let indicator = CFString::from_str("StatusIndicator");
+    let layer = CFString::from_str("kCGWindowLayer");
     let server = CFString::from_str("Window Server");
     let controls = CFString::from_str(&format!("{} Scroll — 0", crate::branding::NAME));
     let own_pid = std::process::id() as i32;
@@ -278,15 +361,18 @@ fn window_at(point: Pos2, required: Option<u32>, include_controls: bool) -> Opti
         if required.is_some_and(|required| required != id) {
             return None;
         }
-        let name = entry.get(&name)?.downcast::<CFString>().ok()?;
+        // A window may have no title at all (including during a redraw).
+        // The ID and owner, not the optional title, identify the target.
+        let name = entry.get(&name).and_then(|n| n.downcast::<CFString>().ok());
         if pid == own_pid {
             // The previews and borders are click-through, but the toolbar can
             // intercept a wheel event if the selected content sits below it.
-            if !include_controls || name != controls {
+            if !include_controls || name.as_ref() != Some(&controls) {
                 return None;
             }
         } else if entry.get(&sharing)?.downcast::<CFNumber>().ok()?.as_i32()? == 0
-            || (name == indicator && entry.get(&owner_name)?.downcast::<CFString>().ok()? == server)
+            || (name.as_ref() == Some(&indicator)
+                && entry.get(&owner_name)?.downcast::<CFString>().ok()? == server)
         {
             // Match the capture picker, which skips non-shareable surfaces
             // and Window Server status indicators.
@@ -307,6 +393,20 @@ fn window_at(point: Pos2, required: Option<u32>, include_controls: bool) -> Opti
             || rect.size.width < 40.
             || rect.size.height < 40.
         {
+            return None;
+        }
+        if is_system_backdrop(
+            entry
+                .get(&owner_name)
+                .and_then(|n| n.downcast::<CFString>().ok())
+                .as_deref(),
+            name.as_deref(),
+            entry
+                .get(&layer)
+                .and_then(|n| n.downcast::<CFNumber>().ok()?.as_i32()),
+            rect,
+            || screen_at(point),
+        ) {
             return None;
         }
         Some((id, pid))
@@ -347,7 +447,8 @@ fn move_step(
             );
         }
     }
-    if let Some((bar, _)) = bar
+    if !route_under_pointer
+        && let Some((bar, _)) = bar
         && let Some(current) = number(bar, value)
     {
         let limit = CFString::from_str(if step.direction.sign() < 0 {
@@ -356,18 +457,14 @@ fn move_step(
             "AXMaxValue"
         });
         let limit = number(bar, &limit);
-        let sign = f64::from(step.direction.sign());
-        let remaining = limit.map(|limit| sign * (limit - current));
-        if remaining.is_some_and(|remaining| remaining <= 0.) {
-            return Err("End of the scrollbar. Choose Done to keep the capture.".into());
-        }
-        // Use the app's own single increment when provided. A fraction of
-        // the full scrollbar range could jump hundreds of spreadsheet columns.
-        if !route_under_pointer
-            && let Some(increment) = number(bar, &CFString::from_str("AXValueIncrement"))
-            && increment > 0.
-        {
-            let next = current + sign * remaining.map_or(increment, |left| left.min(increment));
+        // A hidden or stale scrollbar may report its limit while the document
+        // under the selection can still scroll. Verify with a wheel step.
+        if let Some(next) = scrollbar_step(
+            current,
+            limit,
+            number(bar, &CFString::from_str("AXValueIncrement")),
+            step.direction,
+        ) {
             if step.stop.load(Ordering::Acquire) {
                 return Ok(false);
             }
@@ -383,7 +480,8 @@ fn move_step(
     }
     if !CGPreflightPostEventAccess() {
         return Err(
-            "Enable Accessibility access for Bediz to use auto-scroll, or choose Manual.".into(),
+            "Allow Bediz in Privacy & Security → Accessibility, then Resume or choose Manual."
+                .into(),
         );
     }
     let (unit, amount) = if route_under_pointer {
@@ -431,6 +529,39 @@ fn move_step(
     Ok(true)
 }
 
+fn scrollbar_step(
+    current: f64,
+    limit: Option<f64>,
+    increment: Option<f64>,
+    direction: ScrollDirection,
+) -> Option<f64> {
+    let sign = f64::from(direction.sign());
+    let increment = increment.filter(|n| n.is_finite() && *n > 0.)?;
+    let distance = limit.map_or(increment, |end| sign * (end - current));
+    (distance.is_finite() && distance > 0.).then(|| current + sign * increment.min(distance))
+}
+
+#[test]
+fn auto_scroll_uses_wheel_for_stale_or_missing_scrollbar_limits_and_increments() {
+    use ScrollDirection::*;
+    for (direction, limit) in [(Up, 0.), (Left, 0.), (Down, 1.), (Right, 1.)] {
+        assert_eq!(
+            scrollbar_step(limit, Some(limit), Some(0.1), direction),
+            None
+        );
+        assert_eq!(scrollbar_step(0.5, Some(limit), None, direction), None);
+        assert_eq!(scrollbar_step(0.5, Some(limit), Some(0.), direction), None);
+        assert_eq!(
+            scrollbar_step(0.5, Some(limit), Some(0.6), direction),
+            Some(limit)
+        );
+        assert_eq!(
+            scrollbar_step(0.5, None, Some(0.1), direction),
+            Some(0.5 + f64::from(direction.sign()) * 0.1)
+        );
+    }
+}
+
 fn post_wheel_under_pointer(
     window: u32,
     pid: i32,
@@ -438,6 +569,8 @@ fn post_wheel_under_pointer(
     event: &CGEvent,
     stop: &AtomicBool,
 ) -> Result<bool, String> {
+    const INACTIVE_TARGET: &str =
+        "No movement. Choose Done at the end, or bring the window forward and Resume.";
     let workspace = NSWorkspace::sharedWorkspace();
     let foreground = || {
         workspace
@@ -460,7 +593,7 @@ fn post_wheel_under_pointer(
         return Ok(false);
     }
     if foreground() != Some(pid) || window_at(point, None, true) != Some((window, pid)) {
-        return Err("Bring the selected window to the front, then Resume auto-scroll.".into());
+        return Err(INACTIVE_TARGET.into());
     }
 
     // Some applications determine the scrolling pane from the actual pointer
@@ -483,7 +616,7 @@ fn post_wheel_under_pointer(
         CGWarpMouseCursorPosition(position(cursor));
     }
     if !posted && !stop.load(Ordering::Acquire) {
-        return Err("Bring the selected window to the front, then Resume auto-scroll.".into());
+        return Err(INACTIVE_TARGET.into());
     }
     Ok(posted)
 }

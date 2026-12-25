@@ -189,20 +189,8 @@ impl MyImageApp {
                 }
             })
         });
-        let canvas = ui.available_rect_before_wrap();
-        let height = canvas
-            .height()
-            .mul_add(0.38, 0.)
-            .clamp(48., 123.)
-            .min(canvas.height());
-        let mut video_frame = canvas;
-        video_frame.max.y -= height;
-        let deck = Rect::from_min_max(
-            egui::pos2(canvas.left(), video_frame.bottom() + 4.),
-            canvas.max,
-        );
         let mut action = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(deck), |ui| {
+        let video_frame = windows_controls::deck(ui, |ui| {
             player.controls(ui);
             ui.separator();
             let timeline = &mut self.windows_timeline;
@@ -235,16 +223,12 @@ impl MyImageApp {
             let clip = project.clips[timeline.clip];
             let can_cut = source.is_some_and(|time| time > clip.start && clip.contains(time));
             ui.horizontal_wrapped(|ui| {
-                if appearance::action_button(
-                    ui,
-                    "Annotate This Frame",
-                    Icon::Pencil,
-                    source.is_some(),
-                    true,
-                )
-                .clicked()
-                {
+                let (annotate, export) = windows_controls::primary_actions(ui, source.is_some());
+                if annotate.clicked() {
                     action = Some(Action::Annotate);
+                }
+                if export.clicked() {
+                    action = Some(Action::Export);
                 }
                 egui::ComboBox::from_id_salt("windows-video-clip")
                     .width(85.)
@@ -363,10 +347,6 @@ impl MyImageApp {
                     .clicked()
                 {
                     action = Some(Action::Preview);
-                }
-                if appearance::action_button(ui, "Export MP4", Icon::SaveAs, true, false).clicked()
-                {
-                    action = Some(Action::Export);
                 }
                 ui.weak(format!("Edited length  {}", time(project.length())));
             });

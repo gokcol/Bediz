@@ -123,6 +123,7 @@ pub struct Settings {
     pub editor_dock: EditorDock,
     pub gui_finish: crate::appearance::GuiFinish,
     pub capture_theme: crate::capture_panel::CaptureTheme,
+    pub scroll_speed: crate::scroll_capture::ScrollSpeed,
     pub icon_style: crate::icon_style::IconStyle,
     pub pointer_style: crate::pointer_style::PointerStyle,
     pub output_dir: PathBuf,
@@ -153,6 +154,8 @@ pub struct Settings {
     pub editor_tool_order: Vec<String>,
     pub editor_tools: crate::editor::ToolPreferences,
     pub editor_inspector: crate::editor::InspectorPreferences,
+    #[serde(default)]
+    pub inspector_layout_version: u8,
     pub editor_dock_position: crate::editor::DockPlacement,
     pub editor_shrink_to_fit: bool,
     pub image_save: ImageSavePreferences,
@@ -174,6 +177,7 @@ impl Default for Settings {
             editor_dock: Default::default(),
             gui_finish: Default::default(),
             capture_theme: Default::default(),
+            scroll_speed: Default::default(),
             icon_style: Default::default(),
             pointer_style: Default::default(),
             #[cfg(not(mac_app_store))]
@@ -205,7 +209,12 @@ impl Default for Settings {
             editor_toolbar: crate::editor::default_toolbar(),
             editor_tool_order: Vec::new(),
             editor_tools: Default::default(),
-            editor_inspector: Default::default(),
+            editor_inspector: crate::editor::InspectorPreferences {
+                pinned: true,
+                expanded: true,
+                ..Default::default()
+            },
+            inspector_layout_version: 1,
             editor_dock_position: Default::default(),
             editor_shrink_to_fit: true,
             image_save: Default::default(),
@@ -291,11 +300,27 @@ fn selection_mode<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+fn decode_settings(data: &[u8]) -> serde_json::Result<Settings> {
+    let mut settings: Settings = serde_json::from_slice(data)?;
+    if settings.inspector_layout_version == 0 {
+        // Upgrade the former hidden, unpinned default once. Preserve floating
+        // panels, closed pinned panels and the user's info icon preference.
+        let panel = &mut settings.editor_inspector;
+        if !panel.pinned && !panel.expanded {
+            panel.pinned = true;
+            panel.expanded = true;
+        }
+        settings.inspector_layout_version = 1;
+    }
+    Ok(settings)
+}
+
 pub fn load_settings() -> Result<Settings, String> {
     let path = settings_path()?;
     match fs::read(&path) {
-        Ok(data) => serde_json::from_slice(&data)
-            .map_err(|e| format!("Cannot read {}: {e}", path.display())),
+        Ok(data) => {
+            decode_settings(&data).map_err(|e| format!("Cannot read {}: {e}", path.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
     }
@@ -335,6 +360,31 @@ mod tests {
             assert_eq!(restored.workspace_style, WorkspaceStyle::Linen);
             assert_eq!(restored.editor_toolbar, ["Arrow", "Text"]);
             assert_eq!(restored.editor_tool_order, ["Blur", "Arrow", "Text"]);
+        }
+    }
+
+    #[test]
+    fn screenshot_properties_start_docked_and_only_migrate_the_old_default_once() {
+        for data in [
+            "{}",
+            r#"{"editor_inspector":{"pinned":false,"expanded":false,"hide_info_icons":true}}"#,
+        ] {
+            let mut settings = decode_settings(data.as_bytes()).unwrap();
+            assert!(settings.editor_inspector.expanded && settings.editor_inspector.pinned);
+            assert_eq!(
+                settings.editor_inspector.hide_info_icons,
+                data.contains("hide_info_icons")
+            );
+            settings.editor_inspector.pinned = false;
+            settings.editor_inspector.expanded = false;
+            let reopened = decode_settings(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(reopened.editor_inspector, settings.editor_inspector);
+        }
+        for pinned in [true, false] {
+            let data = serde_json::json!({"editor_inspector":{"pinned":pinned,"expanded":!pinned}});
+            let loaded = decode_settings(&serde_json::to_vec(&data).unwrap()).unwrap();
+            assert_eq!(loaded.editor_inspector.pinned, pinned);
+            assert_eq!(loaded.editor_inspector.expanded, !pinned);
         }
     }
 
@@ -525,6 +575,19 @@ mod tests {
         );
         assert_eq!(project_save_directory(&settings, Some(&project)), directory);
         assert_eq!(fs::read(project).unwrap(), bytes);
+    }
+
+    #[test]
+    fn scroll_speed_defaults_to_balanced_and_survives_restart() {
+        use crate::scroll_capture::ScrollSpeed;
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.scroll_speed, ScrollSpeed::Balanced);
+        for speed in ScrollSpeed::ALL {
+            settings.scroll_speed = speed;
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.scroll_speed, speed);
+        }
     }
 
     #[test]
