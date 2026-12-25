@@ -1,8 +1,9 @@
 {
   "version": "5.1.0",
-  "build": 255,
+  "build": 256,
   "store_version": "5.1.3.0",
   "changes": [
+    "Rotate straight, curved, and elbow arrows from Styles or the floating toolbar. Drag the slider or type an exact angle.",
     "Home now sits at the left edge of the toolbar, leaving more room for other controls.",
     "Rotate individual shapes from Styles or the floating toolbar. Tilt and turn 3D shapes to see different faces with perspective and shading.",
     "Preview gradient directions in your colors and find recent swatches inside the color picker.",

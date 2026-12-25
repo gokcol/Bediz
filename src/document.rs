@@ -21,6 +21,7 @@
 //! Version 30 stores character-level formatting in text and callout annotations.
 //! Version 31 stores shaped layer edits.
 //! Version 32 stores editable in-plane rotations of shape objects.
+//! Version 33 extends editable rotation to arrows.
 
 use crate::geometry::ImageGeometry;
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
@@ -34,7 +35,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"MYIMAGE\0";
-const VERSION: u32 = 32;
+const VERSION: u32 = 33;
 const HEADER_BYTES: u64 = 24;
 pub(crate) const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_METADATA_BYTES: usize = 48 * 1024 * 1024;
@@ -133,6 +134,9 @@ impl AnnotationKind {
     pub fn is_shape(self) -> bool {
         self.is_polygon_shape() || matches!(self, Self::Rectangle | Self::Ellipse)
     }
+    pub fn supports_rotation(self) -> bool {
+        self.is_shape() || self == Self::Arrow
+    }
     pub fn is_area_edit(self) -> bool {
         matches!(self, Self::MoveArea | Self::DeleteArea)
     }
@@ -214,7 +218,7 @@ pub struct Annotation {
     pub stroke_width: f32,
     pub fill: bool,
     /// Clockwise millidegrees around the object's center. Kept out of style
-    /// presets so starting a new shape never inherits an object's orientation.
+    /// presets so starting a new drawing never inherits an object's orientation.
     #[serde(default, skip_serializing_if = "zero_angle")]
     pub shape_angle: i32,
     #[serde(default, skip_serializing_if = "crate::shape_3d::View::flat")]
@@ -472,9 +476,11 @@ pub(crate) fn validate_annotation(annotation: &Annotation) -> Result<(), String>
         return Err("Invalid 3D view.".into());
     }
     if annotation.shape_angle != 0
-        && (!annotation.kind.is_shape() || !crate::rotation::valid(annotation.shape_angle))
+        && (!annotation.kind.supports_rotation()
+            || !crate::rotation::valid(annotation.shape_angle)
+            || (annotation.kind == AnnotationKind::Arrow && annotation.arrow.connection.is_some()))
     {
-        return Err("Invalid shape rotation.".into());
+        return Err("Invalid object rotation.".into());
     }
     let edits = &annotation.layer.region_edits;
     if annotation.group_layer.base_only
@@ -773,12 +779,14 @@ fn write_contents(
     json: &[u8],
 ) -> Result<(), String> {
     // Older builds can still read projects that use only existing edits.
-    let version = if document
+    let version = if has_rotated_arrows(&document.annotations) {
+        VERSION
+    } else if document
         .annotations
         .iter()
         .any(|a| a.shape_angle != 0 || !a.view_3d.flat())
     {
-        VERSION
+        32
     } else if has_layer_masks(&document.annotations) {
         31
     } else if document.annotations.iter().any(|a| !a.text_runs.is_empty()) {
@@ -849,6 +857,12 @@ fn write_contents(
 
 pub fn load_project(path: &Path) -> Result<Document, String> {
     load_project_with_budget(path, MAX_PROJECT_BYTES)
+}
+
+fn has_rotated_arrows(annotations: &[Annotation]) -> bool {
+    annotations
+        .iter()
+        .any(|a| a.kind == AnnotationKind::Arrow && a.shape_angle != 0)
 }
 
 fn has_layer_masks(annotations: &[Annotation]) -> bool {
@@ -925,6 +939,9 @@ pub(crate) fn read_project_from(
         serde_json::from_slice(&json)
             .map_err(|error| format!("Cannot read project metadata: {error}"))?
     };
+    if version < 33 && has_rotated_arrows(&metadata.annotations) {
+        return Err("Arrow rotation requires Bediz project version 33.".into());
+    }
     if version < 32
         && metadata
             .annotations

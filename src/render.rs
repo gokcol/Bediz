@@ -588,7 +588,7 @@ pub(crate) fn validate_text_raster(annotation: &Annotation) -> Result<(), String
 /// The selectable extent in original image pixels, including stroke and arrowhead.
 pub fn annotation_bounds(annotation: &Annotation) -> Rect {
     let mut bounds = unedited_annotation_bounds(annotation);
-    if annotation.shape_angle != 0 {
+    if annotation.shape_angle != 0 && annotation.kind.is_shape() {
         bounds =
             crate::rotation::Rotation::new(annotation.shape_angle).bounds(bounds, bounds.center());
     }
@@ -622,10 +622,12 @@ fn unedited_annotation_bounds(annotation: &Annotation) -> Rect {
                 Rect::from_min_size(pos(annotation.start), egui::vec2(240.0, 24.0))
             }),
         AnnotationKind::Arrow => {
-            let mut bounds = Rect::from_two_pos(pos(annotation.start), pos(annotation.end));
+            let turn = crate::arrow_style::to_image(annotation);
+            let mut bounds =
+                Rect::from_two_pos(turn(pos(annotation.start)), turn(pos(annotation.end)));
             for part in crate::arrow_style::parts(annotation) {
                 for point in part.points {
-                    bounds.extend_with(point);
+                    bounds.extend_with(turn(point));
                 }
             }
             bounds.expand(annotation.stroke_width * 0.5)

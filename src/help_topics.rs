@@ -298,7 +298,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Draw an arrow or shape",
-                "Pick Arrow or Shapes in the editor toolbar. Drag from the starting point to the end. The new object is selected. For a 2D or 3D shape, choose Rotate shape in its floating toolbar or use Rotate in Styles. Drag the slider or type an angle to turn it on the page. For a 3D shape, use Tilt to look from above or below, and Turn to see another side. Reset restores the starting view.",
+                "Pick Arrow or Shapes and drag to draw. With the object selected, choose Rotate arrow or Rotate shape in the floating toolbar, or use Rotate in Styles. Drag the slider or type an angle. For a connected arrow, detach the endpoints first. For a 3D shape, use Tilt to look from above or below, and Turn to see another side. Reset restores the starting view.",
             ),
             step(
                 "Set the border and fill",

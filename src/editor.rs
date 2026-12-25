@@ -1515,8 +1515,8 @@ impl EditorState {
             if self.object_controls(ui, kind) {
                 self.apply_inspector(document, history);
             }
-            if kind.is_shape() {
-                self.shape_rotation_control(ui, document, history);
+            if kind.supports_rotation() {
+                self.object_rotation_control(ui, document, history);
             }
             if matches!(kind, AnnotationKind::Text | AnnotationKind::Callout) {
                 if let Some(index) = self.selected {
@@ -3206,7 +3206,7 @@ fn hits_transformed(
         );
     }
     let source_at = point(at);
-    if annotation.shape_angle != 0 {
+    if annotation.shape_angle != 0 && annotation.kind.is_shape() {
         return hit_shape_path(annotation, source_at, scale, document);
     }
     let at = output_point(at, document);
@@ -3258,8 +3258,10 @@ fn hits_transformed(
                         })
             }),
         AnnotationKind::Arrow => {
-            let start = output_point(annotation.start, document);
-            let end = output_point(annotation.end, document);
+            let turn = crate::arrow_style::to_image(annotation);
+            let project = |p| output_point(from_pos(turn(p)), document);
+            let start = project(point(annotation.start));
+            let end = project(point(annotation.end));
             let perpendicular = Vec2::new(-(end - start).y, (end - start).x).normalized();
             // The effective stroke width depends on the segment's screen normal.
             let stroke_scale = 1.0
@@ -3271,11 +3273,7 @@ fn hits_transformed(
                 && !annotation.arrow.elbow
                 && segment_distance(at, start, end) <= threshold)
                 || crate::arrow_style::parts(annotation).iter().any(|part| {
-                    let points: Vec<_> = part
-                        .points
-                        .iter()
-                        .map(|p| output_point(from_pos(*p), document))
-                        .collect();
+                    let points: Vec<_> = part.points.iter().copied().map(project).collect();
                     (part.filled
                         && points.len() >= 3
                         && (1..points.len() - 1)
@@ -3841,6 +3839,12 @@ fn handles(annotation: &Annotation) -> Vec<(Handle, Pos2)> {
                         }),
                 );
             }
+            if annotation.shape_angle != 0 {
+                let turn = crate::arrow_style::to_image(annotation);
+                for (_, p) in &mut h {
+                    *p = turn(*p);
+                }
+            }
             h
         }
         AnnotationKind::Text => vec![(Handle::TextSize, bounds.right_bottom())],
@@ -4018,6 +4022,12 @@ fn resized(original: &Annotation, handle: Handle, at: Point) -> Annotation {
                 freehand::sync_bounds(&mut annotation);
             }
         }
+    }
+    if original.shape_angle != 0 && matches!(handle, Handle::ArrowStart | Handle::ArrowEnd) {
+        // Moving an endpoint also moves the pivot. Translate the entire path
+        // so the other tip stays in place and the dragged tip follows the pointer.
+        let center = interaction_bounds(&annotation).center();
+        annotation = offset_annotation(&annotation, rot.around(center, bounds.center()) - center);
     }
     annotation
 }
@@ -4265,6 +4275,111 @@ mod tests {
             assert!(handle(&b, Handle::BottomRight).distance(next) < 0.001);
             assert_eq!(b.shape_angle, angle);
         }
+    }
+
+    #[test]
+    fn rotated_arrow_handles_follow_the_path_and_keep_the_opposite_tip_fixed() {
+        let mut a = annotation(AnnotationKind::Arrow);
+        a.start = Point { x: 10., y: 50. };
+        a.end = Point { x: 90., y: 50. };
+        a.shape_angle = 90_000;
+        assert!(hits_at(&a, Pos2::new(50., 22.), 1.));
+        assert!(!hits_at(&a, Pos2::new(22., 50.), 1.));
+        let handle = |a: &Annotation, h| handles(a).into_iter().find(|(id, _)| *id == h).unwrap().1;
+        assert_eq!(handle(&a, Handle::ArrowEnd), Pos2::new(50., 90.));
+        let bend = Pos2::new(80., 50.);
+        a = resized(&a, Handle::ArrowBend, from_pos(bend));
+        assert!(handle(&a, Handle::ArrowBend).distance(bend) < 0.001);
+        assert!(hits_at(&a, bend, 1.));
+        assert!(render::annotation_bounds(&a).contains(bend));
+        for angle in [90_000, -45_000, 27_300] {
+            a.shape_angle = angle;
+            for (drag, anchor) in [
+                (Handle::ArrowStart, Handle::ArrowEnd),
+                (Handle::ArrowEnd, Handle::ArrowStart),
+                (Handle::ArrowCurvePoint(0), Handle::ArrowCurvePoint(1)),
+                (Handle::ArrowCurvePoint(1), Handle::ArrowCurvePoint(0)),
+            ] {
+                let target = handle(&a, drag) + egui::vec2(9., -5.);
+                let moved = resized(&a, drag, from_pos(target));
+                assert!(handle(&moved, drag).distance(target) < 0.001);
+                assert!(handle(&moved, anchor).distance(handle(&a, anchor)) < 0.001);
+                assert_eq!(moved.shape_angle, angle);
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_arrows_match_export_and_reopen_editable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("arrow.myimage");
+        let mut a = annotation(AnnotationKind::Arrow);
+        a.start = Point { x: 10., y: 50. };
+        a.end = Point { x: 90., y: 50. };
+        a.shape_angle = 90_000;
+        a.arrow.start = crate::arrow_style::Endpoint::Triangle;
+        let mut doc = Document {
+            image: std::sync::Arc::new(image::RgbaImage::new(100, 100)),
+            annotations: vec![a.clone()],
+            geometry: Default::default(),
+        };
+        let pixels = render::flatten(&doc).unwrap();
+        assert_eq!(pixels.get_pixel(22, 50)[3], 0);
+        assert!(pixels.get_pixel(50, 22)[3] > 200);
+        let mut elbow = a.clone();
+        elbow.arrow.elbow = true;
+        elbow.start.y = 35.;
+        elbow.end.y = 65.;
+        let ctx = egui::Context::default();
+        for arrow in [
+            a.clone(),
+            elbow,
+            resized(&a, Handle::ArrowBend, Point { x: 80., y: 50. }),
+        ] {
+            doc.annotations[0] = arrow;
+            let bounds = render::annotation_bounds(&doc.annotations[0]).expand(1.);
+            let preview = ctx.run(Default::default(), |ctx| {
+                render::paint_annotations(
+                    &ctx.layer_painter(egui::LayerId::background()),
+                    &doc.annotations,
+                    Pos2::ZERO,
+                    1.,
+                );
+            });
+            let mut visible = Rect::NOTHING;
+            for shape in preview.shapes {
+                if let egui::Shape::Mesh(mesh) = shape.shape {
+                    visible = visible.union(mesh.calc_bounds());
+                }
+            }
+            assert!(
+                visible.height() >= 79. && bounds.contains_rect(visible),
+                "{visible:?} vs {bounds:?}"
+            );
+            let pixels = render::flatten(&doc).unwrap();
+            assert!(
+                pixels
+                    .enumerate_pixels()
+                    .filter(|(_, _, p)| p[3] > 0)
+                    .all(|(x, y, _)| bounds.contains(Pos2::new(x as f32, y as f32)))
+            );
+            crate::document::save_project(&doc, &path).unwrap();
+            let reopened = crate::document::load_project(&path).unwrap();
+            assert_eq!(reopened.edit_state(), doc.edit_state());
+            assert_eq!(render::flatten(&reopened).unwrap(), pixels);
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[8..12], &33u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&32u32.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        assert!(
+            crate::document::load_project(&path)
+                .unwrap_err()
+                .contains("Arrow rotation")
+        );
+        doc.annotations[0].shape_angle = 0;
+        crate::document::save_project(&doc, &path).unwrap();
+        assert_ne!(&std::fs::read(&path).unwrap()[8..12], &33u32.to_le_bytes());
     }
 
     #[test]

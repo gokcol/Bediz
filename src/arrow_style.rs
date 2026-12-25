@@ -238,6 +238,20 @@ fn endpoint(tip: Pos2, direction: Vec2, length: f32, cap: Endpoint) -> Option<Pa
     })
 }
 
+/// The curve, route, and caps are defined before rotation. Match the painter's
+/// pivot for picking and handles, even when a bend moves the bounds off center.
+pub(crate) fn to_image(a: &Annotation) -> impl Fn(Pos2) -> Pos2 {
+    let rotation = crate::rotation::Rotation::new(a.shape_angle);
+    let center = Pos2::new(a.start.x, a.start.y).lerp(Pos2::new(a.end.x, a.end.y), 0.5);
+    move |p| {
+        if a.shape_angle == 0 {
+            p
+        } else {
+            rotation.around(p, center)
+        }
+    }
+}
+
 pub fn parts(a: &Annotation) -> Vec<Part> {
     if a.arrow.elbow {
         let s = Pos2::new(a.start.x, a.start.y);

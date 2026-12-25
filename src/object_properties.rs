@@ -790,7 +790,7 @@ fn layer_order_position(anchor: Rect, placement: QuickProperties, size: Vec2) ->
 
 impl EditorState {
     /// Rotation belongs to this object, never to its quick style or the next drawing.
-    pub(super) fn shape_rotation_control(
+    pub(super) fn object_rotation_control(
         &mut self,
         ui: &mut egui::Ui,
         document: &mut Document,
@@ -800,10 +800,24 @@ impl EditorState {
         let Some(a) = document.annotations.get(index) else {
             return;
         };
-        if !a.kind.is_shape()
+        if !a.kind.supports_rotation()
             || self.selected_indices(document).len() != 1
             || !self.can_edit_selection(document)
         {
+            return;
+        }
+        let arrow = a.kind == AnnotationKind::Arrow;
+        if arrow && a.arrow.connection.is_some() {
+            if ui
+                .button("Detach endpoints to rotate")
+                .hover_hint(
+                    "Release the arrow from its connected objects. Undo restores the links.",
+                )
+                .clicked()
+            {
+                self.arrow.connection = None;
+                self.apply_inspector(document, history);
+            }
             return;
         }
         let mut view = a.view_3d;
@@ -820,7 +834,11 @@ impl EditorState {
                     if label == "Rotate"
                         && crate::appearance::icon_button(
                             ui,
-                            "Reset shape rotation",
+                            if arrow {
+                                "Reset arrow rotation"
+                            } else {
+                                "Reset shape rotation"
+                            },
                             DialogIcon::Refresh,
                         )
                         .clicked()
@@ -829,7 +847,12 @@ impl EditorState {
                     }
                 });
             };
-            control(ui, "Rotate", "Shape angle", &mut degrees);
+            control(
+                ui,
+                "Rotate",
+                if arrow { "Arrow angle" } else { "Shape angle" },
+                &mut degrees,
+            );
             if is_3d {
                 let mut tilt = f32::from(view.tilt);
                 let mut turn = f32::from(view.turn);
@@ -1398,7 +1421,9 @@ impl EditorState {
             .with(indices.len());
         let initial_size = if quick {
             Vec2::new(
-                if kind == AnnotationKind::Arrow || kind.is_shape() {
+                if kind == AnnotationKind::Arrow {
+                    296.
+                } else if kind.is_shape() {
                     264.
                 } else {
                     168.
@@ -1532,8 +1557,13 @@ impl EditorState {
                         }
                         if quick {
                             changed |= self.quick_drawing_controls(ui, kind, placement);
-                            if kind.is_shape() {
-                                let rotate = quick_button(ui, "Rotate shape", |ui, rect| {
+                            if kind.supports_rotation() {
+                                let label = if kind == AnnotationKind::Arrow {
+                                    "Rotate arrow"
+                                } else {
+                                    "Rotate shape"
+                                };
+                                let rotate = quick_button(ui, label, |ui, rect| {
                                     canvas_menu::paint(
                                         ui,
                                         rect.center(),
@@ -1547,7 +1577,7 @@ impl EditorState {
                                     Vec2::new(254., if kind.is_3d() { 104. } else { 42. }),
                                     |ui| {
                                         ui.set_width(244.);
-                                        self.shape_rotation_control(ui, document, history);
+                                        self.object_rotation_control(ui, document, history);
                                     },
                                 );
                             }
@@ -2044,6 +2074,12 @@ mod tests {
         let ctx = egui::Context::default();
         crate::appearance::apply(&ctx);
         let mut e = EditorState::default();
+        let mut d = document();
+        let mut a = e.new_annotation(AnnotationKind::Arrow, Point { x: 100., y: 160. });
+        a.end = Point { x: 360., y: 100. };
+        d.annotations.push(a);
+        e.select(Some(0), &d);
+        let mut h = EditHistory::new(d.edit_state());
         let mut rect = Rect::NOTHING;
         let mut output = None;
         for _ in 0..2 {
@@ -2056,6 +2092,7 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6., 5.);
                         e.object_controls(ui, AnnotationKind::Arrow);
+                        e.object_rotation_control(ui, &mut d, &mut h);
                         rect = ui.min_rect();
                     });
                 },
@@ -2083,6 +2120,7 @@ mod tests {
             "Start size",
             "End size",
             "Routes",
+            "Rotate",
         ] {
             assert!(
                 labels.iter().any(|s| s == label),
@@ -2361,6 +2399,44 @@ mod tests {
         assert_eq!(d.annotations[0].shape_angle, 0);
         assert_eq!(d.annotations[0].shape_fill, Some(translucent));
         while h.undo(&mut d) {}
+        assert_eq!(d.edit_state(), before);
+
+        egui::Popup::close_all(&ctx);
+        let mut arrow = e.new_annotation(AnnotationKind::Arrow, Point { x: 100., y: 160. });
+        arrow.end = Point { x: 360., y: 100. };
+        arrow.shape_angle = 35_000;
+        d.annotations[0] = arrow;
+        e.select(Some(0), &d);
+        let before = d.edit_state();
+        h = EditHistory::new(before.clone());
+        click("Rotate arrow", &mut e, &mut d, &mut h);
+        click("Arrow angle", &mut e, &mut d, &mut h);
+        assert!(d.annotations[0].shape_angle.abs() < 2_000);
+        click("Reset arrow rotation", &mut e, &mut d, &mut h);
+        assert_eq!(d.annotations[0].shape_angle, 0);
+        while h.undo(&mut d) {}
+        assert_eq!(d.edit_state(), before);
+
+        // Opening Rotate must leave a connector intact until the user detaches it.
+        egui::Popup::close_all(&ctx);
+        let mut target = e.new_annotation(AnnotationKind::Rectangle, Point { x: 400., y: 80. });
+        target.end = Point { x: 500., y: 180. };
+        d.annotations.push(target);
+        let id = crate::connectors::ensure_id(&mut d, 1);
+        d.annotations[0].shape_angle = 0;
+        d.annotations[0].arrow.connection = Some(crate::connectors::Connection {
+            start: None,
+            end: Some(id),
+        });
+        crate::connectors::sync(&mut d);
+        e.select(Some(0), &d);
+        let before = d.edit_state();
+        h = EditHistory::new(before.clone());
+        click("Rotate arrow", &mut e, &mut d, &mut h);
+        assert_eq!(d.edit_state(), before);
+        click("Detach endpoints to rotate", &mut e, &mut d, &mut h);
+        assert!(d.annotations[0].arrow.connection.is_none());
+        assert!(h.undo(&mut d));
         assert_eq!(d.edit_state(), before);
     }
 
