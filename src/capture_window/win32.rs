@@ -140,6 +140,44 @@ pub(crate) fn exclude_from_recording(title: &str) {
     }
 }
 
+/// winit enables WS_EX_LAYERED for click-through windows. A layered HWND
+/// can be "visible" but still have no composited pixels until its first
+/// opacity is set. Keep mouse passthrough and capture exclusion independent.
+pub(crate) fn show_scroll_overlay(hwnd: HWND) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::COLORREF,
+        UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetLayeredWindowAttributes, GetWindowLongW, HWND_TOPMOST, IsWindowVisible,
+            LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SetLayeredWindowAttributes, SetWindowPos, WS_EX_LAYERED, WS_EX_TOPMOST,
+        },
+    };
+    // SAFETY: The caller has verified this is a Bediz scroll window in our
+    // process. Neither setting alpha nor showing it activates the overlay.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let mut alpha = 0;
+        if style & WS_EX_LAYERED.0 != 0
+            && (GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), None).is_err()
+                || alpha != 255)
+        {
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        }
+        if style & WS_EX_TOPMOST.0 == 0 || !IsWindowVisible(hwnd).as_bool() {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn is_overlay(window: WindowId) -> bool {
     OVERLAYS.with_borrow(|overlays| overlays.contains(&window))
 }

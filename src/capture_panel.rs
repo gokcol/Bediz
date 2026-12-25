@@ -240,6 +240,17 @@ pub fn menu_summary(settings: &Settings, _shape: CaptureShape, displays: &[Displ
     )
 }
 
+/// A quiet, non-interactive introduction above the first menu choice.
+pub(crate) fn menu_hint(ui: &mut egui::Ui, title: &str, hint: &str) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.;
+        ui.add_space(3.);
+        ui.label(egui::RichText::new(title).strong().size(14.));
+        ui.add(egui::Label::new(egui::RichText::new(hint).weak().size(12.)).wrap());
+        ui.separator();
+    });
+}
+
 pub(crate) fn destination_icon(destination: CaptureDestination) -> appearance::Icon {
     match destination {
         CaptureDestination::Editor => appearance::Icon::Edit,
@@ -296,7 +307,7 @@ pub(crate) fn destination_picker(
         Stroke::NONE,
     ));
     let visuals = ui.visuals().clone();
-    let popup_width = width.max(218.);
+    let popup_width = width.max(238.);
     let mut picked = None;
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -311,6 +322,7 @@ pub(crate) fn destination_picker(
         .width(popup_width)
         .show(|ui| {
             ui.set_width(popup_width);
+            menu_hint(ui, "After capture", "Choose where to send your capture.");
             for choice in CaptureDestination::ALL {
                 if capture_menu_item(
                     ui,

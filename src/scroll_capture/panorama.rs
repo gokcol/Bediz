@@ -7,7 +7,7 @@ const ALIGNMENT_ERROR: &str = "Return to the last matched rows and columns, then
 const AUTO_ALIGNMENT_ERROR: &str =
     "Auto-scroll paused. Return to the last matched view, or choose Manual or Done.";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScrollDirection {
     Left,
     Right,

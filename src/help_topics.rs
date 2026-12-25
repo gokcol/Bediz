@@ -63,7 +63,11 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Frame the shot",
-                "Click Capture Now. Drag a region or click a highlighted window. In Region mode, drag the edges or corners to refine it. The magnifier helps line up the boundary with the source pixels.",
+                "Click Capture Now. Drag a region or click a highlighted window. In Region mode, drag the edges or corners to refine it. The 4× magnifier appears as you aim or adjust the region and hides when you release.",
+            ),
+            step(
+                "Shape a region",
+                "Draw a rectangle, then choose Shape on the floating toolbar. Choose Ellipse and Shift-drag a corner for a circle, or choose Lasso and trace inside the rectangle. Release to close the outline. If immediate capture is on, hold Shift as you release the original rectangle to edit it first.",
             ),
             step(
                 "Confirm the capture",
@@ -71,7 +75,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Capture an angled area",
-                "With Region active, click Four corners. Click around the outline or draw a rectangle first and move its corners inward. To level a slanted edge, open Four-corner alignment and choose Auto-straighten. Click a different edge in the preview to make it the top. Press Enter to capture with transparency around the outline.",
+                "Draw a rectangle, choose Shape → Four corners and drag each corner into place. To level a slanted edge, choose Align → Auto-straighten. Click an edge in the preview to make it the top. Press Enter to capture with transparency around the outline.",
             ),
         ],
         tip: Some(
@@ -113,7 +117,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Add and refine areas",
-                "Drag in empty space for each area. Drag a selected region or its handles to move or resize it. To start a new overlapping region, hold Command on Mac or Ctrl on Windows as you drag.",
+                "Drag in empty space to add a rectangle. Choose Shape for the selected region. Each region keeps its own outline. Drag a region to move it or its handles to resize it. Hold Command on Mac or Ctrl on Windows as you drag to add an overlapping region.",
             ),
             step(
                 "Finish the composite",
@@ -134,18 +138,18 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Select a region or window",
                 "In Region or Window mode, frame the content and leave the selection open. For a PDF, enable continuous scrolling in your PDF viewer.",
             ),
-            step(
-                "Start scrolling capture",
-                "Choose Scroll Capture → Vertical beside Capture. For a window with independently scrolling panes, scroll each pane downward in turn when the capture controller prompts you.",
-            ),
-            step(
-                "Scroll in small steps",
-                "Keep about half of the previous view visible so Bediz can line up the overlapping content. Keep the source window and its zoom steady. If matching stalls, scroll back a little and resume.",
-            ),
             #[cfg(not(mac_app_store))]
             step(
-                "Auto-scroll",
-                "Choose Precise for slow pages, Balanced for everyday use, or Fast for one-way scrolling. All keep full resolution. Choose the up or down arrow to have Bediz scroll the selected window for you. To scroll up, choose an arrow before collecting manual sections. Pause or Resume the scroll, or choose Manual to scroll yourself. Keep the selected content visible. On Mac, allow Accessibility access. If the app ignores wheel steps, choose Manual.",
+                "Let Bediz scroll",
+                "Open Scroll Capture beside Capture. In Auto, choose Down or Up and click Start. Balanced is the default speed. Use Precise for slow pages or Fast for one-way scrolling. All three keep the original resolution. On Mac, allow Accessibility access. If the page doesn't move, choose Switch to Manual while paused.",
+            ),
+            step(
+                "Scroll by hand",
+                if cfg!(mac_app_store) {
+                    "Open Scroll Capture, choose Vertical and click Start manual capture. Scroll down in small steps, keeping about half of the previous view visible."
+                } else {
+                    "To scroll yourself, open Scroll Capture, choose Manual and Vertical, then click Start manual capture. Scroll down in small steps with about half of the previous view visible. For a window with separate panes, scroll each one down in turn."
+                },
             ),
             step(
                 "Keep the result",
@@ -164,16 +168,20 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Frame the content",
-                "Choose Region or Window and select the visible area. Choose Scroll Capture → Horizontal beside Capture.",
-            ),
-            step(
-                "Pan left or right",
-                "Move in small steps and keep about half of the previous view visible. Keep the zoom and viewport size steady. The preview grows as Bediz finds new columns.",
+                "Select a rectangular region or window, then open Scroll Capture beside Capture.",
             ),
             #[cfg(not(mac_app_store))]
             step(
-                "Auto-scroll",
-                "Pick a speed and choose the left or right arrow. Fast locks the direction until you restart. Check the preview for seams. Pause stops movement, Resume continues, and Manual gives you control of the scroll. On Mac, allow Accessibility access. If the app ignores horizontal wheel steps, choose Manual.",
+                "Let Bediz pan",
+                "In Auto, choose Left or Right, pick a speed and click Start. Fast locks the direction. Use Pause to stop moving, Resume to continue or Switch to Manual to take over.",
+            ),
+            step(
+                "Pan by hand",
+                if cfg!(mac_app_store) {
+                    "Choose Horizontal and click Start manual capture. Pan left or right with about half of the previous view visible."
+                } else {
+                    "To pan yourself, choose Manual and Horizontal, then click Start manual capture. Move left or right in small steps. Keep about half of the previous view visible and watch the preview grow."
+                },
             ),
             step(
                 "Check the preview and finish",

@@ -35,6 +35,22 @@ impl FourCorners {
             .or_else(|| (self.points.len() == 4).then(|| Rect::from_points(&self.points)))
     }
 
+    pub(super) fn reframe(&mut self, frame: Rect) {
+        if let Some(old) = self.canvas()
+            && old != frame
+        {
+            for p in &mut self.points {
+                *p = frame.clamp(frame.min + (*p - old.min) / old.size() * frame.size());
+            }
+            self.canvas = Some(frame);
+        }
+    }
+
+    pub(super) fn handles(&self, at: Pos2) -> bool {
+        self.points.len() < 4 && self.canvas().is_some_and(|r| r.contains(at))
+            || self.handle(at).is_some()
+    }
+
     pub(super) fn selection(
         &self,
         bounds: Rect,
@@ -63,15 +79,26 @@ impl FourCorners {
         texture: egui::TextureId,
         image_size: [u32; 2],
     ) {
-        use crate::appearance::Icon;
+        use crate::tooltip::TooltipExt as _;
         let Some(area) = self.selection(bounds, image_size) else {
             return;
         };
-        let button =
-            super::capture_icon(ui, "Four-corner alignment", Icon::Refresh, self.straighten);
+        let button = ui
+            .add_sized(
+                [60., 30.],
+                egui::Button::new("Align ▾").selected(self.straighten),
+            )
+            .hover_hint("Four-corner alignment");
         egui::Popup::menu(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(270.)
             .show(|ui| {
+                ui.set_width(252.);
+                crate::capture_panel::menu_hint(
+                    ui,
+                    "Alignment",
+                    "Keep the angle or level a selected edge.",
+                );
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.straighten, false, "Original angle");
                     ui.selectable_value(&mut self.straighten, true, "Auto-straighten");
@@ -226,12 +253,11 @@ impl FourCorners {
         painter: &egui::Painter,
         bounds: Rect,
         texture: egui::TextureId,
-        shade: Color32,
+        active: bool,
         pointer: Option<Pos2>,
         valid: bool,
     ) {
         if valid {
-            painter.rect_filled(bounds, 0, shade);
             let mut mesh = egui::Mesh::with_texture(texture);
             mesh.vertices
                 .extend(self.points.iter().map(|&pos| egui::epaint::Vertex {
@@ -249,7 +275,7 @@ impl FourCorners {
             });
             painter.add(egui::Shape::mesh(mesh));
         }
-        if let Some(canvas) = self.canvas() {
+        if active && let Some(canvas) = self.canvas() {
             painter.extend(egui::Shape::dashed_line(
                 &[
                     canvas.left_top(),
@@ -277,6 +303,9 @@ impl FourCorners {
                 outline,
                 Stroke::new(1.75, CAPTURE_ACCENT),
             ));
+        }
+        if !active {
+            return;
         }
         for &point in &self.points {
             painter.circle_filled(point, 4., Color32::WHITE);

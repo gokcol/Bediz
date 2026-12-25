@@ -425,15 +425,22 @@ pub fn exclude_scroll_controls() -> Result<(), String> {
                     let mut name = [0u16; 256];
                     let count = GetWindowTextW(window, &mut name).max(0) as usize;
                     let mut affinity = 0;
-                    if String::from_utf16_lossy(&name[..count])
-                        .starts_with(&format!("{} Scroll — ", crate::branding::NAME))
-                        && (GetWindowDisplayAffinity(window, &mut affinity).is_err()
-                            || affinity != WDA_EXCLUDEFROMCAPTURE.0)
+                    let name = String::from_utf16_lossy(&name[..count]);
+                    let Some(index) = name.strip_prefix(&scroll_title_prefix()) else {
+                        return BOOL(1);
+                    };
+                    if (GetWindowDisplayAffinity(window, &mut affinity).is_err()
+                        || affinity != WDA_EXCLUDEFROMCAPTURE.0)
                         && let Err(error) = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)
                     {
                         *(data.0 as *mut Option<String>) = Some(format!(
                             "Could not hide capture controls from the image: {error}"
                         ));
+                    } else if index != "0"
+                        && let Err(error) = win32::show_scroll_overlay(window)
+                    {
+                        *(data.0 as *mut Option<String>) =
+                            Some(format!("Could not show the scroll preview: {error}"));
                     }
                 }
             }

@@ -168,7 +168,7 @@ struct Selection {
     captured_at: DateTime<Local>,
     drag: capture_session::RegionDrag,
     multi: capture_session::MultiRegions,
-    four_corners: Option<capture_session::FourCorners>,
+    region_shape: capture_session::ShapeDraft,
     mode: capture::CaptureMode,
     return_hidden: bool,
     placement_frames: u8,
@@ -177,11 +177,11 @@ struct Selection {
     windows: Vec<capture::WindowInfo>,
     window_id: Option<u32>,
     hover_cycle: usize,
-    magnifier: bool,
     magnifier_preview: crate::capture_magnifier::CaptureMagnifier,
     pointer_ready: bool,
     #[cfg(target_os = "macos")]
     webcam: video_session::WebcamSetup,
+    scroll_setup: Option<capture_session::ScrollSetup>,
     video_panel: Option<video_session::VideoPanel>,
     video_target: video_session::VideoTarget,
 }
@@ -1035,7 +1035,12 @@ impl MyImageApp {
             return;
         }
         if selection.mode == capture::CaptureMode::Scrolling {
-            self.start_scroll_session(ctx, selection, rect, ScrollMode::Vertical);
+            self.start_scroll_session(
+                ctx,
+                selection,
+                rect,
+                capture_session::ScrollPlan::Manual(ScrollMode::Vertical),
+            );
             return;
         }
         if selection.mode == capture::CaptureMode::Video {
@@ -1043,7 +1048,11 @@ impl MyImageApp {
             self.start_recording(ctx, &mut selection, rect, None);
             return;
         }
-        let shape = self.shape;
+        let shape = if selection.mode == capture::CaptureMode::Region {
+            CaptureShape::Rectangle
+        } else {
+            self.shape
+        };
         let radius = self.settings.corner_radius;
         self.queue_capture_output(ctx, selection.captured_at, move || {
             selection::crop_owned_selection(selection.image, rect, shape, radius)
@@ -1435,7 +1444,7 @@ impl MyImageApp {
                 DesktopEvent::CancelCapture => self.cancel_capture(ctx),
                 DesktopEvent::ToggleScrollPause => {
                     if let Some(session) = &mut self.scroll_session
-                        && session.auto_scroll_message().is_some()
+                        && session.is_automatic()
                     {
                         session.toggle_pause();
                     }
@@ -1444,7 +1453,7 @@ impl MyImageApp {
                     if self
                         .scroll_session
                         .as_ref()
-                        .is_some_and(|session| session.auto_scroll_message().is_some())
+                        .is_some_and(ScrollSession::is_automatic)
                     {
                         self.request_scroll_finish(ctx);
                     }
@@ -1680,7 +1689,7 @@ impl MyImageApp {
                     };
                     self.capture_cancel = None;
                     match (result, request.scroll) {
-                        (Ok(image), Some(mode)) => self.start_window_scroll(
+                        (Ok(image), Some(plan)) => self.start_window_scroll(
                             ctx,
                             display,
                             request.id,
@@ -1688,7 +1697,7 @@ impl MyImageApp {
                                 crop: request.crop,
                                 bounds,
                                 return_hidden,
-                                mode,
+                                plan,
                             },
                             image,
                             at,
@@ -1718,10 +1727,7 @@ impl MyImageApp {
                         match result {
                             Ok(true) => {
                                 if !session.paused {
-                                    session.message = session.auto_scroll_message().unwrap_or(match session.mode {
-                                        ScrollMode::Panorama => "Panorama extended. Keep panning, or choose Done.",
-                                        ScrollMode::Vertical => "Section added. Keep scrolling down, or choose Done.",
-                                    }).into();
+                                    session.message = session.guidance().into();
                                 }
                                 session.texture = None;
                                 session.single_frame_warning = false;
@@ -1740,8 +1746,6 @@ impl MyImageApp {
                                             ScrollMode::Vertical => "Scroll back up a little. Matching will resume automatically.",
                                             ScrollMode::Panorama => "Pan back a little. Matching will resume automatically.",
                                         }
-                                    } else if let Some(message) = session.auto_scroll_message() {
-                                        message
                                     } else {
                                         session.guidance()
                                     }
@@ -1751,7 +1755,7 @@ impl MyImageApp {
                             Err(error) => {
                                 session.message = error;
                                 session.paused = true;
-                                if final_sample || session.auto_scroll_message().is_some() {
+                                if final_sample || session.is_automatic() {
                                     session.texture = None;
                                 }
                             }
@@ -1768,8 +1772,7 @@ impl MyImageApp {
                         // Done may cancel a step after the wheel event but before
                         // the redraw. Sample that last view without sending input.
                         finish = session.finish_requested
-                            && (final_sample
-                                || (!unchanged && session.auto_scroll_message().is_some()));
+                            && (final_sample || (!unchanged && session.is_automatic()));
                         collect_final = session.finish_requested && !finish;
                     }
                     if finish {
@@ -3002,7 +3005,7 @@ impl MyImageApp {
             desktop.set_scroll_controls_active(
                 self.scroll_session
                     .as_ref()
-                    .is_some_and(|session| session.auto_scroll_message().is_some()),
+                    .is_some_and(ScrollSession::is_automatic),
             );
         }
         self.poll_update_service(ctx, frame);
@@ -3024,7 +3027,7 @@ impl MyImageApp {
             if let Some(session) = &mut self.scroll_session {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 session.message =
-                    "Use Finish to keep this capture, or Cancel to discard it.".into();
+                    "Choose Done to keep this capture or Cancel to discard it.".into();
             } else if self.selection.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.cancel_selection(ctx);

@@ -1,8 +1,13 @@
 {
   "version": "5.1.0",
-  "build": 257,
-  "store_version": "5.1.5.0",
+  "build": 260,
+  "store_version": "5.1.6.0",
   "changes": [
+    "Pause, resume or finish scrolling from a compact bar. The live preview stays visible on Mac and Windows. Pause to restart or switch from Auto to Manual.",
+    "Capture menus explain each choice. Check the output dimensions for a selected region before saving or copying.",
+    "Select a rectangular region or window, then open Scroll Capture. Choose Auto or Manual and press Start when ready. Watch the preview as the image grows.",
+    "Draw a rectangle, then choose Shape to make an ellipse, adjust four corners, or trace a lasso. Mix different shapes in Multi-region. Each new region starts as a rectangle.",
+    "The capture magnifier appears automatically while you aim and adjust your selection, then hides when you finish.",
     "Dismiss dialogs with the close button or Escape. Settings show when changes take effect, and closing the path text editor cancels unfinished edits.",
     "Choose Precise, Balanced, or Fast for vertical and horizontal auto-scroll. Balanced is the default. Fast stays in one direction. Every speed keeps the original resolution.",
     "Scroll capture handles delayed page updates and temporary mismatches more reliably. Windows can now scroll the selected area automatically.",

@@ -4,7 +4,14 @@ use crate::{capture::CaptureMode, capture_magnifier::CAPTURE_ACCENT, scroll_capt
 
 #[path = "four_corner_capture.rs"]
 mod four_corner_capture;
-pub(super) use four_corner_capture::FourCorners;
+use four_corner_capture::FourCorners;
+#[path = "capture_shapes.rs"]
+mod capture_shapes;
+use capture_shapes::Kind;
+#[path = "scroll_controls.rs"]
+mod scroll_controls;
+pub(super) use capture_shapes::ShapeDraft;
+pub(super) use scroll_controls::{ScrollPlan, ScrollSetup};
 
 const SELECTION_FADE_SECONDS: f64 = 0.16;
 const CAPTURE_GUIDE_STROKES: [Stroke; 2] = [
@@ -383,44 +390,163 @@ impl RegionDrag {
     }
 }
 
+struct ShapedRegion {
+    rect: Rect,
+    shape: ShapeDraft,
+}
+
 #[derive(Default)]
 pub(super) struct MultiRegions {
-    rects: Vec<Rect>,
+    regions: Vec<ShapedRegion>,
     selected: Option<usize>,
 }
-impl MultiRegions {
-    fn promote(&mut self, drag: &RegionDrag) {
-        if let Some(rect) = drag.bounds() {
-            self.rects.push(rect);
-            self.selected = Some(self.rects.len() - 1);
+
+impl Selection {
+    /// Resolve only when opening the size menu. Native window captures
+    /// can have a different pixel scale from the frozen desktop.
+    fn output_dimensions(&self, bounds: Rect) -> Option<(u32, u32)> {
+        let size = [self.image.width(), self.image.height()];
+        let regions = match self.mode {
+            CaptureMode::FullScreen => return Some(self.image.dimensions()),
+            CaptureMode::Region => {
+                vec![
+                    self.region_shape
+                        .output(self.drag.bounds()?, bounds, size)?,
+                ]
+            }
+            CaptureMode::MultiRegion => self
+                .multi
+                .regions
+                .iter()
+                .map(|r| r.shape.output(r.rect, bounds, size))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        let [left, top, right, bottom] = selection::shaped_bounds(&regions)?;
+        Some((
+            (right - left).try_into().ok()?,
+            (bottom - top).try_into().ok()?,
+        ))
+    }
+
+    fn output_menu(
+        &self,
+        ui: &mut egui::Ui,
+        size: &mut crate::capture_size::OutputSize,
+        p: appearance::Palette,
+    ) -> bool {
+        let button = ui.add_sized(
+            [66., 30.],
+            egui::Button::new(format!("{}%  ▾", size.percent())),
+        );
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Output size")
+        });
+        let mut changed = false;
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(270.)
+            .frame(
+                egui::Frame::popup(ui.style())
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1., p.border)),
+            )
+            .show(|ui| {
+                ui.set_width(254.);
+                crate::capture_panel::menu_hint(
+                    ui,
+                    "Output size",
+                    "Resize the image without cropping it.",
+                );
+                let source = self.output_dimensions(ui.ctx().content_rect());
+                for choice in crate::capture_size::OutputSize::ALL {
+                    let row = crate::capture_panel::capture_menu_item(
+                        ui,
+                        choice.label(),
+                        *size == choice,
+                        p,
+                        |_, _, _| {},
+                    );
+                    if let Some((w, h)) = source {
+                        let (w, h) = choice.dimensions(w, h);
+                        ui.painter().text(
+                            row.rect.right_center() - Vec2::new(27., 0.),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{w} × {h}"),
+                            egui::FontId::proportional(12.),
+                            p.muted,
+                        );
+                    }
+                    if row.clicked() {
+                        changed = *size != choice;
+                        *size = choice;
+                        ui.close();
+                    }
+                }
+            });
+        button.hover_hint("Output size after capture or copy. Selection stays at full resolution.");
+        changed
+    }
+
+    fn active_shape(&self) -> Option<&ShapeDraft> {
+        match self.mode {
+            CaptureMode::Region => Some(&self.region_shape),
+            CaptureMode::MultiRegion => Some(&self.multi.regions.get(self.multi.selected?)?.shape),
+            _ => None,
         }
     }
+
+    fn active_shape_mut(&mut self) -> Option<&mut ShapeDraft> {
+        match self.mode {
+            CaptureMode::Region => Some(&mut self.region_shape),
+            CaptureMode::MultiRegion => {
+                Some(&mut self.multi.regions.get_mut(self.multi.selected?)?.shape)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl MultiRegions {
+    fn promote_region(&mut self, drag: &RegionDrag, shape: &mut ShapeDraft) {
+        if let Some(rect) = drag.bounds() {
+            self.regions.push(ShapedRegion {
+                rect,
+                shape: std::mem::take(shape),
+            });
+            self.selected = Some(self.regions.len() - 1);
+        }
+    }
+
+    fn ready(&self, bounds: Rect, size: [u32; 2]) -> bool {
+        self.regions.iter().all(|r| r.shape.ready(bounds, size))
+    }
+
+    fn hit(&self, at: Pos2) -> Option<usize> {
+        self.regions
+            .iter()
+            .rposition(|r| r.rect.expand(7.).contains(at))
+    }
+
     fn remove_selected(&mut self, drag: &mut RegionDrag) {
         if let Some(index) = self.selected.take() {
-            self.rects.remove(index);
+            self.regions.remove(index);
         }
         *drag = RegionDrag::default();
     }
+
     fn preview(&self, drag: &RegionDrag) -> Vec<Rect> {
-        let mut rects: Vec<_> = self
-            .rects
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                if Some(i) == self.selected {
-                    drag.bounds().unwrap_or(*r)
-                } else {
-                    *r
-                }
-            })
-            .collect();
-        if self.selected.is_none()
-            && let Some(rect) = drag.bounds()
-        {
-            rects.push(rect);
+        let mut rects: Vec<_> = self.regions.iter().map(|r| r.rect).collect();
+        if let Some(rect) = drag.bounds() {
+            if let Some(i) = self.selected {
+                rects[i] = rect;
+            } else {
+                rects.push(rect);
+            }
         }
         rects
     }
+
     fn update(
         &mut self,
         drag: &mut RegionDrag,
@@ -428,6 +554,7 @@ impl MultiRegions {
         bounds: Rect,
         controls: Rect,
         windows: &[(u32, Rect)],
+        shift: bool,
     ) {
         for event in events {
             if let egui::Event::PointerButton {
@@ -440,29 +567,42 @@ impl MultiRegions {
                 && bounds.contains(*pos)
                 && !controls.contains(*pos)
             {
-                let hit = (!modifiers.command)
-                    .then(|| self.rects.iter().rposition(|r| r.expand(7.).contains(*pos)))
-                    .flatten();
-                if hit.is_none() && self.rects.len() >= 32 {
+                let hit = if modifiers.command {
+                    None
+                } else {
+                    self.hit(*pos)
+                };
+                if hit.is_none() && self.regions.len() >= 32 {
                     continue;
                 }
                 self.selected = hit;
                 *drag = RegionDrag::default();
                 if let Some(index) = hit {
-                    drag.start = Some(self.rects[index].min);
-                    drag.end = Some(self.rects[index].max);
+                    let rect = self.regions[index].rect;
+                    drag.start = Some(rect.min);
+                    drag.end = Some(rect.max);
                 }
             }
             drag.completed = false;
-            drag.update_smart_region(std::slice::from_ref(event), bounds, controls, windows);
-            if drag.completed
-                && let Some(rect) = drag.bounds()
-            {
-                if let Some(index) = self.selected {
-                    self.rects[index] = rect;
-                } else if self.rects.len() < 32 {
-                    self.rects.push(rect);
-                    self.selected = Some(self.rects.len() - 1);
+            if let Some(index) = self.selected {
+                let region = &mut self.regions[index];
+                region
+                    .shape
+                    .update(drag, event, bounds, controls, windows, shift);
+                if let Some(rect) = drag.bounds() {
+                    region.rect = rect;
+                }
+            } else {
+                drag.update_smart_region(std::slice::from_ref(event), bounds, controls, windows);
+                if drag.completed
+                    && let Some(rect) = drag.bounds()
+                    && self.regions.len() < 32
+                {
+                    self.regions.push(ShapedRegion {
+                        rect,
+                        shape: ShapeDraft::default(),
+                    });
+                    self.selected = Some(self.regions.len() - 1);
                 }
             }
         }
@@ -487,7 +627,6 @@ pub(super) struct SelectionSession {
     pub screens: Vec<Selection>,
     pub return_hidden: bool,
     video_windows: video_session::WindowSetup,
-    four_corners: bool,
 }
 
 const SELECTION_PLACEMENT_FRAMES: u8 = 4;
@@ -543,7 +682,6 @@ impl SelectionSession {
         Self {
             return_hidden,
             video_windows: Default::default(),
-            four_corners: false,
             screens: frames
                 .into_iter()
                 .map(|frame| Selection {
@@ -563,14 +701,14 @@ impl SelectionSession {
                     shade_started_at: None,
                     drag: Default::default(),
                     multi: Default::default(),
-                    four_corners: None,
+                    region_shape: Default::default(),
                     window_id: None,
                     hover_cycle: 0,
-                    magnifier: true,
                     magnifier_preview: Default::default(),
                     pointer_ready: false,
                     #[cfg(target_os = "macos")]
                     webcam: Default::default(),
+                    scroll_setup: None,
                     video_panel: None,
                     video_target: Default::default(),
                 })
@@ -608,10 +746,9 @@ enum SelectionAction {
     Cancel,
     WindowComposition,
     Window(WindowCaptureRequest),
-    Regions(Vec<selection::PixelRect>),
-    FourCorners(selection::FourCornerSelection),
+    Regions(Vec<selection::CaptureRegion>),
     Region(selection::PixelRect),
-    Scroll(selection::PixelRect, ScrollMode),
+    Scroll(selection::PixelRect, ScrollPlan),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -651,14 +788,14 @@ impl ScrollMode {
 pub(super) struct WindowCaptureRequest {
     pub id: u32,
     pub crop: Option<[f32; 4]>,
-    pub scroll: Option<ScrollMode>,
+    pub scroll: Option<ScrollPlan>,
 }
 
 pub(super) struct WindowScrollArea {
     pub crop: Option<[f32; 4]>,
     pub bounds: Rect,
     pub return_hidden: bool,
-    pub mode: ScrollMode,
+    pub plan: ScrollPlan,
 }
 
 pub(super) struct ScrollSession {
@@ -731,13 +868,10 @@ impl MyImageApp {
                 screen.mode = self.settings.capture_mode;
                 screen.drag = RegionDrag::default();
                 screen.multi = MultiRegions::default();
-                screen.four_corners = None;
+                screen.region_shape = ShapeDraft::default();
+                screen.scroll_setup = None;
                 screen.window_id = None;
                 screen.hover_cycle = 0;
-            }
-            let four_corners = screen.mode == CaptureMode::Region && session.four_corners;
-            if four_corners != screen.four_corners.is_some() {
-                screen.four_corners = four_corners.then(|| FourCorners::new(screen.drag.bounds()));
             }
             if screen.mode == CaptureMode::Video
                 && screen.video_target != self.settings.video.target
@@ -802,11 +936,6 @@ impl MyImageApp {
                 }
                 crate::pointer_style::paint(child, self.settings.pointer_style);
             });
-            let four_corners = screen.four_corners.is_some();
-            if session.four_corners != four_corners {
-                session.four_corners = four_corners;
-                crate::runtime::wake_root(ctx);
-            }
             if chosen.is_some() {
                 break;
             }
@@ -833,17 +962,12 @@ impl MyImageApp {
                 }
                 SelectionAction::Regions(regions) => {
                     self.queue_capture_output(ctx, screen.captured_at, move || {
-                        selection::crop_regions(&screen.image, &regions)
+                        selection::crop_shaped_regions(&screen.image, &regions)
                     })
                 }
-                SelectionAction::FourCorners(area) => {
-                    self.queue_capture_output(ctx, screen.captured_at, move || {
-                        area.crop(&screen.image)
-                    });
-                }
                 SelectionAction::Region(rect) => self.accept_selection(ctx, screen, rect),
-                SelectionAction::Scroll(rect, mode) => {
-                    self.start_scroll_session(ctx, screen, rect, mode)
+                SelectionAction::Scroll(rect, plan) => {
+                    self.start_scroll_session(ctx, screen, rect, plan)
                 }
             }
         } else {
@@ -864,7 +988,7 @@ impl MyImageApp {
         desktop_pointer: Option<Pos2>,
         video_windows: &mut video_session::WindowSetup,
     ) -> Option<SelectionAction> {
-        let menu_was_open = egui::Popup::is_any_open(ctx);
+        let menu_was_open = selection.scroll_setup.is_some() || egui::Popup::is_any_open(ctx);
         let setup_was_open = selection.video_panel.is_some();
         if ctx.input(|i| i.viewport().close_requested())
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -958,18 +1082,11 @@ impl MyImageApp {
             selection.drag = RegionDrag::default();
             selection.window_id = None;
         }
-        if !menu_was_open
-            && !setup_was_open
-            && !placing_overlay
-            && uses_region_guides(mode)
-            && plain_press(egui::Key::M)
-        {
-            selection.magnifier = !selection.magnifier;
-        }
         selection.drag.completed = false;
         let mut destination_changed = false;
         let mut accepted = None;
-        let mut accepted_four_corners = None;
+        let image_size = [selection.image.width(), selection.image.height()];
+        let shift = ctx.input(|i| i.modifiers.shift);
         let mut cancel = false;
         let mut scroll = None;
         let mut accepted_regions = Vec::new();
@@ -980,10 +1097,7 @@ impl MyImageApp {
             selection.display.id,
         )))
         .order(egui::Order::Foreground);
-        let toolbar_anchor = match &selection.four_corners {
-            Some(draft) => draft.canvas(),
-            None => selection.drag.bounds().filter(|_| !selection.drag.active),
-        };
+        let toolbar_anchor = selection.drag.bounds().filter(|_| !selection.drag.active);
         let area = if let Some(rect) = toolbar_anchor {
             area.fixed_pos(controls_position(
                 ctx.content_rect(),
@@ -1018,36 +1132,90 @@ impl MyImageApp {
                                 if mode != CaptureMode::Video {
                                     let mode_menu = ui.button("     ▾");
                                     egui::Popup::menu(&mode_menu)
-                                        .frame(egui::Frame::popup(ui.style()).fill(look.palette.surface)
-                                            .stroke(Stroke::new(1., look.palette.border)))
-                                        .width(156.).show(|ui| {
-                                        ui.set_width(156.);
-                                        for choice in CaptureMode::ALL.into_iter().filter(|&choice| choice != CaptureMode::Video) {
-                                            if crate::capture_panel::capture_menu_item(
-                                                ui, choice.label(), choice == mode, look.palette,
-                                                |painter, at, ink| crate::capture_panel::mode_icon(painter, choice,
-                                                    Rect::from_center_size(at, Vec2::splat(15.)), ink),
-                                            ).hover_hint(choice.hint()).clicked() {
-                                                mode = choice;
-                                                ui.close();
+                                        .close_behavior(
+                                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                                        )
+                                        .frame(
+                                            egui::Frame::popup(ui.style())
+                                                .fill(look.palette.surface)
+                                                .stroke(Stroke::new(1., look.palette.border)),
+                                        )
+                                        .width(254.)
+                                        .show(|ui| {
+                                            ui.set_width(238.);
+                                            crate::capture_panel::menu_hint(
+                                                ui,
+                                                "Capture mode",
+                                                "Choose what to capture on your screen.",
+                                            );
+                                            for choice in CaptureMode::ALL
+                                                .into_iter()
+                                                .filter(|&choice| choice != CaptureMode::Video)
+                                            {
+                                                if crate::capture_panel::capture_menu_item(
+                                                    ui,
+                                                    choice.label(),
+                                                    choice == mode,
+                                                    look.palette,
+                                                    |painter, at, ink| {
+                                                        crate::capture_panel::mode_icon(
+                                                            painter,
+                                                            choice,
+                                                            Rect::from_center_size(
+                                                                at,
+                                                                Vec2::splat(15.),
+                                                            ),
+                                                            ink,
+                                                        )
+                                                    },
+                                                )
+                                                .hover_hint(choice.hint())
+                                                .clicked()
+                                                {
+                                                    mode = choice;
+                                                    ui.close();
+                                                }
                                             }
-                                        }
+                                        });
+                                    mode_menu.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::ComboBox,
+                                            true,
+                                            format!("Capture mode: {}", mode.label()),
+                                        )
                                     });
-                                    mode_menu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Capture mode: {}", mode.label())));
-                                    crate::capture_panel::mode_icon(ui.painter(), mode,
-                                        Rect::from_center_size(mode_menu.rect.left_center() + Vec2::new(16., 0.), Vec2::splat(18.)), look.palette.ink);
-                                    mode_menu.hover_hint(format!("{} · Change capture mode (Space: Region / Window)", mode.label()));
+                                    crate::capture_panel::mode_icon(
+                                        ui.painter(),
+                                        mode,
+                                        Rect::from_center_size(
+                                            mode_menu.rect.left_center() + Vec2::new(16., 0.),
+                                            Vec2::splat(18.),
+                                        ),
+                                        look.palette.ink,
+                                    );
+                                    mode_menu.hover_hint(format!(
+                                        "{} · Change capture mode (Space: Region / Window)",
+                                        mode.label()
+                                    ));
                                 }
                                 if mode == CaptureMode::Video {
                                     use video_session::VideoPanel;
                                     destination_changed |= self.settings.video.target.ui(ui, &look);
                                     let target = self.settings.video.target;
                                     if target != video_session::VideoTarget::FullScreen {
-                                        let multiple = target == video_session::VideoTarget::MultipleWindows;
-                                        let label = if multiple && video_windows.ready() { "Arrange windows" }
-                                            else if multiple { "Choose windows" }
-                                            else { "Choose window" };
-                                        let open = matches!(selection.video_panel, Some(VideoPanel::Windows | VideoPanel::WindowPicker));
+                                        let multiple =
+                                            target == video_session::VideoTarget::MultipleWindows;
+                                        let label = if multiple && video_windows.ready() {
+                                            "Arrange windows"
+                                        } else if multiple {
+                                            "Choose windows"
+                                        } else {
+                                            "Choose window"
+                                        };
+                                        let open = matches!(
+                                            selection.video_panel,
+                                            Some(VideoPanel::Windows | VideoPanel::WindowPicker)
+                                        );
                                         if capture_icon(ui, label, Icon::Layers, open).clicked() {
                                             if open {
                                                 selection.video_panel = None;
@@ -1055,111 +1223,174 @@ impl MyImageApp {
                                                 selection.video_panel = Some(VideoPanel::Windows);
                                             } else {
                                                 video_windows.open_picker(target);
-                                                selection.video_panel = Some(VideoPanel::WindowPicker);
+                                                selection.video_panel =
+                                                    Some(VideoPanel::WindowPicker);
                                             }
                                         }
                                     }
                                     #[cfg(target_os = "macos")]
                                     {
-                                        let open = selection.video_panel == Some(VideoPanel::Camera);
-                                        if capture_icon(ui, "Presenter camera", Icon::Video, open || selection.webcam.enabled).clicked() {
-                                            selection.video_panel = (!open).then_some(VideoPanel::Camera);
+                                        let open =
+                                            selection.video_panel == Some(VideoPanel::Camera);
+                                        if capture_icon(
+                                            ui,
+                                            "Presenter camera",
+                                            Icon::Video,
+                                            open || selection.webcam.enabled,
+                                        )
+                                        .clicked()
+                                        {
+                                            selection.video_panel =
+                                                (!open).then_some(VideoPanel::Camera);
                                         }
                                     }
                                     let open = selection.video_panel == Some(VideoPanel::Recording);
-                                    if capture_icon(ui, "Recording options", Icon::Settings, open).clicked() {
-                                        selection.video_panel = (!open).then_some(VideoPanel::Recording);
+                                    if capture_icon(ui, "Recording options", Icon::Settings, open)
+                                        .clicked()
+                                    {
+                                        selection.video_panel =
+                                            (!open).then_some(VideoPanel::Recording);
                                     }
                                 }
                                 if mode.makes_image() {
                                     destination_changed |= crate::capture_panel::destination_picker(
-                                        ui, &mut self.settings, look.palette, 50., true,
+                                        ui,
+                                        &mut self.settings,
+                                        look.palette,
+                                        50.,
+                                        true,
                                     );
-                                    egui::ComboBox::from_id_salt("capture-output-size")
-                                        .width(62.).selected_text(format!("{}%", self.settings.capture_output_size.percent()))
-                                        .show_ui(ui, |ui| {
-                                            for size in crate::capture_size::OutputSize::ALL {
-                                                destination_changed |= ui.selectable_value(&mut self.settings.capture_output_size, size, size.label()).changed();
-                                            }
-                                        }).response.hover_hint("Output size after capture or copy. Selection stays at full resolution.");
+                                    destination_changed |= selection.output_menu(
+                                        ui,
+                                        &mut self.settings.capture_output_size,
+                                        look.palette,
+                                    );
                                 }
-                                if mode == CaptureMode::Region
-                                    && capture_icon(ui, "Four corners", Icon::FourCorners, selection.four_corners.is_some()).clicked()
+                                if matches!(mode, CaptureMode::Region | CaptureMode::MultiRegion)
+                                    && let Some(rect) =
+                                        selection.drag.bounds().filter(|_| !selection.drag.active)
                                 {
-                                    if selection.four_corners.is_some() {
-                                        selection.four_corners = None;
-                                    } else {
-                                        selection.four_corners = Some(FourCorners::new(selection.drag.bounds()));
+                                    let texture = selection.texture.id();
+                                    if let Some(shape) = selection.active_shape_mut() {
+                                        shape.picker(ui, rect, look.palette);
+                                        if shape.kind == Kind::Corners
+                                            && let Some(c) = &mut shape.corners
+                                        {
+                                            c.alignment_menu(
+                                                ui,
+                                                ctx.content_rect(),
+                                                texture,
+                                                image_size,
+                                            );
+                                        }
                                     }
                                 }
-                                if let Some(draft) = &mut selection.four_corners {
-                                    draft.alignment_menu(ui, ctx.content_rect(), selection.texture.id(), [selection.image.width(), selection.image.height()]);
-                                }
-                                if uses_region_guides(mode)
-                                    && capture_icon(ui, "Magnifier · M", appearance::Icon::Search, selection.magnifier).clicked()
+                                if capture_icon(
+                                    ui,
+                                    "Reset selection",
+                                    appearance::Icon::Refresh,
+                                    false,
+                                )
+                                .clicked()
                                 {
-                                    selection.magnifier = !selection.magnifier;
-                                }
-                                if capture_icon(ui, "Reset selection", appearance::Icon::Refresh, false).clicked() {
                                     selection.drag = RegionDrag::default();
                                     selection.multi = MultiRegions::default();
-                                    if let Some(draft) = &mut selection.four_corners {
-                                        *draft = FourCorners::default();
-                                    }
+                                    selection.region_shape = ShapeDraft::default();
                                     selection.window_id = None;
                                     if mode == CaptureMode::Video {
                                         video_windows.reset();
                                     }
                                 }
-                                if capture_icon(ui, "Cancel capture · Esc", appearance::Icon::Close, false).clicked() { cancel = true; }
+                                if capture_icon(
+                                    ui,
+                                    "Cancel capture · Esc",
+                                    appearance::Icon::Close,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    cancel = true;
+                                }
                                 if mode == CaptureMode::MultiRegion {
-                                    ui.label(format!("{}/32", selection.multi.rects.len()));
-                                    if ui.add_enabled_ui(selection.multi.selected.is_some(), |ui| capture_icon(ui, "Remove region · Delete", appearance::Icon::Trash, false)).inner.clicked() {
+                                    ui.label(format!("{}/32", selection.multi.regions.len()));
+                                    if ui
+                                        .add_enabled_ui(selection.multi.selected.is_some(), |ui| {
+                                            capture_icon(
+                                                ui,
+                                                "Remove region · Delete",
+                                                appearance::Icon::Trash,
+                                                false,
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
                                         selection.multi.remove_selected(&mut selection.drag);
                                     }
                                 }
-                                if matches!(mode, CaptureMode::Region | CaptureMode::Window) && selection.four_corners.is_none() {
-                                    ui.add_enabled_ui(selection.drag.bounds().is_some() && !selection.drag.active, |ui| {
-                                        let button = ui.add_sized([44., 30.], egui::Button::new("     ▾"));
-                                        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), "Scroll Capture"));
-                                        let ink = ui.style().interact(&button).fg_stroke.color;
-                                        appearance::icon(ui.painter(), button.rect.left_center() + Vec2::new(14., 0.),
-                                            Icon::ScrollCapture, ink, 20.);
-                                        egui::Popup::menu(&button).frame(egui::Frame::popup(ui.style())
-                                            .fill(look.palette.surface).stroke(Stroke::new(1., look.palette.border)))
-                                            .width(136.).show(|ui| {
-                                                ui.set_width(136.);
-                                                for (direction, label, tip) in [
-                                                    (ScrollMode::Vertical, "Vertical", "Scroll along rows for a taller image"),
-                                                    (ScrollMode::Panorama, "Horizontal", "Pan left or right for a wider image"),
-                                                ] {
-                                                    if crate::capture_panel::capture_menu_item(ui, label, false, look.palette, |painter, at, ink| {
-                                                        match direction {
-                                                            ScrollMode::Vertical => appearance::icon(painter, at, Icon::ScrollVertical, ink, 15.),
-                                                            ScrollMode::Panorama => appearance::icon(painter, at, Icon::Panorama, ink, 15.),
-                                                        }
-                                                    }).hover_hint(tip).clicked() {
-                                                        scroll = Some(direction);
-                                                        ui.close();
-                                                    }
-                                                }
+                                if mode == CaptureMode::Window
+                                    || (mode == CaptureMode::Region
+                                        && selection.region_shape.kind == Kind::Rectangle)
+                                {
+                                    ui.add_enabled_ui(
+                                        selection.drag.bounds().is_some() && !selection.drag.active,
+                                        |ui| {
+                                            let button = ui
+                                                .add_sized([44., 30.], egui::Button::new("     ▾"));
+                                            button.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::WidgetType::ComboBox,
+                                                    ui.is_enabled(),
+                                                    "Scroll Capture",
+                                                )
                                             });
-                                        button.hover_hint("Scroll Capture · Choose vertical or horizontal");
-                                    });
+                                            let ink = ui.style().interact(&button).fg_stroke.color;
+                                            appearance::icon(
+                                                ui.painter(),
+                                                button.rect.left_center() + Vec2::new(14., 0.),
+                                                Icon::ScrollCapture,
+                                                ink,
+                                                20.,
+                                            );
+                                            scroll = scroll_controls::setup(
+                                                &button,
+                                                &look,
+                                                &mut selection.scroll_setup,
+                                                self.settings.scroll_speed,
+                                            );
+                                            button.hover_hint("Scroll Capture");
+                                        },
+                                    );
+                                } else {
+                                    selection.scroll_setup = None;
                                 }
-                                let full_video = mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::FullScreen;
-                                let ready = if mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::MultipleWindows {
+                                let full_video = mode == CaptureMode::Video
+                                    && self.settings.video.target
+                                        == video_session::VideoTarget::FullScreen;
+                                let ready = if mode == CaptureMode::Video
+                                    && self.settings.video.target
+                                        == video_session::VideoTarget::MultipleWindows
+                                {
                                     video_windows.ready()
-                                } else if mode == CaptureMode::Video && self.settings.video.target == video_session::VideoTarget::Window {
+                                } else if mode == CaptureMode::Video
+                                    && self.settings.video.target
+                                        == video_session::VideoTarget::Window
+                                {
                                     video_windows.single.is_some()
-                                } else if let Some(draft) = &selection.four_corners {
-                                    !draft.is_dragging() && draft.selection(ctx.content_rect(), [selection.image.width(), selection.image.height()]).is_some()
+                                } else if mode == CaptureMode::MultiRegion {
+                                    !selection.multi.regions.is_empty()
+                                        && !selection.drag.active
+                                        && selection.multi.ready(ctx.content_rect(), image_size)
+                                } else if mode == CaptureMode::Region {
+                                    !selection.drag.active
+                                        && selection.drag.bounds().is_some()
+                                        && selection
+                                            .region_shape
+                                            .ready(ctx.content_rect(), image_size)
                                 } else {
                                     mode == CaptureMode::FullScreen
                                         || full_video
                                         || selection.drag.bounds().is_some()
-                                        || (mode == CaptureMode::MultiRegion
-                                            && !selection.multi.rects.is_empty())
                                 };
                                 if ui
                                     .add_enabled_ui(ready, |ui| {
@@ -1171,13 +1402,22 @@ impl MyImageApp {
                                                 "Copy text"
                                             } else if mode == CaptureMode::Video {
                                                 "Record"
-                                            } else if self.settings.album_capture.selected().is_some() {
+                                            } else if self
+                                                .settings
+                                                .album_capture
+                                                .selected()
+                                                .is_some()
+                                            {
                                                 "Add to album"
                                             } else {
                                                 self.settings.capture_destination.capture_label()
                                             },
                                             Vec2::new(0., 30.),
-                                            if mode == CaptureMode::Video { appearance::Icon::Video } else { appearance::Icon::Capture },
+                                            if mode == CaptureMode::Video {
+                                                appearance::Icon::Video
+                                            } else {
+                                                appearance::Icon::Capture
+                                            },
                                         )
                                     })
                                     .inner
@@ -1198,9 +1438,15 @@ impl MyImageApp {
             .rect;
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("capture-toolbar-size"), bar.size()));
         if mode != old_mode {
-            selection.drag = RegionDrag::default();
-            selection.multi = MultiRegions::default();
-            selection.four_corners = None;
+            if old_mode == CaptureMode::Region && mode == CaptureMode::MultiRegion {
+                selection
+                    .multi
+                    .promote_region(&selection.drag, &mut selection.region_shape);
+            } else {
+                selection.drag = RegionDrag::default();
+                selection.multi = MultiRegions::default();
+                selection.region_shape = ShapeDraft::default();
+            }
             selection.mode = mode;
             selection.window_id = None;
             selection.hover_cycle = 0;
@@ -1242,7 +1488,8 @@ impl MyImageApp {
             video_windows.open_picker(selection.video_target);
             selection.video_panel = Some(video_session::VideoPanel::WindowPicker);
         }
-        let menu_interaction = menu_was_open || egui::Popup::is_any_open(ctx);
+        let menu_interaction =
+            menu_was_open || selection.scroll_setup.is_some() || egui::Popup::is_any_open(ctx);
         let menu_interaction = {
             if mode == CaptureMode::Video && !placing_overlay && !cancel {
                 destination_changed |= video_session::show_video_panel(
@@ -1291,11 +1538,10 @@ impl MyImageApp {
                 if response.hovered() && mode != CaptureMode::Video && target_mode != CaptureMode::Window {
                     ctx.set_cursor_icon(
                         pointer.map_or(egui::CursorIcon::Crosshair, |p| {
-                            if let Some(draft) = &selection.four_corners {
-                                draft.cursor(p)
-                            } else if mode == CaptureMode::MultiRegion && let Some(rect) = selection.multi.rects.iter().rev().find(|r| r.expand(7.).contains(p)) {
-                                RegionDrag { start: Some(rect.min), end: Some(rect.max), ..Default::default() }.cursor(p)
-                            } else { selection.drag.cursor(p) }
+                            if mode==CaptureMode::MultiRegion && let Some(index)=selection.multi.hit(p) {
+                                let region=&selection.multi.regions[index];
+                                region.shape.cursor(&RegionDrag{start:Some(region.rect.min), end:Some(region.rect.max),..Default::default()},p)
+                            } else {selection.region_shape.cursor(&selection.drag,p)}
                         }),
                     );
                 }
@@ -1359,22 +1605,23 @@ impl MyImageApp {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if !placing_overlay && !menu_interaction && selection.pointer_ready && mode == CaptureMode::Region
-                    && selection.four_corners.is_none()
                     && ctx.input(|i| i.events.iter().any(|e| matches!(e,
                         egui::Event::PointerButton {pos, button: egui::PointerButton::Primary, pressed: true, modifiers, ..}
                             if modifiers.command && bounds.contains(*pos) && !bar.contains(*pos))))
                 {
-                    selection.multi.promote(&selection.drag);
+                    selection.multi.promote_region(&selection.drag,&mut selection.region_shape);
                     mode = CaptureMode::MultiRegion;
                     selection.mode = mode;
+                    self.settings.capture_mode = mode;
                 }
                 if mode == CaptureMode::MultiRegion && !menu_interaction && !placing_overlay {
-                    if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+                    let editing_corners = selection.active_shape().is_some_and(|s| s.kind == Kind::Corners);
+                    if ctx.input(|i| i.key_pressed(egui::Key::Delete) || (!editing_corners && i.key_pressed(egui::Key::Backspace))) {
                         selection.multi.remove_selected(&mut selection.drag);
                     }
                     if can_drag {
                         let windows: Vec<_> = selection.windows.iter().map(|w| (w.id, window_rect(w))).collect();
-                        selection.multi.update(&mut selection.drag, &selection_events, bounds, bar, &windows);
+                        selection.multi.update(&mut selection.drag, &selection_events, bounds, bar, &windows,shift);
                     }
                 } else if target_mode == CaptureMode::Window {
                     if !window_video && !placing_overlay && selection.pointer_ready && !menu_interaction
@@ -1409,11 +1656,7 @@ impl MyImageApp {
                         bounds,
                         bar,
                     );
-                } else if let Some(draft) = &mut selection.four_corners {
-                    if !placing_overlay && !menu_interaction {
-                        draft.update(&selection_events, bounds, bar);
-                    }
-                } else if !placing_overlay && can_drag && !menu_interaction && mode == CaptureMode::Region {
+                } else if !placing_overlay && (can_drag || selection.drag.bounds().is_some()) && !menu_interaction && mode == CaptureMode::Region {
                     let windows: Vec<_> = hovered_window
                         .into_iter()
                         .chain(
@@ -1424,22 +1667,17 @@ impl MyImageApp {
                         )
                         .map(|w| (w.id, window_rect(w)))
                         .collect();
-                    selection.drag.update_smart_region(
-                        &selection_events,
-                        bounds,
-                        bar,
-                        &windows,
-                    );
+                    for event in &selection_events {
+                        selection.region_shape.update(&mut selection.drag,event,bounds,bar,&windows,shift);
+                    }
                 }
+                // Holding Shift on release keeps an immediate still capture open for shaping.
+                let defer_region = mode==CaptureMode::Region && (selection.region_shape.kind!=Kind::Rectangle
+                    || shift || selection_events.iter().any(|event|matches!(event,egui::Event::PointerButton{pressed:false,modifiers,..} if modifiers.shift)));
                 confirm |= !placing_overlay
-                    && !menu_interaction
-                    && selection.four_corners.is_none()
+                    && !menu_interaction && !defer_region
                     && capture_on_completion(self.settings.capture_on_release, mode, selection.drag.completed);
-                let four_corner_area = selection.four_corners.as_ref().and_then(|draft|
-                    draft.selection(bounds, [selection.image.width(), selection.image.height()]));
-                let chosen = if let Some(draft) = &selection.four_corners {
-                    four_corner_area.and_then(|_| draft.canvas())
-                } else if mode == CaptureMode::Video && target_mode == CaptureMode::FullScreen {
+                let chosen = if mode == CaptureMode::Video && target_mode == CaptureMode::FullScreen {
                     Some(bounds)
                 } else if window_video && !multi_video {
                     selection.windows.iter().find(|window| Some(window.id) == selection.window_id)
@@ -1453,7 +1691,7 @@ impl MyImageApp {
                 // makes a selection. Ease in the outside shade only once a
                 // real region exists, and reset it when the selection clears.
                 let has_selection = chosen.is_some()
-                    || (mode == CaptureMode::MultiRegion && !selection.multi.rects.is_empty());
+                    || (mode == CaptureMode::MultiRegion && !selection.multi.regions.is_empty());
                 let shade_alpha = if !placing_overlay && has_selection {
                     let now = ctx.input(|i| i.time);
                     let start = *selection.shade_started_at.get_or_insert(now);
@@ -1480,8 +1718,10 @@ impl MyImageApp {
                 );
                 let shade = Color32::from_black_alpha(shade_alpha);
                 let guide_pointer = pointer.filter(|p| !bar.contains(*p));
-                if let Some(draft) = &selection.four_corners {
-                    draft.paint(painter, bounds, selection.texture.id(), shade, guide_pointer, four_corner_area.is_some());
+                let preview=capture_shapes::Preview{painter,bounds,texture:selection.texture.id(),size:image_size,pointer:guide_pointer};
+                if mode==CaptureMode::Region && selection.region_shape.kind!=Kind::Rectangle && let Some(rect)=chosen {
+                    painter.rect_filled(bounds,0,shade);
+                    preview.paint(rect,&mut selection.region_shape,true);
                 } else if multi_video {
                     for window in selection.windows.iter().filter(|w| video_windows.contains(w.id)) {
                         let rect = window_rect(window).intersect(bounds);
@@ -1493,21 +1733,17 @@ impl MyImageApp {
                     if has_selection {
                         painter.rect_filled(bounds, 0, shade);
                     }
-                    for (index, rect) in selection.multi.preview(&selection.drag).into_iter().enumerate() {
-                        let uv = Rect::from_min_max(
-                            ((rect.min - bounds.min) / bounds.size()).to_pos2(),
-                            ((rect.max - bounds.min) / bounds.size()).to_pos2());
-                        painter.image(selection.texture.id(), rect, uv, Color32::WHITE);
-                        paint_capture_outline(painter, rect, false);
-                        let badge = Rect::from_min_size(rect.min + Vec2::splat(4.), Vec2::new(25.,22.));
-                        painter.rect_filled(badge, 4, appearance::palette(ui.ctx()).navy);
-                        painter.text(badge.center(), egui::Align2::CENTER_CENTER, (index+1).to_string(), egui::FontId::proportional(12.), Color32::WHITE);
-                    }
-                    if let Some(rect) = chosen {
-                        for p in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom(), rect.center_top(), rect.center_bottom(), rect.left_center(), rect.right_center()] {
-                            painter.circle_filled(p, 4., Color32::WHITE);
-                            painter.circle_stroke(p, 4., Stroke::new(1., appearance::palette(ui.ctx()).accent));
+                    for (index,rect) in selection.multi.preview(&selection.drag).into_iter().enumerate(){
+                        let active=selection.multi.selected==Some(index);
+                        if let Some(region)=selection.multi.regions.get_mut(index){
+                            preview.paint(rect,&mut region.shape,active);
+                        } else {
+                            preview.paint(rect,&mut ShapeDraft::default(),true);
                         }
+                        let badge = Rect::from_min_size(rect.min + Vec2::splat(6.), Vec2::new(25.,22.));
+                        let palette=appearance::palette(ui.ctx());
+                        painter.rect_filled(badge, 5, if active {palette.accent} else {palette.navy});
+                        painter.text(badge.center(), egui::Align2::CENTER_CENTER, (index+1).to_string(), egui::FontId::proportional(12.), Color32::WHITE);
                     }
                 } else if let Some(rect) = selected {
                     for outside in [
@@ -1583,9 +1819,8 @@ impl MyImageApp {
                 {
                     paint_capture_crosshair(painter, bounds, p);
                 }
-                let loupe = if selection.magnifier
-                    && uses_region_guides(mode)
-                    && (chosen.is_none() || selection.drag.active || selection.four_corners.as_ref().is_some_and(FourCorners::is_dragging))
+                let loupe = if uses_region_guides(mode)
+                    && (chosen.is_none() || selection.drag.active || selection.active_shape().is_some_and(ShapeDraft::editing))
                     && let Some(p) = guide_pointer
                 {
                     selection
@@ -1594,15 +1829,22 @@ impl MyImageApp {
                 } else {
                     None
                 };
-                let hint = if let Some(draft) = &selection.four_corners {
-                    draft.hint(four_corner_area.is_some())
+                let unfinished = (mode == CaptureMode::MultiRegion).then(|| {
+                    selection.multi.regions.iter().enumerate().find(|(index, region)| {
+                        Some(*index) != selection.multi.selected && !region.shape.ready(bounds, image_size)
+                    }).map(|(index, _)| format!("Finish the outline of region {} or remove it before capture", index + 1))
+                }).flatten();
+                let hint = if let Some(message) = &unfinished {
+                    message.as_str()
+                } else if let Some(hint) = selection.active_shape().and_then(|s| s.hint(bounds, image_size)) {
+                    hint
                 } else if mode == CaptureMode::FullScreen {
                     "Click a display to capture it · Esc cancels"
                 } else if mode == CaptureMode::MultiRegion {
                     if has_selection {
                         "Drag to add or adjust · Delete removes · Enter captures"
                     } else {
-                        "Drag to add a region · M magnifier · Esc cancels"
+                        "Drag to add a region · Esc cancels"
                     }
                 } else if mode == CaptureMode::Video {
                     #[cfg(target_os = "macos")]
@@ -1632,10 +1874,10 @@ impl MyImageApp {
                         "Open Choose window to pick a thumbnail"
                     }
                 } else if mode == CaptureMode::Text && self.settings.capture_on_release {
-                    "Drag and release to copy text · M magnifier"
+                    "Drag and release to copy text"
                 } else if mode == CaptureMode::Text {
                     if has_selection { "Adjust edges · Enter copies text · Esc cancels" }
-                    else { "Drag around text · M magnifier · Esc cancels" }
+                    else { "Drag around text · Esc cancels" }
                 } else if self.settings.capture_on_release && mode == CaptureMode::Window {
                     "Click a window to capture · Tab cycles overlapping windows · Esc cancels"
                 } else if mode == CaptureMode::Window {
@@ -1644,20 +1886,20 @@ impl MyImageApp {
                 } else if mode == CaptureMode::Scrolling {
                     if has_selection { "Adjust edges, then Start scrolling" }
                     else { "Choose a window or drag an area to scroll" }
-                } else if self.settings.capture_on_release {
-                    "Drag and release to capture · M magnifier"
+                } else if self.settings.capture_on_release && !has_selection {
+                    "Release to capture · Hold Shift on release to edit the shape"
                 } else if has_selection {
                     "Adjust edges · Enter captures · Scroll Capture extends the selection"
                 } else {
-                    "Drag a region or click a window · M magnifier"
+                    "Drag a region or click a window"
                 };
                 let near = (mode != CaptureMode::Video && !has_selection && !selection.drag.active)
                     .then_some(guide_pointer).flatten();
                 paint_capture_hint(painter, bounds, bar, hint, near, loupe);
                 if confirm && !multi_video && !placing_overlay && !selection.drag.active {
-                    if let Some(draft) = &selection.four_corners {
-                        if !draft.is_dragging() {
-                            accepted_four_corners = four_corner_area;
+                    if mode==CaptureMode::Region && selection.region_shape.kind!=Kind::Rectangle {
+                        if let Some(region)=chosen.and_then(|rect|selection.region_shape.output(rect,bounds,image_size)){
+                            accepted_regions.push(region);
                         }
                     } else if scroll.is_some() && mode != CaptureMode::Window {
                         accepted = chosen.and_then(|rect| selection::selection_to_pixels(
@@ -1669,12 +1911,8 @@ impl MyImageApp {
                         accepted = Some(selection::PixelRect { x: 0, y: 0,
                             width: selection.image.width(), height: selection.image.height() });
                     } else if mode == CaptureMode::MultiRegion {
-                        accepted_regions = selection.multi.rects.iter().filter_map(|rect|
-                            selection::selection_to_pixels(
-                                [rect.left()-bounds.left(), rect.top()-bounds.top()],
-                                [rect.right()-bounds.left(), rect.bottom()-bounds.top()],
-                                [bounds.width(), bounds.height()],
-                                [selection.image.width(), selection.image.height()])).collect();
+                        accepted_regions=selection.multi.regions.iter().map(|r|r.shape.output(r.rect,bounds,image_size))
+                            .collect::<Option<Vec<_>>>().unwrap_or_default();
                     } else if matches!(target_mode, CaptureMode::Window | CaptureMode::Scrolling) {
                         if let Some(w) = selection
                             .windows
@@ -1693,7 +1931,7 @@ impl MyImageApp {
                                 } else {
                                     None
                                 },
-                                scroll: scroll.or((mode == CaptureMode::Scrolling).then_some(ScrollMode::Vertical)),
+                                scroll: scroll.or((mode == CaptureMode::Scrolling).then_some(ScrollPlan::Manual(ScrollMode::Vertical))),
                             });
                         }
                     } else if let Some(rect) = chosen {
@@ -1715,13 +1953,11 @@ impl MyImageApp {
             Some(SelectionAction::WindowComposition)
         } else if let Some(request) = window {
             Some(SelectionAction::Window(request))
-        } else if let Some(area) = accepted_four_corners {
-            Some(SelectionAction::FourCorners(area))
         } else if !accepted_regions.is_empty() {
             Some(SelectionAction::Regions(accepted_regions))
         } else {
             accepted.map(|rect| match scroll {
-                Some(mode) => SelectionAction::Scroll(rect, mode),
+                Some(plan) => SelectionAction::Scroll(rect, plan),
                 None => SelectionAction::Region(rect),
             })
         }
@@ -1813,8 +2049,9 @@ impl MyImageApp {
         ctx: &egui::Context,
         selection: Selection,
         rect: selection::PixelRect,
-        mode: ScrollMode,
+        plan: ScrollPlan,
     ) {
+        let mode = plan.mode();
         let (min_width, min_height) = mode.minimum_size();
         if rect.width < min_width || rect.height < min_height {
             self.error = Some(format!(
@@ -1857,7 +2094,7 @@ impl MyImageApp {
                         )
                     })
                     .flatten();
-                self.scroll_session = Some(ScrollSession {
+                let mut session = ScrollSession {
                     mode,
                     capture_size: selection.image.dimensions(),
                     display: selection.display,
@@ -1872,7 +2109,7 @@ impl MyImageApp {
                     window_crop: None,
                     pan_signals,
                     auto_pan: None,
-                    speed: self.settings.scroll_speed,
+                    speed: plan.speed(),
                     one_way: None,
                     pending_pan_stop: None,
                     vertical_auto_track: false,
@@ -1883,7 +2120,9 @@ impl MyImageApp {
                     finish_requested: false,
                     single_frame_warning: false,
                     next_capture: std::time::Instant::now() + Duration::from_millis(100),
-                });
+                };
+                session.choose_pan_direction(plan.direction());
+                self.scroll_session = Some(session);
                 self.restore_frames_left = 0;
                 self.hidden.store(true, Ordering::Relaxed);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -1915,7 +2154,8 @@ impl MyImageApp {
             width: size.0,
             height: size.1,
         });
-        let (min_width, min_height) = area.mode.minimum_size();
+        let mode = area.plan.mode();
+        let (min_width, min_height) = mode.minimum_size();
         if rect.width < min_width || rect.height < min_height {
             self.error = Some(format!(
                 "Select a scrolling area at least {min_width} × {min_height} pixels."
@@ -1944,19 +2184,19 @@ impl MyImageApp {
                 crate::capture_window::panorama::Signals::start(
                     Some(id),
                     area.bounds.intersect(screen),
-                    area.mode == ScrollMode::Panorama,
+                    mode == ScrollMode::Panorama,
                     window_crop.is_none(),
                 )
             })
             .flatten();
-        self.scroll_session = Some(ScrollSession {
-            mode: area.mode,
+        let mut session = ScrollSession {
+            mode,
             display,
             rect,
             capture_size: size,
             captured_at: at,
-            stitcher: Some(area.mode.stitcher(pixels, window_crop.is_none())),
-            message: area.mode.guidance(window_crop.is_none()).into(),
+            stitcher: Some(mode.stitcher(pixels, window_crop.is_none())),
+            message: mode.guidance(window_crop.is_none()).into(),
             texture: None,
             placement_frames: 0,
             demo_offset: 0,
@@ -1964,7 +2204,7 @@ impl MyImageApp {
             window_crop,
             pan_signals,
             auto_pan: None,
-            speed: self.settings.scroll_speed,
+            speed: area.plan.speed(),
             one_way: None,
             pending_pan_stop: None,
             vertical_auto_track: false,
@@ -1975,7 +2215,9 @@ impl MyImageApp {
             finish_requested: false,
             single_frame_warning: false,
             next_capture: std::time::Instant::now() + Duration::from_millis(100),
-        });
+        };
+        session.choose_pan_direction(area.plan.direction());
+        self.scroll_session = Some(session);
         self.restore_frames_left = 0;
         self.hidden.store(true, Ordering::Relaxed);
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -2259,10 +2501,7 @@ impl MyImageApp {
             return;
         }
         session.stop_pending_pan();
-        if (session.paused || session.auto_scroll_message().is_some())
-            && !self.busy
-            && !session.reset_requested
-        {
+        if (session.paused || session.is_automatic()) && !self.busy && !session.reset_requested {
             self.finish_scroll_capture(ctx);
         } else {
             session.finish_requested = true;
@@ -2289,21 +2528,9 @@ impl MyImageApp {
         let selected =
             Rect::from_min_max(session.bounds.min / divisor, session.bounds.max / divisor)
                 .intersect(screen);
-        let control_size = Vec2::new(
-            460_f32.min(screen.width() - 16.),
-            if cfg!(mac_app_store) { 94. } else { 128. },
-        );
-        let old_speed = session.speed;
-        let controls = Rect::from_min_size(
-            controls_position(screen, selected, control_size),
-            control_size,
-        );
-        let preview_size = match session.mode {
-            ScrollMode::Panorama => Vec2::new(264., 132.),
-            ScrollMode::Vertical => Vec2::new(148., 224.),
-        };
-        let preview_image_size = preview_size - Vec2::new(16., 48.);
-        let preview = scroll_preview_rect(screen, selected, controls, preview_size);
+        let layout = scroll_controls::layout(screen, selected, session);
+        let preview = layout.preview;
+        let preview_image_size = preview.size() - Vec2::new(18., 48.);
         let placing = session.placement_frames < 4;
         let look = self.settings.capture_theme.look();
         let local_key = |action| {
@@ -2325,7 +2552,7 @@ impl MyImageApp {
                     .show(child, |_| {});
             });
         }
-        show_scroll_viewport(ctx, 0, controls, placing, false, |child| {
+        show_scroll_viewport(ctx, 0, layout.controls, placing, false, |child| {
             cancel |=
                 child.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested());
             child.input_mut(|input| {
@@ -2364,193 +2591,19 @@ impl MyImageApp {
                 )
                 .show(child, |ui| {
                     crate::capture_panel::apply_look(ui, &look);
-                    ui.spacing_mut().item_spacing.x = 8.;
-                    ui.horizontal(|ui| {
-                        finish |= ui
-                            .add_enabled(
-                                !session.finish_requested,
-                                appearance::primary(
-                                    child,
-                                    if session.single_frame_warning {
-                                        "Keep visible area"
-                                    } else {
-                                        "Done"
-                                    },
-                                )
-                                .min_size(Vec2::new(80., 30.)),
-                            )
-                            .hover_hint(self.settings.album_capture.selected().map_or_else(
-                                || self.settings.capture_destination.finish_label().to_owned(),
-                                |(_, title)| format!("Add to {title}"),
-                            ))
-                            .clicked();
-                        if !cfg!(mac_app_store) {
-                            ui.add_enabled_ui(!session.finish_requested, |ui| {
-                                ui.small("Auto-scroll");
-                                let directions = if session.mode == ScrollMode::Panorama {
-                                    [
-                                        (
-                                            ScrollDirection::Left,
-                                            "Auto-scroll left",
-                                            appearance::Icon::Back,
-                                        ),
-                                        (
-                                            ScrollDirection::Right,
-                                            "Auto-scroll right",
-                                            appearance::Icon::Forward,
-                                        ),
-                                    ]
-                                } else {
-                                    [
-                                        (
-                                            ScrollDirection::Up,
-                                            "Auto-scroll up",
-                                            appearance::Icon::Up,
-                                        ),
-                                        (
-                                            ScrollDirection::Down,
-                                            "Auto-scroll down",
-                                            appearance::Icon::Down,
-                                        ),
-                                    ]
-                                };
-                                for (direction, label, icon) in directions {
-                                    if ui
-                                        .add_enabled_ui(session.allows(direction), |ui| {
-                                            capture_icon(
-                                                ui,
-                                                label,
-                                                icon,
-                                                session.auto_pan == Some(direction),
-                                            )
-                                        })
-                                        .inner
-                                        .clicked()
-                                    {
-                                        session.choose_pan_direction(Some(direction));
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(
-                                        session.auto_pan.is_some(),
-                                        egui::Button::new("Manual"),
-                                    )
-                                    .hover_hint("Scroll yourself")
-                                    .clicked()
-                                {
-                                    session.choose_pan_direction(None);
-                                }
-                            });
-                        }
-                        #[cfg(mac_app_store)]
-                        {
-                            ui.label(if session.finish_requested {
-                                "Finishing…"
-                            } else if session.paused {
-                                "Paused"
-                            } else if session.mode == ScrollMode::Panorama {
-                                "Horizontal scroll"
-                            } else {
-                                "Scroll slowly ↓"
-                            });
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            cancel |= capture_icon(
-                                ui,
-                                "Cancel capture · Esc",
-                                appearance::Icon::Close,
-                                false,
-                            )
-                            .clicked();
-                            if ui
-                                .add_enabled_ui(!session.finish_requested, |ui| {
-                                    capture_icon(
-                                        ui,
-                                        "Restart from the current visible area",
-                                        appearance::Icon::Refresh,
-                                        false,
-                                    )
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                session.stop_pending_pan();
-                                session.auto_pan = None;
-                                session.one_way = None;
-                                session.reset_requested = true;
-                                session.paused = false;
-                                session.single_frame_warning = false;
-                                session.message = "Starting again from the current area…".into();
-                                session.next_capture = std::time::Instant::now();
-                            }
-                            let label = if session.paused {
-                                "Resume collecting"
-                            } else {
-                                "Pause collecting"
-                            };
-                            if ui
-                                .add_enabled_ui(!session.finish_requested, |ui| {
-                                    capture_icon(
-                                        ui,
-                                        label,
-                                        if session.paused {
-                                            appearance::Icon::Play
-                                        } else {
-                                            appearance::Icon::Pause
-                                        },
-                                        session.paused,
-                                    )
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                session.toggle_pause();
-                            }
-                        });
-                    });
-                    if !cfg!(mac_app_store) {
-                        ui.horizontal(|ui| {
-                            ui.small("Speed");
-                            ui.add_enabled_ui(
-                                !session.finish_requested
-                                    && session.one_way.is_none()
-                                    && (session.auto_pan.is_none() || session.paused),
-                                |ui| {
-                                    scroll_speed_picker(ui, &mut session.speed);
-                                },
-                            )
-                            .response
-                            .on_disabled_hover_text(
-                                if session.one_way.is_some() {
-                                    "Restart to change speed or direction."
-                                } else {
-                                    "Pause to change speed."
-                                },
-                            );
-                            if session.speed == ScrollSpeed::Fast {
-                                ui.small("One way");
-                            }
-                        });
-                    }
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&session.message)
-                                .small()
-                                .color(look.palette.ink),
-                        )
-                        .truncate(),
-                    )
-                    .hover_hint(&session.message);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "Space  Pause / Resume   ·   Return  Done   ·   Esc  Cancel",
-                            )
-                            .small()
-                            .color(look.palette.ink.gamma_multiply(0.8)),
-                        )
-                        .truncate(),
+                    let destination = self.settings.album_capture.selected().map_or_else(
+                        || self.settings.capture_destination.finish_label().to_owned(),
+                        |(_, title)| format!("Add to {title}"),
                     );
+                    let action = scroll_controls::running(
+                        ui,
+                        &look,
+                        session,
+                        &destination,
+                        layout.expand_down,
+                    );
+                    finish |= action.finish;
+                    cancel |= action.cancel;
                 });
         });
         if let Some(stitcher) = &session.stitcher
@@ -2610,17 +2663,6 @@ impl MyImageApp {
             session.paused = true;
             session.message = error;
         }
-        if session.speed != old_speed {
-            if session.speed == ScrollSpeed::Fast {
-                session.one_way = session.auto_pan.map(ScrollDirection::sign);
-            }
-            self.settings.scroll_speed = session.speed;
-            self.persist_settings();
-            ctx.request_repaint();
-        }
-        let Some(session) = &self.scroll_session else {
-            return;
-        };
         if cancel {
             self.cancel_capture(ctx);
             return;
@@ -2685,7 +2727,18 @@ impl ScrollSession {
         }
     }
 
+    pub fn is_automatic(&self) -> bool {
+        self.auto_pan.is_some()
+    }
+
     pub fn guidance(&self) -> &'static str {
+        if self.is_automatic() {
+            return if self.speed == ScrollSpeed::Fast {
+                "One way · Check the preview for gaps."
+            } else {
+                "Keep the selected content visible."
+            };
+        }
         self.mode
             .guidance(self.window_id.is_some() && self.window_crop.is_none())
     }
@@ -2699,10 +2752,9 @@ impl ScrollSession {
         }
         self.single_frame_warning = false;
         self.message = if self.paused {
-            "Paused. Done keeps the accepted sections."
+            scroll_controls::PAUSE_MESSAGE
         } else {
-            self.auto_scroll_message()
-                .unwrap_or_else(|| self.guidance())
+            self.guidance()
         }
         .into();
     }
@@ -2734,25 +2786,9 @@ impl ScrollSession {
             self.auto_pan = direction;
             self.paused = false;
             self.single_frame_warning = false;
-            self.message = self
-                .auto_scroll_message()
-                .unwrap_or_else(|| self.guidance())
-                .into();
+            self.message = self.guidance().into();
             self.next_capture = std::time::Instant::now();
         }
-    }
-    pub fn auto_scroll_message(&self) -> Option<&'static str> {
-        if let Some(direction) = self.auto_pan {
-            return Some(match direction {
-                ScrollDirection::Left => "Auto-scrolling left. Pause or choose Done at any point.",
-                ScrollDirection::Right => {
-                    "Auto-scrolling right. Pause or choose Done at any point."
-                }
-                ScrollDirection::Up => "Auto-scrolling up. Pause or choose Done at any point.",
-                ScrollDirection::Down => "Auto-scrolling down. Pause or choose Done at any point.",
-            });
-        }
-        None
     }
     pub fn clear_pending_pan(&mut self) {
         self.pending_pan_stop = None;
@@ -2898,10 +2934,15 @@ fn scroll_preview_rect(screen: Rect, selected: Rect, controls: Rect, size: Vec2)
     let bottom = screen.bottom() - size.y - 8.;
     let candidate = Rect::from_min_size(Pos2::new(x, bottom), size);
     if candidate.intersects(controls.expand(8.)) {
-        Rect::from_min_size(
-            Pos2::new(x, (controls.top() - size.y - 8.).max(screen.top() + 8.)),
-            size,
-        )
+        // For a selection near the top, the only free space may be below
+        // the bar. Never put the preview under the paused controls.
+        let above = controls.top() - size.y - 9.;
+        let y = if above >= screen.top() + 8. {
+            above
+        } else {
+            (controls.bottom() + 9.).min(bottom)
+        };
+        Rect::from_min_size(Pos2::new(x, y), size)
     } else {
         candidate
     }
@@ -2985,7 +3026,7 @@ mod tests {
                 width: 400,
                 height: 320,
             },
-            ScrollMode::Vertical,
+            ScrollPlan::Manual(ScrollMode::Vertical),
         );
         app.scroll_session.as_mut().unwrap().paused = true;
         let _ = ctx.run(egui::RawInput::default(), |_| {});
@@ -3482,15 +3523,11 @@ mod tests {
                 &ctx,
                 screen,
                 rect,
-                if dir.horizontal() {
-                    ScrollMode::Panorama
-                } else {
-                    ScrollMode::Vertical
-                },
+                ScrollPlan::Auto(dir, app.settings.scroll_speed),
             );
             let s = app.scroll_session.as_mut().unwrap();
-            assert!(s.allows(reverse));
-            s.choose_pan_direction(Some(dir));
+            assert!(!s.allows(reverse));
+            assert_eq!(s.auto_pan, Some(dir));
             s.toggle_pause();
             s.choose_pan_direction(Some(reverse));
             assert!(s.paused && s.auto_pan == Some(dir));
@@ -3514,7 +3551,7 @@ mod tests {
             width: 180,
             height: 150,
         };
-        app.start_scroll_session(&ctx, screen, rect, ScrollMode::Panorama);
+        app.start_scroll_session(&ctx, screen, rect, ScrollPlan::Manual(ScrollMode::Panorama));
         let session = app.scroll_session.as_mut().unwrap();
         session.auto_pan = Some(ScrollDirection::Right);
         let stop = Arc::new(AtomicBool::new(false));
@@ -3552,7 +3589,7 @@ mod tests {
             width: 180,
             height: 150,
         };
-        app.start_scroll_session(&ctx, screen, rect, ScrollMode::Vertical);
+        app.start_scroll_session(&ctx, screen, rect, ScrollPlan::Manual(ScrollMode::Vertical));
         app.capture_scroll_section(&ctx);
         wait_for_scroll_sample(&mut app, &ctx);
         app.scroll_session.as_mut().unwrap().demo_offset = 13;
@@ -3586,7 +3623,7 @@ mod tests {
                 width: 156,
                 height: 180,
             };
-            app.start_scroll_session(&ctx, screen, rect, mode);
+            app.start_scroll_session(&ctx, screen, rect, ScrollPlan::Manual(mode));
             // Demo samples advance by a third of the viewport per step.
             // Jump beyond the overlap, stop there, then scroll back into range.
             for (step, sections) in [(1, 2), (6, 2), (6, 2), (6, 2), (2, 3), (3, 4)] {
@@ -3628,7 +3665,7 @@ mod tests {
                 width: 320,
                 height: 300,
             };
-            app.start_scroll_session(&ctx, screen, rect, ScrollMode::Vertical);
+            app.start_scroll_session(&ctx, screen, rect, ScrollPlan::Manual(ScrollMode::Vertical));
             assert!(app.hidden.load(Ordering::Relaxed));
             assert_eq!(app.settings.capture_mode, mode);
             app.capture_scroll_section(&ctx);
@@ -3700,6 +3737,213 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(mac_app_store))]
+    fn scroll_setup_only_starts_on_request_and_keeps_the_selected_options() {
+        use ScrollDirection::*;
+        use ScrollSpeed::*;
+        for (direction, speed, label, start) in [
+            (Down, Balanced, "Down", "Start scrolling down"),
+            (Up, Fast, "Up", "Start scrolling up"),
+            (Left, Precise, "Left", "Start scrolling left"),
+            (Right, Balanced, "Right", "Start scrolling right"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            app.settings.capture_on_release = false;
+            let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            screen.drag.start = Some(Pos2::new(60., 42.));
+            screen.drag.end = Some(Pos2::new(530., 460.));
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll direction");
+            click_overlay_control(&mut app, &ctx, &mut screen, label);
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll speed");
+            click_overlay_control(&mut app, &ctx, &mut screen, speed.label());
+            assert!(app.scroll_session.is_none());
+            assert_eq!(app.settings.scroll_speed, Balanced);
+            let Some(SelectionAction::Scroll(rect, plan)) =
+                activate_overlay_control(&mut app, &ctx, &mut screen, start)
+            else {
+                panic!("Start didn't keep region")
+            };
+            assert_eq!(plan, ScrollPlan::Auto(direction, speed));
+            app.start_scroll_session(&ctx, screen, rect, plan);
+            let session = app.scroll_session.as_ref().unwrap();
+            assert_eq!(session.speed, speed);
+            assert_eq!(session.auto_pan, Some(direction));
+            assert_eq!(session.mode == ScrollMode::Panorama, direction.horizontal());
+            assert_eq!(session.one_way, (speed == Fast).then(|| direction.sign()));
+        }
+    }
+
+    #[test]
+    fn scroll_setup_dismissal_preserves_selection_and_never_starts() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        screen.drag.start = Some(Pos2::new(32., 100.));
+        screen.drag.end = Some(Pos2::new(510., 580.));
+        let original = screen.drag.bounds();
+        for close in [true, false] {
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+            assert!(screen.scroll_setup.is_some());
+            if close {
+                click_overlay_control(&mut app, &ctx, &mut screen, "Back to selection");
+            } else {
+                for _ in 0..3 {
+                    assert_eq!(overlay_frame(&mut app, &ctx, &mut screen, vec![]), None);
+                }
+                let pos = Pos2::new(740., 410.);
+                for pressed in [true, false] {
+                    assert_eq!(
+                        overlay_frame(
+                            &mut app,
+                            &ctx,
+                            &mut screen,
+                            vec![egui::Event::PointerMoved(pos), pointer_button(pos, pressed)]
+                        ),
+                        None
+                    );
+                }
+            }
+            assert_eq!(screen.drag.bounds(), original);
+            assert!(screen.scroll_setup.is_none());
+            assert!(app.scroll_session.is_none());
+        }
+    }
+
+    #[test]
+    fn scroll_controller_keeps_buttons_in_place_and_switches_to_manual_on_pause() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        app.start_scroll_session(
+            &ctx,
+            screen,
+            selection::PixelRect {
+                x: 40,
+                y: 40,
+                width: 400,
+                height: 360,
+            },
+            ScrollPlan::Auto(ScrollDirection::Right, ScrollSpeed::Fast),
+        );
+        let session = app.scroll_session.as_mut().unwrap();
+        // Apply the initial workspace zoom before measuring a native-sized viewport.
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let display = Rect::from_min_size(Pos2::ZERO, Vec2::new(960., 600.));
+        let selected = Rect::from_min_size(Pos2::new(100., 100.), Vec2::new(540., 390.));
+        let geometry = |s: &ScrollSession| scroll_controls::layout(display, selected, s);
+        let live = geometry(session);
+        assert_eq!(live.controls.height(), 58.);
+        let look = app.settings.capture_theme.look();
+        let frame = |session: &mut ScrollSession, events| {
+            let layout = geometry(session);
+            let rect = Rect::from_min_size(Pos2::ZERO, layout.controls.size());
+            let mut actions = scroll_controls::Actions::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().inner_margin(9))
+                        .show(ctx, |ui| {
+                            crate::capture_panel::apply_look(ui, &look);
+                            actions = scroll_controls::running(
+                                ui,
+                                &look,
+                                session,
+                                "Open in editor",
+                                layout.expand_down,
+                            );
+                        });
+                },
+            );
+            (actions, output.platform_output.accesskit_update.unwrap())
+        };
+        let click = |session: &mut ScrollSession, label: &str| {
+            let (_, tree) = frame(session, vec![]);
+            let bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(label))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            let target = Rect::from_min_max(
+                Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            let controls = geometry(session).controls;
+            let on_screen = target.translate(controls.min.to_vec2());
+            assert!(
+                controls.contains_rect(on_screen),
+                "{label} off screen {on_screen:?} {controls:?}"
+            );
+            let pos = target.center();
+            frame(
+                session,
+                vec![egui::Event::PointerMoved(pos), pointer_button(pos, true)],
+            );
+            (
+                on_screen,
+                frame(session, vec![pointer_button(pos, false)]).0,
+            )
+        };
+        let pause = click(session, "Pause").0;
+        assert!(session.paused);
+        assert_eq!(geometry(session).preview, live.preview);
+        assert_eq!(geometry(session).controls.height(), 102.);
+        assert_eq!(click(session, "Resume").0, pause);
+        assert!(!session.paused);
+        click(session, "Pause");
+        click(session, "Switch to Manual");
+        assert!(!session.paused && !session.is_automatic());
+        assert_eq!(session.one_way, Some(1));
+        assert!(click(session, "Done").1.finish);
+        assert!(click(session, "Cancel").1.cancel);
+        click(session, "Pause");
+        session.single_frame_warning = true;
+        assert!(click(session, "Keep visible area").1.finish);
+        click(session, "Restart");
+        assert!(session.reset_requested && !session.paused);
+        for mode in [ScrollMode::Vertical, ScrollMode::Panorama] {
+            session.mode = mode;
+            for (w, h) in [(320., 420.), (440., 500.), (800., 600.), (1920., 1080.)] {
+                let screen = Rect::from_min_size(Pos2::new(-w, -h), Vec2::new(w, h));
+                for top in [0., 0.28, 0.65, 0.88] {
+                    let area = Rect::from_min_max(
+                        screen.left_top(),
+                        screen.lerp_inside(Vec2::new(1., top)),
+                    );
+                    session.paused = false;
+                    let live = scroll_controls::layout(screen, area, session);
+                    session.paused = true;
+                    session.single_frame_warning = true;
+                    let paused = scroll_controls::layout(screen, area, session);
+                    assert_eq!(live.preview, paused.preview);
+                    assert!(screen.contains_rect(paused.controls));
+                    assert!(screen.contains_rect(paused.preview));
+                    assert!(
+                        !paused.controls.intersects(paused.preview),
+                        "{:?} {:?}",
+                        paused.controls,
+                        paused.preview
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scrolling_controls_keep_the_selected_capture_mode_and_source() {
         use CaptureMode::{Region, Window};
         use ScrollMode::{Panorama, Vertical};
@@ -3742,76 +3986,27 @@ mod tests {
             }
             let window_id = (capture_mode == Window).then_some(42);
             assert_eq!(screen.window_id, window_id);
-            let control_center = |app: &mut MyImageApp, screen: &mut Selection, label| {
-                let mut button = None;
-                for _ in 0..3 {
-                    let output = ctx.run(
-                        egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(
-                                Pos2::ZERO,
-                                Vec2::new(800., 600.),
-                            )),
-                            ..Default::default()
-                        },
-                        |ctx| {
-                            assert!(
-                                app.selection_overlay_ui(
-                                    ctx,
-                                    screen,
-                                    None,
-                                    &mut Default::default()
-                                )
-                                .is_none()
-                            );
-                        },
-                    );
-                    button = output
-                        .platform_output
-                        .accesskit_update
-                        .unwrap()
-                        .nodes
-                        .iter()
-                        .find_map(|(_, node)| {
-                            (node.label() == Some(label))
-                                .then(|| node.bounds())
-                                .flatten()
-                        });
-                }
-                let button = button.unwrap_or_else(|| panic!("Missing scrolling control: {label}"));
-                Pos2::new(
-                    (button.x0 + button.x1) as f32 / 2.,
-                    (button.y0 + button.y1) as f32 / 2.,
-                )
-            };
-            let p = control_center(&mut app, &mut screen, "Scroll Capture");
-            for pressed in [true, false] {
-                assert!(
-                    overlay_frame(
-                        &mut app,
-                        &ctx,
-                        &mut screen,
-                        vec![egui::Event::PointerMoved(p), pointer_button(p, pressed)]
-                    )
-                    .is_none()
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+            if !cfg!(mac_app_store) {
+                assert_eq!(
+                    screen.scroll_setup.as_ref().unwrap().plan(),
+                    ScrollPlan::Auto(ScrollDirection::Down, ScrollSpeed::Balanced)
                 );
+                click_overlay_control(&mut app, &ctx, &mut screen, "Manual");
             }
-            let p = control_center(&mut app, &mut screen, label);
-            overlay_frame(
-                &mut app,
-                &ctx,
-                &mut screen,
-                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
-            );
-            let action = overlay_frame(&mut app, &ctx, &mut screen, vec![pointer_button(p, false)]);
+            click_overlay_control(&mut app, &ctx, &mut screen, label);
+            assert!(app.scroll_session.is_none());
+            let action =
+                activate_overlay_control(&mut app, &ctx, &mut screen, "Start manual capture");
             match (capture_mode, action) {
                 (Window, Some(SelectionAction::Window(request))) => {
                     assert_eq!(request.id, 42);
-                    assert_eq!(request.scroll, Some(scroll_mode));
+                    assert_eq!(request.scroll, Some(ScrollPlan::Manual(scroll_mode)));
                     assert_eq!(request.crop, None);
                     app.capture_selected_window(&ctx, screen, request);
                 }
                 (Region, Some(SelectionAction::Scroll(rect, mode))) => {
-                    assert_eq!(mode, scroll_mode);
+                    assert_eq!(mode, ScrollPlan::Manual(scroll_mode));
                     assert_eq!(
                         (rect.x, rect.y, rect.width, rect.height),
                         (100, 80, 400, 300)
@@ -3881,7 +4076,7 @@ mod tests {
                 width: 320,
                 height: 300,
             },
-            ScrollMode::Vertical,
+            ScrollPlan::Manual(ScrollMode::Vertical),
         );
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         app.desktop_tx.send(DesktopEvent::Reopen).unwrap();
@@ -4164,7 +4359,6 @@ mod tests {
         let mut session = SelectionSession::new(ctx, frames, Local::now(), mode, false);
         for screen in &mut session.screens {
             screen.placement_frames = 5;
-            screen.magnifier = false;
         }
         session
     }
@@ -4175,8 +4369,17 @@ mod tests {
         screen: &mut Selection,
         events: Vec<egui::Event>,
     ) -> Option<SelectionAction> {
+        overlay_output(app, ctx, screen, events).0
+    }
+
+    fn overlay_output(
+        app: &mut MyImageApp,
+        ctx: &egui::Context,
+        screen: &mut Selection,
+        events: Vec<egui::Event>,
+    ) -> (Option<SelectionAction>, egui::FullOutput) {
         let mut action = None;
-        let _ = ctx.run(
+        let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
                 events,
@@ -4186,7 +4389,13 @@ mod tests {
                 action = app.selection_overlay_ui(ctx, screen, None, &mut Default::default());
             },
         );
-        action
+        (action, output)
+    }
+
+    fn magnifier_visible(output: &egui::FullOutput) -> bool {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("4×"))
+        })
     }
 
     fn pointer_button(pos: Pos2, pressed: bool) -> egui::Event {
@@ -4208,6 +4417,284 @@ mod tests {
         }
     }
 
+    fn click_overlay_control(
+        app: &mut MyImageApp,
+        ctx: &egui::Context,
+        screen: &mut Selection,
+        label: &str,
+    ) {
+        assert_eq!(activate_overlay_control(app, ctx, screen, label), None);
+    }
+
+    fn activate_overlay_control(
+        app: &mut MyImageApp,
+        ctx: &egui::Context,
+        screen: &mut Selection,
+        label: &str,
+    ) -> Option<SelectionAction> {
+        let mut button = None;
+        for _ in 0..3 {
+            let (_, output) = overlay_output(app, ctx, screen, vec![]);
+            button = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(label))
+                        .then(|| node.bounds())
+                        .flatten()
+                });
+        }
+        let button = button.unwrap_or_else(|| panic!("Missing {label}"));
+        let at = Pos2::new(
+            (button.x0 + button.x1) as f32 * 0.5,
+            (button.y0 + button.y1) as f32 * 0.5,
+        );
+        assert_eq!(
+            overlay_frame(
+                app,
+                ctx,
+                screen,
+                vec![egui::Event::PointerMoved(at), pointer_button(at, true)]
+            ),
+            None
+        );
+        overlay_frame(
+            app,
+            ctx,
+            screen,
+            vec![egui::Event::PointerMoved(at), pointer_button(at, false)],
+        )
+    }
+
+    #[test]
+    fn capture_dropdown_hints_leave_the_selection_intact_and_preview_native_pixels() {
+        use crate::capture_size::OutputSize;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.capture_on_release = false;
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(1);
+        screen.drag.start = Some(Pos2::new(70., 50.));
+        screen.drag.end = Some(Pos2::new(550., 370.));
+        let original = screen.drag.bounds();
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.));
+        assert_eq!(screen.output_dimensions(bounds), Some((960, 640)));
+        for (button, hint, item) in [
+            (
+                "Capture mode: Region",
+                "Choose what to capture on your screen.",
+                "Region",
+            ),
+            (
+                "Destination: Editor",
+                "Choose where to send your capture.",
+                "Editor",
+            ),
+            (
+                "Output size",
+                "Resize the image without cropping it.",
+                "75%",
+            ),
+            ("Shape", "Choose the outline of this region.", "Ellipse"),
+        ] {
+            click_overlay_control(&mut app, &ctx, &mut screen, button);
+            let (_, out) = overlay_output(&mut app, &ctx, &mut screen, vec![]);
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, n)| n.value() == Some(hint) || n.label() == Some(hint)),
+                "Missing {hint}"
+            );
+            click_overlay_control(&mut app, &ctx, &mut screen, item);
+            assert_eq!(screen.drag.bounds(), original);
+        }
+        assert_eq!(app.settings.capture_output_size, OutputSize::ThreeQuarters);
+        assert_eq!(screen.region_shape.kind, Kind::Ellipse);
+        screen.mode = CaptureMode::Window;
+        assert_eq!(screen.output_dimensions(bounds), None);
+    }
+
+    #[test]
+    fn shape_picker_mixes_independent_regions_and_starts_every_new_one_rectangular() {
+        use egui::{Event::PointerMoved, Key, pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.capture_mode = CaptureMode::Region;
+        app.settings.capture_on_release = false;
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let drag = |a, b| {
+            vec![
+                PointerMoved(a),
+                pointer_button(a, true),
+                PointerMoved(b),
+                pointer_button(b, false),
+            ]
+        };
+        let shape = |app: &mut MyImageApp, screen: &mut Selection, label| {
+            click_overlay_control(app, &ctx, screen, "Shape");
+            click_overlay_control(app, &ctx, screen, label);
+            overlay_frame(app, &ctx, screen, vec![]);
+        };
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            drag(pos2(40., 70.), pos2(180., 190.)),
+        );
+        shape(&mut app, &mut screen, "Ellipse");
+        let (_, out) = overlay_output(&mut app, &ctx, &mut screen, vec![]);
+        assert!(
+            !out.platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Scroll Capture"))
+        );
+        let mut add = drag(pos2(220., 70.), pos2(340., 190.));
+        if let egui::Event::PointerButton { modifiers, .. } = &mut add[1] {
+            modifiers.command = true
+        }
+        overlay_frame(&mut app, &ctx, &mut screen, add);
+        assert_eq!(screen.mode, CaptureMode::MultiRegion);
+        assert_eq!(app.settings.capture_mode, CaptureMode::MultiRegion);
+        assert!(screen.multi.regions[0].shape.kind == Kind::Ellipse);
+        assert!(screen.active_shape().unwrap().kind == Kind::Rectangle);
+        shape(&mut app, &mut screen, "Four corners");
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            drag(pos2(220., 70.), pos2(251., 95.)),
+        );
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            drag(pos2(400., 70.), pos2(520., 190.)),
+        );
+        assert!(screen.active_shape().unwrap().kind == Kind::Rectangle);
+        shape(&mut app, &mut screen, "Lasso");
+        assert_eq!(
+            overlay_frame(&mut app, &ctx, &mut screen, vec![key(Key::Enter)]),
+            None
+        );
+        let start = pos2(410., 80.);
+        let path = vec![
+            pointer_button(start, true),
+            PointerMoved(pos2(510., 80.)),
+            PointerMoved(pos2(510., 110.)),
+            PointerMoved(pos2(455., 110.)),
+            PointerMoved(pos2(455., 180.)),
+            pointer_button(pos2(410., 180.), false),
+        ];
+        assert_eq!(overlay_frame(&mut app, &ctx, &mut screen, path), None);
+        shape(&mut app, &mut screen, "Rectangle");
+        shape(&mut app, &mut screen, "Lasso");
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            drag(pos2(570., 70.), pos2(730., 190.)),
+        );
+        assert!(screen.active_shape().unwrap().kind == Kind::Rectangle);
+        assert_eq!(screen.multi.regions.len(), 4);
+        // Reselect the original ellipse. Enter must preserve every other mask.
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            drag(pos2(110., 125.), pos2(110., 125.)),
+        );
+        assert!(screen.active_shape().unwrap().kind == Kind::Ellipse);
+        let action = overlay_frame(&mut app, &ctx, &mut screen, vec![key(Key::Enter)]);
+        let Some(SelectionAction::Regions(areas)) = action else {
+            panic!("{action:?}")
+        };
+        let pixels = selection::crop_shaped_regions(&screen.image, &areas).unwrap();
+        assert_eq!(pixels.dimensions(), (690, 120));
+        for (x, y) in [(40, 70), (200, 120), (221, 71), (502, 163), (565, 150)] {
+            assert_eq!(
+                pixels.get_pixel(x - 40, y - 70).0,
+                [0; 4],
+                "outside at {x},{y}"
+            );
+        }
+        for (x, y) in [(101, 118), (295, 142), (428, 158), (480, 95), (570, 70)] {
+            assert_eq!(
+                pixels.get_pixel(x - 40, y - 70).0,
+                [240, 10, 20, 255],
+                "inside at {x},{y}"
+            );
+        }
+    }
+
+    #[test]
+    fn immediate_capture_can_pause_to_shape_then_new_drag_is_a_rectangle() {
+        use egui::{Event::PointerMoved, pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.capture_on_release = true;
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let (a, b) = (pos2(32., 60.), pos2(213., 200.));
+        let mut up = pointer_button(b, false);
+        if let egui::Event::PointerButton { modifiers, .. } = &mut up {
+            modifiers.shift = true
+        }
+        assert_eq!(
+            overlay_frame(
+                &mut app,
+                &ctx,
+                &mut screen,
+                vec![pointer_button(a, true), PointerMoved(b), up]
+            ),
+            None
+        );
+        click_overlay_control(&mut app, &ctx, &mut screen, "Shape");
+        click_overlay_control(&mut app, &ctx, &mut screen, "Ellipse");
+        overlay_frame(&mut app, &ctx, &mut screen, vec![]);
+        let at = pos2(440., 60.);
+        let to = pos2(720., 220.);
+        let action = overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            vec![
+                pointer_button(at, true),
+                PointerMoved(to),
+                pointer_button(to, false),
+            ],
+        );
+        assert!(screen.region_shape.kind == Kind::Rectangle);
+        assert!(matches!(action, Some(SelectionAction::Region(_))));
+    }
+
+    #[test]
+    fn ellipse_shift_corner_resize_stays_square_and_within_the_display() {
+        let mut drag = RegionDrag {
+            start: Some(egui::pos2(10., 10.)),
+            end: Some(egui::pos2(130., 90.)),
+            ..Default::default()
+        };
+        let mut draft = ShapeDraft::default();
+        draft.choose(Kind::Ellipse, drag.bounds().unwrap());
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 130.));
+        for event in [
+            pointer_button(egui::pos2(130., 90.), true),
+            egui::Event::PointerMoved(egui::pos2(250., 190.)),
+            pointer_button(egui::pos2(250., 190.), false),
+        ] {
+            draft.update(&mut drag, &event, bounds, Rect::NOTHING, &[], true);
+        }
+        assert_eq!(drag.bounds().unwrap().size(), Vec2::splat(120.));
+    }
+
     #[test]
     fn four_corner_toolbar_keeps_the_region_canvas_and_waits_for_confirmation() {
         let ctx = egui::Context::default();
@@ -4219,82 +4706,54 @@ mod tests {
         screen.drag.start = Some(top_left);
         screen.drag.end = Some(bottom_right);
         app.settings.capture_on_release = true;
-        let mut frame = |events| {
-            let mut action = None;
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    action =
-                        app.selection_overlay_ui(ctx, &mut screen, None, &mut Default::default())
-                },
-            );
-            (action, output)
-        };
+        click_overlay_control(&mut app, &ctx, &mut screen, "Shape");
+        click_overlay_control(&mut app, &ctx, &mut screen, "Four corners");
+        let mut frame = |events| overlay_output(&mut app, &ctx, &mut screen, events);
         frame(vec![]);
-        let (_, output) = frame(vec![]);
-        let button = output
-            .platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .into_iter()
-            .find_map(|(_, node)| {
-                (node.label() == Some("Four corners"))
-                    .then(|| node.bounds())
-                    .flatten()
-            })
-            .expect("Four corners on the still Region toolbar");
-        let at = Pos2::new(
-            ((button.x0 + button.x1) / 2.) as f32,
-            ((button.y0 + button.y1) / 2.) as f32,
-        );
-        for pressed in [true, false] {
-            assert_eq!(
-                frame(vec![
-                    egui::Event::PointerMoved(at),
-                    pointer_button(at, pressed)
-                ])
-                .0,
-                None
-            );
-        }
         let moved = Pos2::new(160., 150.);
-        assert_eq!(
-            frame(vec![
-                egui::Event::PointerMoved(top_left),
-                pointer_button(top_left, true)
-            ])
-            .0,
-            None
-        );
-        assert_eq!(
-            frame(vec![
-                egui::Event::PointerMoved(moved),
-                pointer_button(moved, false)
-            ])
-            .0,
-            None
-        );
+        let (action, dragging) = frame(vec![
+            egui::Event::PointerMoved(top_left),
+            pointer_button(top_left, true),
+        ]);
+        assert_eq!(action, None);
+        assert!(magnifier_visible(&dragging));
+        let (action, released) = frame(vec![
+            egui::Event::PointerMoved(moved),
+            pointer_button(moved, false),
+        ]);
+        assert_eq!(action, None);
+        assert!(!magnifier_visible(&released));
         let action = frame(vec![key(egui::Key::Enter)]).0;
-        let Some(SelectionAction::FourCorners(area)) = action else {
+        let Some(SelectionAction::Regions(areas)) = action else {
             panic!("Expected four-corner capture: {action:?}");
         };
-        let output = area.crop(&screen.image).unwrap();
+        let output = selection::crop_shaped_regions(&screen.image, &areas).unwrap();
         assert_eq!(output.dimensions(), (400, 320));
         assert_eq!(output.get_pixel(0, 0).0, [0; 4]);
         assert_eq!(output.get_pixel(200, 160).0, [10, 20, 240, 255]);
     }
 
     #[test]
-    fn four_corner_clicks_use_a_tight_canvas_and_ignore_incomplete_confirmation() {
+    fn four_corner_replacement_keeps_the_canvas_and_ignores_incomplete_confirmation() {
         let ctx = egui::Context::default();
         let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
         let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
-        screen.four_corners = Some(FourCorners::default());
+        let frame = Rect::from_min_max(Pos2::new(100., 120.), Pos2::new(315., 270.));
+        screen.drag.start = Some(frame.min);
+        screen.drag.end = Some(frame.max);
+        screen.region_shape.choose(Kind::Corners, frame);
+        for _ in 0..4 {
+            let mut up = key(egui::Key::Backspace);
+            if let egui::Event::Key { pressed, .. } = &mut up {
+                *pressed = false;
+            }
+            overlay_frame(
+                &mut app,
+                &ctx,
+                &mut screen,
+                vec![key(egui::Key::Backspace), up],
+            );
+        }
         for (index, pos) in [(130., 120.), (280., 120.), (315., 270.), (100., 270.)]
             .into_iter()
             .enumerate()
@@ -4317,10 +4776,10 @@ mod tests {
             }
         }
         let action = overlay_frame(&mut app, &ctx, &mut screen, vec![key(egui::Key::Enter)]);
-        let Some(SelectionAction::FourCorners(area)) = action else {
+        let Some(SelectionAction::Regions(areas)) = action else {
             panic!("Expected four-corner capture: {action:?}");
         };
-        let output = area.crop(&screen.image).unwrap();
+        let output = selection::crop_shaped_regions(&screen.image, &areas).unwrap();
         assert_eq!(output.dimensions(), (215, 150));
         assert_eq!(output.get_pixel(0, 0).0, [0; 4]);
         assert_eq!(output.get_pixel(100, 100).0, [240, 10, 20, 255]);
@@ -4675,18 +5134,63 @@ mod tests {
     }
 
     #[test]
-    fn magnifier_key_toggles_only_for_region_guides() {
-        for (mode, toggles) in [(CaptureMode::Region, true), (CaptureMode::Window, false)] {
+    fn magnifier_follows_region_selection_and_resizing_without_a_toggle() {
+        use egui::Event::PointerMoved;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.capture_on_release = false;
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let mut frame = |events| {
+            let (action, output) = overlay_output(&mut app, &ctx, &mut screen, events);
+            assert_eq!(action, None);
+            output
+        };
+        let start = Pos2::new(150., 120.);
+        let end = Pos2::new(450., 320.);
+        let adjusted = Pos2::new(120., 95.);
+        frame(vec![]);
+        let aiming = frame(vec![PointerMoved(start)]);
+        assert!(magnifier_visible(&aiming));
+        let controls = aiming.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = controls
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .collect();
+        assert!(labels.contains(&"Reset selection"));
+        assert!(!labels.iter().any(|label| label.contains("Magnifier")));
+        assert!(magnifier_visible(&frame(vec![key(egui::Key::M)])));
+        for target in [end, adjusted] {
+            assert!(magnifier_visible(&frame(vec![
+                pointer_button(start, true),
+                PointerMoved(target),
+            ])));
+            assert!(!magnifier_visible(&frame(vec![pointer_button(
+                target, false
+            )])));
+            assert!(!magnifier_visible(&frame(vec![PointerMoved(start)])));
+        }
+        assert_eq!(
+            screen.drag.bounds(),
+            Some(Rect::from_two_pos(adjusted, end))
+        );
+    }
+
+    #[test]
+    fn magnifier_stays_hidden_without_region_guides() {
+        for mode in [
+            CaptureMode::Window,
+            CaptureMode::FullScreen,
+            CaptureMode::Video,
+        ] {
             let ctx = egui::Context::default();
             let mut app =
                 MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
             let mut screen = test_screens(&ctx, mode).screens.remove(0);
-            assert!(!screen.magnifier);
-            assert_eq!(
-                overlay_frame(&mut app, &ctx, &mut screen, vec![key(egui::Key::M)]),
-                None
-            );
-            assert_eq!(screen.magnifier, toggles);
+            let events = vec![egui::Event::PointerMoved(Pos2::new(200., 150.))];
+            let (_, output) = overlay_output(&mut app, &ctx, &mut screen, events);
+            assert!(!magnifier_visible(&output));
         }
     }
 
@@ -4950,7 +5454,7 @@ mod tests {
                 crop: Some([0., 0., 1., 1.]),
                 bounds: Rect::from_min_size(Pos2::new(20., 30.), Vec2::new(300., 400.)),
                 return_hidden: false,
-                mode: ScrollMode::Vertical,
+                plan: ScrollPlan::Manual(ScrollMode::Vertical),
             },
             image::RgbaImage::new(300, 400),
             Local::now(),
@@ -5006,7 +5510,7 @@ mod tests {
             captured_at: Local::now(),
             drag: Default::default(),
             multi: Default::default(),
-            four_corners: None,
+            region_shape: Default::default(),
             mode: CaptureMode::Text,
             return_hidden: true,
             placement_frames: 4,
@@ -5022,11 +5526,11 @@ mod tests {
             }],
             window_id: None,
             hover_cycle: 0,
-            magnifier: false,
             magnifier_preview: Default::default(),
             pointer_ready: true,
             #[cfg(target_os = "macos")]
             webcam: Default::default(),
+            scroll_setup: None,
             video_panel: None,
             video_target: Default::default(),
         };
@@ -5077,7 +5581,7 @@ mod tests {
             selection.drag.bounds(),
             Some(Rect::from_min_max(start, end))
         );
-        assert!(selection.multi.rects.is_empty());
+        assert!(selection.multi.regions.is_empty());
         assert_eq!(app.settings.capture_mode, CaptureMode::Text);
         assert_eq!(
             app.settings.capture_destination,
@@ -5112,6 +5616,7 @@ mod tests {
                     bounds,
                     Rect::NOTHING,
                     &[],
+                    false,
                 );
             };
         gesture(
@@ -5128,8 +5633,8 @@ mod tests {
             egui::pos2(300., 300.),
             false,
         );
-        assert_eq!(multi.rects.len(), 2);
-        assert_eq!(multi.rects[1].size(), Vec2::splat(100.));
+        assert_eq!(multi.regions.len(), 2);
+        assert_eq!(multi.regions[1].rect.size(), Vec2::splat(100.));
         // Grabbing the first region selects it without rearranging or adding.
         gesture(
             &mut multi,
@@ -5139,8 +5644,11 @@ mod tests {
             false,
         );
         assert_eq!(multi.selected, Some(0));
-        assert_eq!(multi.rects[0].min, egui::pos2(150., 50.));
-        assert_eq!(multi.preview(&drag), multi.rects);
+        assert_eq!(multi.regions[0].rect.min, egui::pos2(150., 50.));
+        assert_eq!(
+            multi.preview(&drag),
+            multi.regions.iter().map(|r| r.rect).collect::<Vec<_>>()
+        );
         // Resize a corner; other regions remain untouched.
         gesture(
             &mut multi,
@@ -5149,8 +5657,8 @@ mod tests {
             egui::pos2(280., 180.),
             false,
         );
-        assert_eq!(multi.rects[0].size(), Vec2::splat(130.));
-        assert_eq!(multi.rects[1].min, egui::pos2(300., 300.));
+        assert_eq!(multi.regions[0].rect.size(), Vec2::splat(130.));
+        assert_eq!(multi.regions[1].rect.min, egui::pos2(300., 300.));
         // Modifier starts an overlapping region rather than moving the first.
         gesture(
             &mut multi,
@@ -5159,11 +5667,14 @@ mod tests {
             egui::pos2(350., 250.),
             true,
         );
-        assert_eq!(multi.rects.len(), 3);
+        assert_eq!(multi.regions.len(), 3);
         multi.remove_selected(&mut drag);
-        assert_eq!(multi.rects.len(), 2);
+        assert_eq!(multi.regions.len(), 2);
         assert!(drag.bounds().is_none());
-        assert_eq!(multi.preview(&drag), multi.rects);
+        assert_eq!(
+            multi.preview(&drag),
+            multi.regions.iter().map(|r| r.rect).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -5194,8 +5705,9 @@ mod tests {
             bounds,
             controls,
             &[],
+            false,
         );
-        assert!(multi.rects.is_empty());
+        assert!(multi.regions.is_empty());
         for _ in 0..40 {
             multi.update(
                 &mut drag,
@@ -5203,9 +5715,10 @@ mod tests {
                 bounds,
                 controls,
                 &[],
+                false,
             );
         }
-        assert_eq!(multi.rects.len(), 32);
+        assert_eq!(multi.regions.len(), 32);
         assert!(!drag.active);
     }
 
@@ -5452,3 +5965,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "windows"))]
+#[path = "scroll_preview_windows_test.rs"]
+mod scroll_preview_windows_test;

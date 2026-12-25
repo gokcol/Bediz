@@ -4,6 +4,7 @@
 //! points. No desktop origin or platform scale factor is needed: the screenshot's
 //! actual dimensions determine the conversion to image pixels.
 
+use crate::document::Point;
 use image::RgbaImage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -247,6 +248,135 @@ pub fn crop_selection(
     Ok(cropped)
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum CaptureRegion {
+    Rectangle(PixelRect),
+    Ellipse(PixelRect),
+    FourCorners(FourCornerSelection),
+    Lasso(PixelRect, Vec<Point>),
+}
+
+impl CaptureRegion {
+    fn canvas(&self) -> PixelRect {
+        match self {
+            Self::Rectangle(r) | Self::Ellipse(r) | Self::Lasso(r, _) => *r,
+            Self::FourCorners(area) => area.canvas(),
+        }
+    }
+
+    pub(crate) fn crop(&self, image: &RgbaImage) -> Result<RgbaImage, String> {
+        let r = self.canvas();
+        match self {
+            Self::Rectangle(_) => crop_selection(image, r, CaptureShape::Rectangle, 0),
+            Self::Ellipse(_) => {
+                let mut crop = crop_selection(image, r, CaptureShape::Ellipse, 0)?;
+                // Don't leave hidden screenshot data in transparent corners.
+                for pixel in crop.pixels_mut().filter(|p| p[3] == 0) {
+                    *pixel = image::Rgba([0; 4]);
+                }
+                Ok(crop)
+            }
+            Self::FourCorners(area) => area.crop(image),
+            Self::Lasso(_, path) => {
+                // An empty path means "unmasked" in the editor. Never let an
+                // unfinished capture silently include the entire rectangle.
+                if path.len() < 3
+                    || r.x.saturating_add(r.width) > image.width()
+                    || r.y.saturating_add(r.height) > image.height()
+                {
+                    return Err("Trace a closed outline inside the region.".into());
+                }
+                crate::document::validate_dimensions(r.width, r.height)?;
+                let mut output = RgbaImage::new(r.width, r.height);
+                let mut copied = false;
+                for y in 0..r.height {
+                    let rect = [0, 0, i64::from(r.width), i64::from(r.height)];
+                    for (left, right) in crate::area_pixels::spans(path, rect, y, 0, r.width) {
+                        let src = ((r.y + y) as usize * image.width() as usize
+                            + (r.x + left) as usize)
+                            * 4;
+                        let dst = (y as usize * r.width as usize + left as usize) * 4;
+                        let len = (right - left) as usize * 4;
+                        output.as_mut()[dst..dst + len]
+                            .copy_from_slice(&image.as_raw()[src..src + len]);
+                        copied = true;
+                    }
+                }
+                if !copied {
+                    return Err("The lasso is too small. Trace a larger outline.".into());
+                }
+                Ok(output)
+            }
+        }
+    }
+
+    // Rotation can grow a four-corner crop beyond its original screen frame.
+    // Center it on the same source position and include the full rotated image.
+    fn placement(&self) -> [i64; 4] {
+        let r = self.canvas();
+        let mut size = [r.width, r.height];
+        if let Self::FourCorners(area) = self {
+            size = crate::rotation::Rotation::new(area.angle()).size(size);
+        }
+        let [w, h] = size.map(i64::from);
+        let x = i64::from(r.x) + (i64::from(r.width) - w).div_euclid(2);
+        let y = i64::from(r.y) + (i64::from(r.height) - h).div_euclid(2);
+        [x, y, x + w, y + h]
+    }
+}
+
+/// The output-size menu and final composition must agree even after alignment.
+pub(crate) fn shaped_bounds(regions: &[CaptureRegion]) -> Option<[i64; 4]> {
+    regions.iter().map(CaptureRegion::placement).reduce(
+        |[left, top, right, bottom], [x, y, r, b]| {
+            [left.min(x), top.min(y), right.max(r), bottom.max(b)]
+        },
+    )
+}
+
+pub(crate) fn crop_shaped_regions(
+    image: &RgbaImage,
+    regions: &[CaptureRegion],
+) -> Result<RgbaImage, String> {
+    if regions.is_empty() || regions.len() > 32 {
+        return Err("Choose between 1 and 32 capture regions.".into());
+    }
+    if let [only] = regions {
+        return only.crop(image);
+    }
+    if regions
+        .iter()
+        .all(|r| matches!(r, CaptureRegion::Rectangle(_)))
+    {
+        return crop_regions(
+            image,
+            &regions
+                .iter()
+                .map(CaptureRegion::canvas)
+                .collect::<Vec<_>>(),
+        );
+    }
+    let [left, top, right, bottom] = shaped_bounds(regions).ok_or("No capture regions.")?;
+    let width = u32::try_from(right - left).map_err(|_| "Capture is too wide.")?;
+    let height = u32::try_from(bottom - top).map_err(|_| "Capture is too tall.")?;
+    crate::document::validate_dimensions(width, height)?;
+    let mut output = RgbaImage::new(width, height);
+    for region in regions {
+        let [x, y, ..] = region.placement();
+        let crop = region.crop(image)?;
+        let origin = [(x - left) as u32, (y - top) as u32];
+        // Union coverage. Alpha blending would make overlapping selections
+        // opaque and copying transparent holes would erase a previous region.
+        for (u, v, pixel) in crop.enumerate_pixels() {
+            let dst = output.get_pixel_mut(origin[0] + u, origin[1] + v);
+            if pixel[3] > 0 && pixel[3] >= dst[3] {
+                *dst = *pixel;
+            }
+        }
+    }
+    Ok(output)
+}
+
 /// Preserve selected screen positions in one tight image. Gaps are zero RGBA:
 /// pixels outside the selected regions are never copied into the output.
 pub fn crop_regions(image: &RgbaImage, regions: &[PixelRect]) -> Result<RgbaImage, String> {
@@ -480,6 +610,61 @@ mod tests {
         }
         assert_eq!(image.get_pixel(5, 3)[3], 123);
     }
+    #[test]
+    fn shaped_overlap_keeps_source_alpha_and_clears_unselected_rgb() {
+        let image = RgbaImage::from_pixel(100, 80, Rgba([45, 67, 128, 137]));
+        let ellipse = CaptureRegion::Ellipse(full_rect(100, 80));
+        let rect = CaptureRegion::Rectangle(full_rect(60, 50));
+        let mixed = crop_shaped_regions(&image, &[rect, ellipse]).unwrap();
+        assert_eq!(mixed.get_pixel(50, 40).0, [45, 67, 128, 137]);
+        assert_eq!(mixed.get_pixel(0, 0), image.get_pixel(0, 0));
+        assert_eq!(mixed.get_pixel(99, 79).0, [0; 4]);
+        assert_eq!(
+            CaptureRegion::Ellipse(full_rect(100, 80))
+                .crop(&image)
+                .unwrap()
+                .get_pixel(0, 0)
+                .0,
+            [0; 4]
+        );
+        assert!(
+            CaptureRegion::Lasso(full_rect(100, 80), vec![])
+                .crop(&image)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn aligned_corner_region_expands_composite_at_screen_edge() {
+        let image = RgbaImage::from_pixel(120, 60, Rgba([3, 4, 5, 255]));
+        let area = FourCornerSelection::from_view(
+            [[0., 0.], [60., 0.], [60., 20.], [0., 20.]],
+            [[0., 0.], [60., 20.]],
+            [120., 60.],
+            [120, 60],
+        )
+        .unwrap()
+        .align_edge(1);
+        let output = crop_shaped_regions(
+            &image,
+            &[
+                CaptureRegion::FourCorners(area),
+                CaptureRegion::Rectangle(PixelRect {
+                    x: 100,
+                    y: 0,
+                    width: 20,
+                    height: 20,
+                }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(output.dimensions(), (100, 60));
+        assert_eq!(output.get_pixel(0, 0).0, [3, 4, 5, 255]);
+        assert_eq!(output.get_pixel(0, 59).0, [3, 4, 5, 255]);
+        assert_eq!(output.get_pixel(70, 20).0, [0; 4]);
+        assert_eq!(output.get_pixel(99, 20).0, [3, 4, 5, 255]);
+    }
+
     #[test]
     fn multiple_region_crop_rejects_invalid_or_unbounded_inputs() {
         let image = RgbaImage::new(10, 10);

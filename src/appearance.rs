@@ -555,6 +555,7 @@ fn slider_track<N: egui::emath::Numeric>(
 pub enum Icon {
     Search,
     Keyboard,
+    Mouse,
     Effects,
     Fit,
     FourCorners,
@@ -786,6 +787,15 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
     let r = Rect::from_center_size(center, Vec2::splat(size));
     let point = |x, y| r.min + Vec2::new(x * size, y * size);
     match kind {
+        Icon::Mouse => {
+            p.rect_stroke(
+                Rect::from_min_max(point(0.17, 0.04), point(0.83, 0.96)),
+                size * 0.33,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([point(0.50, 0.22), point(0.50, 0.43)], s);
+        }
         Icon::Keyboard => {
             p.rect_stroke(
                 Rect::from_min_max(point(0., 0.13), point(1., 0.87)),
@@ -1765,7 +1775,7 @@ pub(crate) fn segmented_row<T: PartialEq + Copy>(
     segmented_track(ui, name, value, items, palette(ui.ctx()), true)
 }
 
-fn segmented_track<T: PartialEq + Copy>(
+pub(crate) fn segmented_track<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     name: &str,
     value: &mut T,
