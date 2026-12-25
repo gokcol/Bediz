@@ -1,7 +1,7 @@
 {
   "version": "5.1.0",
   "build": 256,
-  "store_version": "5.1.3.0",
+  "store_version": "5.1.4.0",
   "changes": [
     "Rotate straight, curved, and elbow arrows from Styles or the floating toolbar. Drag the slider or type an exact angle.",
     "Home now sits at the left edge of the toolbar, leaving more room for other controls.",
