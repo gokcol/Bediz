@@ -163,7 +163,7 @@ impl MyImageApp {
                                     .color(palette.ink),
                             );
                             ui.label(
-                                RichText::new("Previously SkyImage and MyImage")
+                                RichText::new("Capture what you see. Show what matters.")
                                     .size(15.)
                                     .color(palette.muted),
                             );

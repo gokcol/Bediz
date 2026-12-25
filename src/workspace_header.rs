@@ -22,27 +22,6 @@ impl MyImageApp {
                     |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(3., 0.);
                         ui.horizontal(|ui| {
-                            let width = ui.available_width();
-                            if width >= 720. {
-                                let (logo, _) = ui
-                                    .allocate_exact_size(Vec2::new(94., 34.), egui::Sense::hover());
-                                ui.painter().image(
-                                    self.app_icon.id(),
-                                    Rect::from_center_size(
-                                        logo.left_center() + Vec2::new(15., 0.),
-                                        Vec2::splat(30.),
-                                    ),
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                                    Color32::WHITE,
-                                );
-                                ui.painter().text(
-                                    logo.left_center() + Vec2::new(34., 0.),
-                                    egui::Align2::LEFT_CENTER,
-                                    crate::branding::NAME,
-                                    appearance::heading(ctx, 18.),
-                                    colors.ink,
-                                );
-                            }
                             for (view, label, icon) in [
                                 (View::Home, "Home", Icon::Home),
                                 (View::Editor, "Editor", Icon::Edit),
@@ -316,6 +295,11 @@ mod tests {
                 WorkspaceStyle::Daylight,
             ] {
                 let header = frame(&mut app, size, vec![]);
+                assert_eq!(
+                    header["Home"].left(),
+                    12.,
+                    "Home starts at the header margin"
+                );
                 assert!(!header.contains_key("Settings"));
                 click(&mut app, "App menu");
                 let menu = frame(&mut app, size, vec![]);
