@@ -353,7 +353,7 @@ impl DesktopIntegration {
     }
 
     /// Keep these keys available while the source app owns keyboard focus.
-    /// Only reserve them after starting auto-scroll, until it is dismissed.
+    /// Only reserve them during auto-scroll or a guided Panorama capture.
     pub fn set_scroll_controls_active(&mut self, active: bool) {
         if self.scroll_controls_active == active {
             return;

@@ -182,6 +182,209 @@ mod tests {
         )
     }
 
+    fn control_rect(frame: &egui::FullOutput, label: &str) -> Option<Rect> {
+        frame
+            .platform_output
+            .accesskit_update
+            .as_ref()?
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                if node.label() != Some(label) {
+                    return None;
+                }
+                let r = node.bounds()?;
+                Some(Rect::from_min_max(
+                    egui::pos2(r.x0 as f32, r.y0 as f32),
+                    egui::pos2(r.x1 as f32, r.y1 as f32),
+                ))
+            })
+    }
+
+    #[test]
+    fn canvas_context_at_bottom_right_flips_scrolls_and_keeps_actions_reachable() {
+        for height in [640., 245.] {
+            let ctx = egui::Context::default();
+            crate::appearance::apply(&ctx);
+            ctx.enable_accesskit();
+            let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(900., height));
+            let (w, h) = (window.width() - 60., height - 60.);
+            let mut document = document();
+            document.image = Arc::new(image::RgbaImage::new(w as u32, h as u32));
+            document.annotations.push(crate::markup_tests::object(
+                AnnotationKind::Arrow,
+                [w - 130., h - 130.],
+                [w - 10., h - 10.],
+            ));
+            let mut history = EditHistory::new(document.edit_state());
+            let mut editor = EditorState::default();
+            let texture = ctx.load_texture(
+                "menu fixture",
+                egui::ColorImage::filled([1, 1], Color32::WHITE),
+                Default::default(),
+            );
+            let mut preview = crate::privacy_preview::PrivacyPreview::default();
+            let mut run = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(window),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            editor.canvas(
+                                ui,
+                                &mut document,
+                                &mut history,
+                                &texture,
+                                &mut preview,
+                                Rect::NOTHING,
+                            );
+                        });
+                    },
+                )
+            };
+            let at = window.right_bottom() - Vec2::splat(66.);
+            run(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                run(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            run(vec![]);
+            let mut menu = run(vec![]);
+            let undo = control_rect(&menu, "Undo").unwrap();
+            assert!(window.contains_rect(undo));
+            assert!(control_rect(&menu, "Transform submenu").is_some());
+            assert!(control_rect(&menu, "Edit text…").is_none());
+            assert!(control_rect(&menu, "Crop").is_none());
+            if height < 300. {
+                let cursor = undo.center() + Vec2::Y * 26.;
+                run(vec![
+                    egui::Event::PointerMoved(cursor),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -600.),
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                for _ in 0..12 {
+                    menu = run(vec![]);
+                }
+                assert!(control_rect(&menu, "Undo").is_none_or(|r| r.bottom() < 0.));
+            }
+            let delete = control_rect(&menu, "Delete selected layers").unwrap();
+            assert!(window.contains_rect(delete), "{delete:?}");
+            if height > 300. {
+                assert!(delete.bottom() <= at.y && delete.right() <= at.x);
+            }
+            let image = control_rect(&menu, "Image submenu").unwrap();
+            run(vec![egui::Event::PointerMoved(image.center())]);
+            run(vec![]);
+            let child = run(vec![]);
+            let crop = control_rect(&child, "Crop").unwrap();
+            assert!(
+                window.contains_rect(crop) && crop.right() < image.left(),
+                "Image {image:?}, Crop {crop:?}"
+            );
+            run(vec![egui::Event::PointerMoved(delete.center())]);
+            run(vec![button(delete.center(), true)]);
+            run(vec![button(delete.center(), false)]);
+            assert!(document.annotations.is_empty());
+            assert!(history.undo(&mut document));
+            assert_eq!(document.annotations.len(), 1);
+        }
+    }
+
+    #[test]
+    fn canvas_context_shows_text_or_pixel_actions_and_respects_locks() {
+        for (pixels, locked) in [(false, false), (false, true), (true, false)] {
+            let ctx = egui::Context::default();
+            crate::appearance::apply(&ctx);
+            ctx.enable_accesskit();
+            let mut editor = EditorState::default();
+            let mut document = document();
+            let mut text =
+                crate::markup_tests::object(AnnotationKind::Text, [10., 10.], [160., 80.]);
+            text.text = "Caption".into();
+            text.layer.locked = locked;
+            document.annotations.push(text);
+            let mut history = EditHistory::new(document.edit_state());
+            if pixels {
+                editor.select_all_image(&mut document, &mut history);
+            }
+            let at = egui::pos2(175., 155.);
+            let mut run = |events| frame(&ctx, &mut editor, &mut document, &mut history, events);
+            run(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                run(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            run(vec![]);
+            let menu = run(vec![]);
+            let nodes = &menu
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes;
+            let enabled = |label: &str| {
+                nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .map(|(_, n)| !n.is_disabled())
+            };
+            assert_eq!(enabled("Edit text…"), (!pixels).then_some(!locked));
+            assert_eq!(
+                enabled("Copy editable annotations"),
+                (!pixels).then_some(true)
+            );
+            assert_eq!(enabled("Copy selected area"), pixels.then_some(true));
+            assert_eq!(enabled("Cut"), pixels.then_some(true));
+            assert_eq!(
+                enabled("Arrange & Layers submenu"),
+                (!pixels).then_some(true)
+            );
+            assert!(!history.can_undo());
+        }
+    }
+
+    #[test]
+    fn canvas_context_uses_clicked_annotation_group_or_pixel_mask_without_editing() {
+        let mut document = document();
+        document.annotations = vec![
+            crate::markup_tests::object(AnnotationKind::Text, [10., 10.], [90., 60.]),
+            crate::markup_tests::object(AnnotationKind::Arrow, [90., 80.], [160., 80.]),
+            crate::markup_tests::object(AnnotationKind::Rectangle, [5., 115.], [45., 130.]),
+        ];
+        document.annotations[0].group_id = Some(2);
+        document.annotations[2].group_id = Some(2);
+        let before = document.edit_state();
+        let mut history = EditHistory::new(before.clone());
+        let mut editor = EditorState::default();
+        let arrow = Point { x: 130., y: 80. };
+        editor.target_canvas_menu(&document, &mut history, Point { x: 5., y: 120. }, 1.);
+        assert_eq!(editor.selected_indices(&document), [0, 2]);
+        editor.target_canvas_menu(&document, &mut history, arrow, 1.);
+        assert_eq!(editor.selected_indices(&document), [1]);
+        editor.set_selection(vec![0, 1, 2], &document);
+        editor.target_canvas_menu(&document, &mut history, arrow, 1.);
+        assert_eq!(editor.selected_indices(&document), [0, 1, 2]);
+        editor.select_all_image(&mut document, &mut history);
+        editor.target_canvas_menu(&document, &mut history, arrow, 1.);
+        assert!(editor.area.is_some() && editor.selected.is_none());
+        assert_eq!(document.edit_state(), before);
+        assert!(!history.can_undo());
+    }
+
     #[test]
     fn canvas_context_layers_select_and_reorder_the_object_at_the_original_click() {
         let ctx = egui::Context::default();
@@ -211,20 +414,7 @@ mod tests {
         );
         let mut preview = crate::privacy_preview::PrivacyPreview::default();
         let control = |output: &egui::FullOutput, label: &str| {
-            output
-                .platform_output
-                .accesskit_update
-                .as_ref()?
-                .nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    (node.label() == Some(label))
-                        .then(|| node.bounds())
-                        .flatten()
-                        .map(|r| {
-                            egui::pos2(((r.x0 + r.x1) * 0.5) as f32, ((r.y0 + r.y1) * 0.5) as f32)
-                        })
-                })
+            control_rect(output, label).map(|rect| rect.center())
         };
         let menu_point = egui::pos2(550., 420.);
 
@@ -249,7 +439,7 @@ mod tests {
                     modifiers: Modifiers::NONE,
                 }]);
             }
-            let root = control(&run(vec![]), "Layers at this point ⏵").unwrap();
+            let root = control(&run(vec![]), "Layers at this point submenu").unwrap();
             run(vec![egui::Event::PointerMoved(root)]);
             let rows = run(vec![]);
             let lower = control(&rows, "Lower artwork").unwrap();
@@ -259,9 +449,13 @@ mod tests {
             assert!(control(&rows, "Hidden artwork").is_none());
             assert!(control(&rows, "Away").is_none());
             let target = if reorder {
-                let order = control(&rows, "Layer order").unwrap();
-                run(vec![egui::Event::PointerMoved(order)]);
-                control(&run(vec![]), "Bring to front").unwrap()
+                // Order actions are inline, even when a locked layer covers the target.
+                let bring = control(&rows, "Bring to front").unwrap();
+                assert!(
+                    (bring.y - lower.y).abs() < 1.,
+                    "Order {bring:?}, layer {lower:?}"
+                );
+                bring
             } else {
                 lower
             };

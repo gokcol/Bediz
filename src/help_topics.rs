@@ -63,7 +63,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Frame the shot",
-                "Click Capture Now. Drag a region or click a highlighted window. In Region mode, drag the edges or corners to refine it. The 4× magnifier appears as you aim or adjust the region and hides when you release.",
+                "Click Capture Now. Drag a region or click a highlighted window. In Region mode, drag the edges or corners to refine it. The 4× magnifier appears as you aim or adjust the region and hides when you release. Drag the dotted handle to move the toolbar. Double-click the handle to let Bediz position it again.",
             ),
             step(
                 "Shape a region",
@@ -138,6 +138,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Select a region or window",
                 "In Region or Window mode, frame the content and leave the selection open. For a PDF, enable continuous scrolling in your PDF viewer.",
             ),
+            step(
+                "Keep a header or footer",
+                "In Scroll Capture, use Single direction for a rectangular region. Under Keep headers and footers, choose Mark visually. Drag from the first moving row to the last. Check the shaded header and footer, then choose Apply. Bediz includes each shaded strip once.",
+            ),
             #[cfg(not(mac_app_store))]
             step(
                 "Let Bediz scroll",
@@ -163,12 +167,16 @@ pub(super) const LESSONS: &[Lesson] = &[
     },
     Lesson {
         chapter: Capture,
-        title: "Capture a wide panorama",
+        title: "Scroll horizontally",
         overview: "Stitch a horizontally scrolling spreadsheet, diagram, or timeline into one image.",
         steps: &[
             step(
                 "Frame the content",
                 "Select a rectangular region or window, then open Scroll Capture beside Capture.",
+            ),
+            step(
+                "Mark fixed columns",
+                "For a region, use Single direction. Choose a horizontal direction and select Mark visually under Keep side columns. Draw around the moving columns or pull the handles inward from the left and right. Choose Apply when the pinned columns are shaded.",
             ),
             #[cfg(not(mac_app_store))]
             step(
@@ -193,6 +201,41 @@ pub(super) const LESSONS: &[Lesson] = &[
         } else {
             "For a spreadsheet, include the column letters or filled cells. On Mac, granting Bediz Accessibility access in System Settings lets it use the selected app’s scrollbar when available."
         }),
+        show_shortcut: false,
+    },
+    Lesson {
+        chapter: Capture,
+        title: "Capture a spreadsheet with Panorama",
+        overview: "Combine a wide, tall area into one full-resolution image.",
+        steps: &[
+            step(
+                "Start at the upper left",
+                "In Region mode, draw a rectangle around the cells. Include useful labels and keep scrollbars and the ribbon outside. Open Scroll Capture and choose Panorama to extend your selection both across and down.",
+            ),
+            step(
+                "Keep frozen rows and columns",
+                "If the sheet has frozen panes, choose Mark visually and draw around the cells that move. Check all four shaded edges, then choose Apply. Fine-tune lets you adjust each edge in pixels. Uncheck the option to ignore the marks.",
+            ),
+            step(
+                "Set the right edge",
+                if cfg!(mac_app_store) {
+                    "Choose Start panorama and scroll right in small steps. Choose Set right edge when the last column you want is visible."
+                } else {
+                    "Choose Start panorama. Auto scrolls right for you. In Manual, scroll right in small steps. Choose Set right edge when the last column you want is visible."
+                },
+            ),
+            step(
+                "Follow the preview",
+                "The width is now fixed. The arrow points down, then back across the sheet. In Manual, follow each arrow and keep at least half of the previous area visible.",
+            ),
+            step(
+                "Finish at the last row",
+                "Choose Finish when the last row you want is visible. Bediz stops extending the height. In Manual, follow any remaining sideways arrow to complete the last pass. The image saves when the full rectangle is covered.",
+            ),
+        ],
+        tip: Some(
+            "Repeated or blank cells can be hard to match. Include distinct values or row and column headings, and keep the sheet at the same zoom.",
+        ),
         show_shortcut: false,
     },
     Lesson {
@@ -341,7 +384,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Select all annotations",
-                "Press Command+Shift+A on Mac or Ctrl+Shift+A on Windows to select every annotation on the canvas. Leave out Shift to select the whole image.",
+                "Press Command+Shift+A on Mac or Ctrl+Shift+A on Windows to select every annotation on the canvas. You can also right-click and choose Select → Select all annotations. Leave out Shift to select the whole image.",
             ),
             step(
                 "Drag a pixel selection",
@@ -376,11 +419,11 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Find a covered object",
-                "Right-click its location on the canvas and open Layers at this point. Choose the layer you want even when another object covers it.",
+                "Right-click where objects overlap and open Layers at this point. Choose a layer by name or use the arrows beside it to change its order.",
             ),
             step(
                 "Change the stack order",
-                "Open the selected object’s Layer order icon. Move backward or forward shifts it by one position. Send to back or Bring to front moves it to an end of the stack.",
+                "Right-click an object and open Arrange & Layers, or use the Layer order icon on the selected object. Move backward or forward shifts it by one position. Send to back or Bring to front moves it to an end of the stack.",
             ),
             step(
                 "Group related objects",
@@ -746,7 +789,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Filter the strip",
-                "Use the icons beside Refresh to show images, videos, albums, or favorites. Choose All to see everything again. Changing filters clears the strip selection and keeps the original order.",
+                "Use the icons beside Refresh to show images, videos, albums, or favorites. Choose All to see everything again. Press Esc in the strip to clear your selection and keep the current file open. Changing filters also clears the selection.",
             ),
             step(
                 "Take a Quick Peek",

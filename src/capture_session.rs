@@ -1,5 +1,7 @@
 use super::*;
-use crate::scroll_capture::{ScrollDirection, ScrollSpeed, transpose};
+use crate::scroll_capture::{
+    FixedBands, FixedEdges, GridConfig, GridProgress, ScrollDirection, ScrollSpeed, transpose,
+};
 use crate::{capture::CaptureMode, capture_magnifier::CAPTURE_ACCENT, scroll_capture::Stitcher};
 
 #[path = "four_corner_capture.rs"]
@@ -8,6 +10,9 @@ use four_corner_capture::FourCorners;
 #[path = "capture_shapes.rs"]
 mod capture_shapes;
 use capture_shapes::Kind;
+#[path = "capture_toolbar.rs"]
+mod capture_toolbar;
+pub(super) use capture_toolbar::CaptureToolbar;
 #[path = "scroll_controls.rs"]
 mod scroll_controls;
 pub(super) use capture_shapes::ShapeDraft;
@@ -99,10 +104,11 @@ fn paint_capture_crosshair(painter: &egui::Painter, bounds: Rect, pointer: Pos2)
 fn paint_capture_hint(
     painter: &egui::Painter,
     bounds: Rect,
-    controls: Rect,
     hint: &str,
     near: Option<Pos2>,
-    loupe: Option<Rect>,
+    occupied: &[Rect],
+    regions: &[Rect],
+    essential: bool,
 ) {
     let available = bounds.shrink(8.);
     let galley = painter.layout(
@@ -122,16 +128,20 @@ fn paint_capture_hint(
                 .map(|offset| Rect::from_min_size(p + offset, size))
                 .find(|rect| {
                     available.contains_rect(*rect)
-                        && !controls.intersects(*rect)
-                        && loupe.is_none_or(|other| !other.expand(4.).intersects(*rect))
+                        && occupied.iter().all(|r| !r.expand(4.).intersects(*rect))
+                        && regions.iter().all(|r| !r.expand(8.).intersects(*rect))
                 })
         })
-        .unwrap_or_else(|| {
-            Rect::from_min_size(
-                Pos2::new(available.center().x - size.x * 0.5, available.top() + 8.),
-                size,
-            )
+        .or_else(|| {
+            let ideal = Pos2::new(available.center().x - size.x * 0.5, available.top() + 8.);
+            capture_toolbar::free_rect(available, size, ideal, &[occupied, regions].concat(), 10.)
+                .or_else(|| {
+                    essential
+                        .then(|| capture_toolbar::free_rect(available, size, ideal, occupied, 6.))
+                        .flatten()
+                })
         });
+    let Some(rect) = rect else { return };
     painter.rect_filled(rect, 8, appearance::palette(painter.ctx()).navy);
     painter.galley(rect.min + Vec2::new(10., 5.), galley, Color32::WHITE);
 }
@@ -700,6 +710,7 @@ impl SelectionSession {
                     reveal_time: None,
                     shade_started_at: None,
                     drag: Default::default(),
+                    toolbar: Default::default(),
                     multi: Default::default(),
                     region_shape: Default::default(),
                     window_id: None,
@@ -754,13 +765,17 @@ enum SelectionAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ScrollMode {
     Vertical,
-    Panorama,
+    Horizontal,
+    Grid(GridConfig),
 }
 
 impl ScrollMode {
     fn guidance(self, whole_window: bool) -> &'static str {
         match self {
-            Self::Panorama => {
+            Self::Grid(_) => {
+                "Follow the arrow in small steps. Keep at least half the view visible."
+            }
+            Self::Horizontal => {
                 "Pan left or right along the same rows. Keep about half the view visible."
             }
             Self::Vertical if whole_window => "Scroll each pane down in turn. Done combines them.",
@@ -770,14 +785,16 @@ impl ScrollMode {
 
     fn minimum_size(self) -> (u32, u32) {
         match self {
+            Self::Grid(_) => (96, 96),
             Self::Vertical => (32, 48),
-            Self::Panorama => (48, 32),
+            Self::Horizontal => (48, 32),
         }
     }
 
     fn stitcher(self, image: image::RgbaImage, whole_window: bool) -> Stitcher {
         match self {
-            Self::Panorama => Stitcher::panorama(image, whole_window),
+            Self::Grid(config) => Stitcher::grid(image, config),
+            Self::Horizontal => Stitcher::panorama(image, whole_window),
             Self::Vertical if whole_window => Stitcher::window(image),
             Self::Vertical => Stitcher::region(image),
         }
@@ -800,6 +817,7 @@ pub(super) struct WindowScrollArea {
 
 pub(super) struct ScrollSession {
     pub mode: ScrollMode,
+    grid_progress: Option<GridProgress>,
     display: DisplayInfo,
     rect: selection::PixelRect,
     capture_size: (u32, u32),
@@ -990,9 +1008,23 @@ impl MyImageApp {
     ) -> Option<SelectionAction> {
         let menu_was_open = selection.scroll_setup.is_some() || egui::Popup::is_any_open(ctx);
         let setup_was_open = selection.video_panel.is_some();
-        if ctx.input(|i| i.viewport().close_requested())
-            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return Some(SelectionAction::Cancel);
+        }
+        // Edit the interior on the frozen display without dispatching clicks
+        // to the outer selection, capture-on-release, or the window picker.
+        if let Some(setup) = &mut selection.scroll_setup
+            && let Some(rect) = selection.drag.bounds()
+            && setup.mark_edges(
+                ctx,
+                selection.texture.id(),
+                rect.intersect(ctx.content_rect()),
+                &self.settings.capture_theme.look(),
+            )
         {
+            return None;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return Some(SelectionAction::Cancel);
         }
         // A discarded layout pass is still part of this hidden frame.
@@ -1092,31 +1124,48 @@ impl MyImageApp {
         let mut accepted_regions = Vec::new();
         let mut window = None;
         // Place the controller before the canvas so its hit region takes priority.
-        let area = egui::Area::new(egui::Id::new((
-            "capture-now-controls",
-            selection.display.id,
-        )))
-        .order(egui::Order::Foreground);
-        let toolbar_anchor = selection.drag.bounds().filter(|_| !selection.drag.active);
-        let area = if let Some(rect) = toolbar_anchor {
-            area.fixed_pos(controls_position(
-                ctx.content_rect(),
-                rect,
-                ctx.data(|data| data.get_temp::<Vec2>(egui::Id::new("capture-toolbar-size")))
-                    .unwrap_or(Vec2::new(470., 46.)),
-            ))
+        let editing =
+            selection.drag.active || selection.active_shape().is_some_and(ShapeDraft::editing);
+        let bar_id = egui::Id::new(("capture-now-controls", selection.display.id));
+        let moving_bar = selection.toolbar.handle_input(
+            ctx,
+            bar_id,
+            &selection_events,
+            !placing_overlay && !editing && !menu_was_open && !setup_was_open,
+        );
+        // A chosen recording window has an outline but no RegionDrag. Use
+        // the same display coordinates for toolbar placement and painting.
+        let toolbar_regions: Vec<_> = if mode == CaptureMode::Video {
+            let bounds = ctx.content_rect();
+            selection
+                .windows
+                .iter()
+                .filter(|w| match old_target {
+                    video_session::VideoTarget::Window => Some(w.id) == video_windows.single,
+                    video_session::VideoTarget::MultipleWindows => video_windows.contains(w.id),
+                    video_session::VideoTarget::FullScreen => false,
+                })
+                .map(|w| overlay_window_rect(&selection.display, bounds, w).intersect(bounds))
+                .filter(|rect| rect.is_positive())
+                .collect()
         } else {
-            area.anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0., -24.))
+            selection.multi.preview(&selection.drag)
         };
+        let area = selection
+            .toolbar
+            .area(ctx, bar_id, selection.drag.bounds(), &toolbar_regions);
         let bar = area
             .show(ctx, |ui| {
+                if editing {
+                    ui.set_invisible();
+                }
                 ui.push_id(selection.display.id, |ui| {
                     let look = self.settings.capture_theme.look();
                     egui::Frame::new()
                         .fill(look.palette.paper)
                         .stroke(egui::Stroke::new(1., look.palette.border))
                         .corner_radius(10)
-                        .inner_margin(8)
+                        .inner_margin(egui::Margin::symmetric(6, 8))
                         .shadow(egui::Shadow {
                             offset: [0, 6],
                             blur: 18,
@@ -1125,10 +1174,12 @@ impl MyImageApp {
                         })
                         .show(ui, |ui| {
                             crate::capture_panel::apply_look(ui, &look);
-                            ui.spacing_mut().item_spacing.x = 5.;
+                            ui.spacing_mut().item_spacing.x =
+                                if mode == CaptureMode::Video { 3. } else { 5. };
                             ui.spacing_mut().interact_size.y = 30.;
                             ui.set_max_width((ctx.content_rect().width() - 48.).max(240.));
                             ui.horizontal_wrapped(|ui| {
+                                selection.toolbar.grip(ui, bar_id, look.palette.ink);
                                 if mode != CaptureMode::Video {
                                     let mode_menu = ui.button("     ▾");
                                     egui::Popup::menu(&mode_menu)
@@ -1357,6 +1408,22 @@ impl MyImageApp {
                                                 &look,
                                                 &mut selection.scroll_setup,
                                                 self.settings.scroll_speed,
+                                                mode == CaptureMode::Region,
+                                                selection.drag.bounds().and_then(|r| {
+                                                    let bounds = ctx.content_rect();
+                                                    selection::selection_to_pixels(
+                                                        [
+                                                            r.left() - bounds.left(),
+                                                            r.top() - bounds.top(),
+                                                        ],
+                                                        [
+                                                            r.right() - bounds.left(),
+                                                            r.bottom() - bounds.top(),
+                                                        ],
+                                                        [bounds.width(), bounds.height()],
+                                                        image_size,
+                                                    )
+                                                }),
                                             );
                                             button.hover_hint("Scroll Capture");
                                         },
@@ -1436,7 +1503,12 @@ impl MyImageApp {
             })
             .response
             .rect;
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new("capture-toolbar-size"), bar.size()));
+        let bar = if editing {
+            Rect::NOTHING
+        } else {
+            selection.toolbar.record(ctx, bar);
+            bar
+        };
         if mode != old_mode {
             if old_mode == CaptureMode::Region && mode == CaptureMode::MultiRegion {
                 selection
@@ -1488,8 +1560,10 @@ impl MyImageApp {
             video_windows.open_picker(selection.video_target);
             selection.video_panel = Some(video_session::VideoPanel::WindowPicker);
         }
-        let menu_interaction =
-            menu_was_open || selection.scroll_setup.is_some() || egui::Popup::is_any_open(ctx);
+        let menu_interaction = moving_bar
+            || menu_was_open
+            || selection.scroll_setup.is_some()
+            || egui::Popup::is_any_open(ctx);
         let menu_interaction = {
             if mode == CaptureMode::Video && !placing_overlay && !cancel {
                 destination_changed |= video_session::show_video_panel(
@@ -1545,22 +1619,7 @@ impl MyImageApp {
                         }),
                     );
                 }
-                let window_rect = |w: &capture::WindowInfo| {
-                    Rect::from_min_size(
-                        bounds.min
-                            + Vec2::new(
-                                (w.x - selection.display.x) as f32 / selection.display.width as f32
-                                    * bounds.width(),
-                                (w.y - selection.display.y) as f32
-                                    / selection.display.height as f32
-                                    * bounds.height(),
-                            ),
-                        Vec2::new(
-                            w.width as f32 / selection.display.width as f32 * bounds.width(),
-                            w.height as f32 / selection.display.height as f32 * bounds.height(),
-                        ),
-                    )
-                };
+                let window_rect = |w: &capture::WindowInfo| overlay_window_rect(&selection.display, bounds, w);
                 #[cfg(target_os = "macos")]
                 let video_mode = mode == CaptureMode::Video;
                 #[cfg(target_os = "macos")]
@@ -1718,6 +1777,10 @@ impl MyImageApp {
                 );
                 let shade = Color32::from_black_alpha(shade_alpha);
                 let guide_pointer = pointer.filter(|p| !bar.contains(*p));
+                let mut occupied = Vec::new();
+                if bar.is_positive() {
+                    occupied.push(bar);
+                }
                 let preview=capture_shapes::Preview{painter,bounds,texture:selection.texture.id(),size:image_size,pointer:guide_pointer};
                 if mode==CaptureMode::Region && selection.region_shape.kind!=Kind::Rectangle && let Some(rect)=chosen {
                     painter.rect_filled(bounds,0,shade);
@@ -1778,6 +1841,9 @@ impl MyImageApp {
                         painter.circle_filled(p, 4., Color32::WHITE);
                         painter.circle_stroke(p, 4., Stroke::new(1., appearance::palette(ui.ctx()).accent));
                     }
+                    if let Some(setup) = &selection.scroll_setup {
+                        setup.paint_guides(painter, rect);
+                    }
                     let label = if target_mode == CaptureMode::FullScreen {
                         format!("Full display · {} × {} px", selection.image.width(), selection.image.height())
                     } else if target_mode == CaptureMode::Window || chosen.is_none() {
@@ -1796,18 +1862,24 @@ impl MyImageApp {
                         )
                         .map_or_else(String::new, |r| format!("{} × {} px", r.width, r.height))
                     };
-                    let label_rect = Rect::from_min_size(
-                        Pos2::new(rect.left().max(8.), (rect.top() - 31.).max(8.)),
-                        Vec2::new(300_f32.min(bounds.width() - 16.), 26.),
-                    );
-                    painter.rect_filled(label_rect, 5, appearance::palette(ui.ctx()).navy);
-                    painter.with_clip_rect(label_rect.shrink(5.)).text(
-                        label_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(12.),
-                        Color32::WHITE,
-                    );
+                    let text = painter.layout_no_wrap(label, egui::FontId::proportional(12.), Color32::WHITE);
+                    let size = Vec2::new((text.size().x + 22.).min(300.), 26.);
+                    let ideal = rect.min - Vec2::new(0., size.y + 12.);
+                    let avoid = [rect, bar];
+                    let available = bounds.shrink(8.);
+                    if let Some(label_rect) = capture_toolbar::free_rect(available, size, ideal, &avoid, 10.)
+                        .or_else(|| {
+                            // Keep dimensions visible on full-screen selections, inset from the handles.
+                            capture_toolbar::free_rect(available, size, rect.min + Vec2::splat(18.), &occupied, 6.)
+                        })
+                    {
+                        painter.rect_filled(label_rect, 5, appearance::palette(ui.ctx()).navy);
+                        painter.with_clip_rect(label_rect.shrink(5.)).galley(
+                            label_rect.left_center() + Vec2::new(11., -text.size().y / 2.),
+                            text, Color32::WHITE,
+                        );
+                        occupied.push(label_rect);
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 if video_mode && !multi_video && !placing_overlay
@@ -1895,7 +1967,17 @@ impl MyImageApp {
                 };
                 let near = (mode != CaptureMode::Video && !has_selection && !selection.drag.active)
                     .then_some(guide_pointer).flatten();
-                paint_capture_hint(painter, bounds, bar, hint, near, loupe);
+                let adjusting = selection.drag.active || selection.active_shape().is_some_and(ShapeDraft::editing);
+                if editing != adjusting {
+                    ctx.request_repaint();
+                }
+                if !adjusting && !moving_bar {
+                    occupied.extend(loupe);
+                    let regions = if mode == CaptureMode::Video { toolbar_regions } else { selection.multi.preview(&selection.drag) };
+                    let essential = unfinished.is_some() || mode == CaptureMode::Video
+                        || selection.active_shape().is_some_and(|shape| !shape.ready(bounds, image_size));
+                    paint_capture_hint(painter, bounds, hint, near, &occupied, &regions, essential);
+                }
                 if confirm && !multi_video && !placing_overlay && !selection.drag.active {
                     if mode==CaptureMode::Region && selection.region_shape.kind!=Kind::Rectangle {
                         if let Some(region)=chosen.and_then(|rect|selection.region_shape.output(rect,bounds,image_size)){
@@ -2052,8 +2134,17 @@ impl MyImageApp {
         plan: ScrollPlan,
     ) {
         let mode = plan.mode();
+        let edges = plan.edges((rect.width, rect.height));
+        if let ScrollMode::Grid(config) = mode
+            && let Err(message) = config.validate((rect.width, rect.height))
+        {
+            self.error = Some(message.into());
+            self.restore_window(ctx, false);
+            return;
+        }
         let (min_width, min_height) = mode.minimum_size();
-        if rect.width < min_width || rect.height < min_height {
+        let (body_w, body_h) = edges.body((rect.width, rect.height));
+        if body_w < min_width || body_h < min_height {
             self.error = Some(format!(
                 "Select a scrolling area at least {min_width} × {min_height} pixels."
             ));
@@ -2073,6 +2164,14 @@ impl MyImageApp {
                     selection.image.dimensions(),
                     rect,
                 );
+                let target = scroll_body_bounds(
+                    bounds,
+                    (rect.width, rect.height),
+                    match mode {
+                        ScrollMode::Grid(config) => config.edges,
+                        _ => edges,
+                    },
+                );
                 let pan_signals = (!self.demo)
                     .then(|| {
                         let window = selection
@@ -2083,24 +2182,28 @@ impl MyImageApp {
                                     Pos2::new(w.x as f32, w.y as f32),
                                     Vec2::new(w.width as f32, w.height as f32),
                                 )
-                                .contains(bounds.center())
+                                .contains(target.center())
                             })
                             .map(|w| w.id);
                         crate::capture_window::panorama::Signals::start(
                             window,
-                            bounds,
-                            mode == ScrollMode::Panorama,
+                            target,
+                            mode != ScrollMode::Vertical,
                             false,
                         )
                     })
                     .flatten();
+                let (image, bands) = edges.split(image);
+                let mut stitcher = mode.stitcher(image, false);
+                stitcher.bands = bands;
                 let mut session = ScrollSession {
                     mode,
+                    grid_progress: stitcher.grid_progress(),
                     capture_size: selection.image.dimensions(),
                     display: selection.display,
                     rect,
                     captured_at: selection.captured_at,
-                    stitcher: Some(mode.stitcher(image, false)),
+                    stitcher: Some(stitcher),
                     message: mode.guidance(false).into(),
                     texture: None,
                     placement_frames: 0,
@@ -2122,6 +2225,13 @@ impl MyImageApp {
                     next_capture: std::time::Instant::now() + Duration::from_millis(100),
                 };
                 session.choose_pan_direction(plan.direction());
+                // The selection uses a crop of a full display. Sample the
+                // live region after the overlay goes away, just as Restart
+                // does, so both ends of a sweep share a pixel origin even
+                // when Retina selection bounds fall between points.
+                if !self.demo && matches!(mode, ScrollMode::Grid(_)) {
+                    session.reset_requested = true;
+                }
                 self.scroll_session = Some(session);
                 self.restore_frames_left = 0;
                 self.hidden.store(true, Ordering::Relaxed);
@@ -2155,8 +2265,15 @@ impl MyImageApp {
             height: size.1,
         });
         let mode = area.plan.mode();
+        let edges = area.plan.edges((rect.width, rect.height));
+        if matches!(mode, ScrollMode::Grid(_)) {
+            self.error = Some("Choose a rectangular region for Panorama.".into());
+            self.restore_window(ctx, false);
+            return;
+        }
         let (min_width, min_height) = mode.minimum_size();
-        if rect.width < min_width || rect.height < min_height {
+        let (body_w, body_h) = edges.body((rect.width, rect.height));
+        if body_w < min_width || body_h < min_height {
             self.error = Some(format!(
                 "Select a scrolling area at least {min_width} × {min_height} pixels."
             ));
@@ -2183,19 +2300,24 @@ impl MyImageApp {
                 );
                 crate::capture_window::panorama::Signals::start(
                     Some(id),
-                    area.bounds.intersect(screen),
-                    mode == ScrollMode::Panorama,
-                    window_crop.is_none(),
+                    scroll_body_bounds(area.bounds, (rect.width, rect.height), edges)
+                        .intersect(screen),
+                    mode == ScrollMode::Horizontal,
+                    window_crop.is_none() && edges == FixedEdges::default(),
                 )
             })
             .flatten();
+        let (pixels, bands) = edges.split(pixels);
+        let mut stitcher = mode.stitcher(pixels, window_crop.is_none() && bands.is_none());
+        stitcher.bands = bands;
         let mut session = ScrollSession {
             mode,
+            grid_progress: None,
             display,
             rect,
             capture_size: size,
             captured_at: at,
-            stitcher: Some(mode.stitcher(pixels, window_crop.is_none())),
+            stitcher: Some(stitcher),
             message: mode.guidance(window_crop.is_none()).into(),
             texture: None,
             placement_frames: 0,
@@ -2249,11 +2371,9 @@ impl MyImageApp {
                 ctx.request_repaint();
                 return;
             }
-            if session
-                .stitcher
-                .as_ref()
-                .is_some_and(|s| s.sections == 1 && s.needs_overlap())
-            {
+            if session.stitcher.as_ref().is_some_and(|s| {
+                s.sections == 1 && s.needs_overlap() && s.grid_progress().is_none()
+            }) {
                 session.paused = true;
                 session.message = if session.speed == ScrollSpeed::Fast {
                     "No overlap. Restart from the current view or choose Done."
@@ -2276,31 +2396,34 @@ impl MyImageApp {
         let mode = session.mode;
         let final_sample = session.finish_requested;
         let reset = std::mem::take(&mut session.reset_requested);
-        if mode == ScrollMode::Vertical && !session.paused && !final_sample {
-            if reset {
-                session.vertical_auto_track = false;
-            } else if session.auto_pan.is_none()
+        let bands = stitcher.bands.take();
+        let whole_window = window_id.is_some() && window_crop.is_none() && bands.is_none();
+        let edges = bands.as_ref().map_or_else(FixedEdges::default, |b| b.edges);
+        let moving = match mode {
+            ScrollMode::Grid(c) => c.edges,
+            _ => edges,
+        };
+        let (body_w, body_h) = moving.body((rect.width, rect.height));
+        if reset {
+            session.vertical_auto_track = false;
+        } else if mode == ScrollMode::Vertical && !session.paused && !final_sample {
+            if session.auto_pan.is_none()
                 && session.vertical_auto_track
                 && session.one_way != Some(-1)
                 && stitcher.sections == 1
             {
-                stitcher = mode.stitcher(
-                    transpose(&stitcher.image),
-                    window_id.is_some() && window_crop.is_none(),
-                );
+                stitcher = mode.stitcher(transpose(&stitcher.image), whole_window);
                 session.vertical_auto_track = false;
             } else if session.auto_pan.is_some()
                 && !session.vertical_auto_track
                 && stitcher.sections == 1
             {
-                stitcher = Stitcher::panorama(
-                    transpose(&stitcher.image),
-                    window_id.is_some() && window_crop.is_none(),
-                );
+                stitcher = Stitcher::panorama(transpose(&stitcher.image), whole_window);
                 session.vertical_auto_track = true;
             }
         }
         stitcher.speed = session.speed;
+        stitcher.bands = bands;
         stitcher.one_way = session.one_way;
         let vertical_auto_track = session.vertical_auto_track;
         let sampler = session
@@ -2329,9 +2452,9 @@ impl MyImageApp {
                     .as_ref()
                     .map(crate::capture_window::panorama::Signals::stepper);
                 let length = if direction.horizontal() {
-                    session.bounds.width()
+                    session.bounds.width() * (body_w as f32 / rect.width as f32)
                 } else {
-                    session.bounds.height()
+                    session.bounds.height() * (body_h as f32 / rect.height as f32)
                 };
                 let points = session.speed.points(length);
                 (direction, stop, stepper, points)
@@ -2340,8 +2463,19 @@ impl MyImageApp {
         session.demo_offset += 1;
         let demo_steps = session.demo_offset.div_ceil(2);
         let (demo_x, demo_y) = match mode {
+            ScrollMode::Grid(_) => {
+                let progress = stitcher.grid_progress().unwrap();
+                let (x, y) = progress.origin;
+                let step = body_w / 3;
+                match progress.direction {
+                    Some(ScrollDirection::Right) => (x.max(0) as u32 + step, y),
+                    Some(ScrollDirection::Left) => ((x.max(0) as u32).saturating_sub(step), y),
+                    Some(ScrollDirection::Down) => (x.max(0) as u32, y + body_h / 3),
+                    _ => (x.max(0) as u32, y),
+                }
+            }
             ScrollMode::Vertical => (0, demo_steps * rect.height / 3),
-            ScrollMode::Panorama => (demo_steps * rect.width / 3, 0),
+            ScrollMode::Horizontal => (demo_steps * rect.width / 3, 0),
         };
         let generation = self.generation;
         self.busy = true;
@@ -2352,7 +2486,7 @@ impl MyImageApp {
         let tx = self.work_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let sample_frame = || -> Result<_, String> {
+            let capture_frame = |original: bool| -> Result<_, String> {
                 let image = if let Some(id) = window_id {
                     let image = if demo {
                         image::RgbaImage::from_fn(capture_size.0, capture_size.1, |x, y| {
@@ -2374,21 +2508,60 @@ impl MyImageApp {
                     }
                 } else if demo {
                     image::RgbaImage::from_fn(rect.width, rect.height, |x, y| {
-                        demo_scroll_pixel(rect.x + x + demo_x, rect.y + y + demo_y)
+                        let (dx, dy) = match mode {
+                            ScrollMode::Grid(c) => (
+                                if x < c.edges.left || x >= rect.width - c.edges.right {
+                                    0
+                                } else {
+                                    demo_x
+                                },
+                                if y < c.edges.top || y >= rect.height - c.edges.bottom {
+                                    0
+                                } else {
+                                    demo_y
+                                },
+                            ),
+                            _ => (demo_x, demo_y),
+                        };
+                        demo_scroll_pixel(rect.x + x + dx, rect.y + y + dy)
                     })
                 } else {
                     capture::capture_scroll_region(display.id, capture_size, rect)?
                 };
+                let image = if original { image } else { edges.crop(image) };
                 if vertical_auto_track {
                     return Ok(transpose(&image));
                 }
                 Ok(image)
             };
+            let stop_pan = auto_pan.as_ref().map(|(_, stop, _, _)| stop.clone());
+            let sample_frame = |original| {
+                let image = capture_frame(original)?;
+                if let ScrollMode::Grid(config) = mode {
+                    return config.clear_view(
+                        image,
+                        stop_pan.is_none(),
+                        || capture_frame(original),
+                        std::thread::sleep,
+                        || {
+                            stop_pan
+                                .as_ref()
+                                .is_some_and(|stop| stop.load(Ordering::Acquire))
+                        },
+                    );
+                }
+                Ok(Some(image))
+            };
             if let Some((direction, stop, stepper, points)) = auto_pan {
                 let result = stitcher.auto_step(
                     direction,
                     &stop,
-                    || Ok((sample_frame()?, pan_sample())),
+                    || {
+                        let image = sample_frame(false)?.ok_or_else(|| {
+                            "Wait for the page to stop moving, then Resume.".to_string()
+                        })?;
+                        Ok((image, pan_sample()))
+                    },
                     |retry| {
                         let stepper = stepper
                             .as_ref()
@@ -2406,18 +2579,25 @@ impl MyImageApp {
                 crate::runtime::wake_root(&ctx);
                 return;
             }
-            let mut reset = reset;
+            let mut needs_reset = reset;
             let mut observe = || {
-                sample_frame().and_then(|image| {
+                sample_frame(needs_reset).and_then(|image| {
+                    let Some(image) = image else {
+                        if needs_reset || final_sample {
+                            return Err("Wait for the page to stop moving, then Resume.".into());
+                        }
+                        return Ok(false);
+                    };
                     if vertical_auto_track {
                         return stitcher.observe(image, pan_sample());
                     }
-                    if std::mem::take(&mut reset) {
-                        stitcher =
-                            mode.stitcher(image, window_id.is_some() && window_crop.is_none());
+                    if std::mem::take(&mut needs_reset) {
+                        let (image, bands) = edges.split(image);
+                        stitcher = mode.stitcher(image, whole_window);
+                        stitcher.bands = bands;
                         stitcher.reset_pan_anchor(pan_sample());
                         Ok(true)
-                    } else if mode == ScrollMode::Panorama {
+                    } else if mode == ScrollMode::Horizontal {
                         stitcher.observe(image, pan_sample())
                     } else {
                         stitcher.observe_window(image)
@@ -2445,15 +2625,42 @@ impl MyImageApp {
         let Some(session) = &mut self.scroll_session else {
             return;
         };
+        if session.grid_progress.is_some()
+            && !session.grid_complete()
+            && !session.last_pass()
+            && !session.single_frame_warning
+            && (session.setting_width()
+                || session.stitcher.as_ref().is_some_and(|s| s.sections > 1))
+        {
+            let Some(mut stitcher) = session.stitcher.take() else {
+                return;
+            };
+            stitcher.mark_grid_edge();
+            session.sync_direction(&stitcher);
+            session.stitcher = Some(stitcher);
+            session.texture = None;
+            session.finish_requested = false;
+            if !session.grid_complete() {
+                session.paused = false;
+                session.message = session.guidance().into();
+                session.next_capture = std::time::Instant::now() + session.sample_interval();
+                ctx.request_repaint();
+                return;
+            }
+        }
         let Some(stitcher) = &session.stitcher else {
             return;
         };
-        if stitcher.sections == 1 && !session.single_frame_warning {
+        if (stitcher.sections == 1 || session.grid_progress.is_some_and(|p| p.direction.is_some()))
+            && !session.single_frame_warning
+        {
             session.single_frame_warning = true;
             session.finish_requested = false;
             session.paused = true;
             session.message = match session.mode {
-                ScrollMode::Panorama => "No extra width was captured. Resume and pan sideways, or keep the visible area. For spreadsheets, select the column letters or filled cells.",
+                ScrollMode::Grid(_) if stitcher.sections > 1 => "Last pass incomplete. Resume to fill it, or choose Keep to save only complete rows.",
+                ScrollMode::Grid(_) => "Only the first view was captured. Resume or keep it.",
+                ScrollMode::Horizontal => "No extra width was captured. Resume and pan sideways, or keep the visible area. For spreadsheets, select the column letters or filled cells.",
                 ScrollMode::Vertical => "No additional sections were captured. For a PDF, use continuous scrolling and move down in small steps. Resume to try again, or keep only the visible area.",
             }.into();
             return;
@@ -2463,10 +2670,23 @@ impl MyImageApp {
         };
         session.close(ctx);
         self.generation += 1;
-        if let Some(stitcher) = session.stitcher {
-            let image = stitcher.image;
+        if let Some(mut stitcher) = session.stitcher {
+            let bands = stitcher.bands.take();
+            let image = stitcher.into_scroll_image();
             let image = if session.vertical_auto_track {
                 transpose(&image)
+            } else {
+                image
+            };
+            let image = if let Some(bands) = bands {
+                match bands.compose(image) {
+                    Ok(image) => image,
+                    Err(error) => {
+                        self.error = Some(error);
+                        self.restore_window(ctx, session.return_hidden);
+                        return;
+                    }
+                }
             } else {
                 image
             };
@@ -2481,6 +2701,15 @@ impl MyImageApp {
             self.busy = false;
             self.restore_window(ctx, session.return_hidden);
             self.status = "Scrolling capture canceled".into();
+        } else if self.selection.as_mut().is_some_and(|selection| {
+            selection.screens.iter_mut().any(|screen| {
+                screen
+                    .scroll_setup
+                    .as_mut()
+                    .is_some_and(ScrollSetup::cancel_marking)
+            })
+        }) {
+            ctx.request_repaint();
         } else if self.selection.is_some() {
             self.cancel_selection(ctx);
         } else if let Some(return_hidden) = self.pending_capture.take() {
@@ -2497,7 +2726,7 @@ impl MyImageApp {
         let Some(session) = &mut self.scroll_session else {
             return;
         };
-        if session.finish_requested {
+        if session.finish_requested || (session.last_pass() && !session.paused) {
             return;
         }
         session.stop_pending_pan();
@@ -2611,8 +2840,13 @@ impl MyImageApp {
         {
             let width = (preview_image_size.x * 2.) as u32;
             let height = (preview_image_size.y * 2.) as u32;
-            let thumbnail =
-                scroll_thumbnail(&stitcher.image, width, height, session.vertical_auto_track);
+            let thumbnail = scroll_thumbnail(
+                &stitcher.image,
+                width,
+                height,
+                session.vertical_auto_track,
+                stitcher.bands.as_ref(),
+            );
             session.texture = Some(crate::capture_window::track_texture(load_texture(
                 ctx,
                 "scroll-preview",
@@ -2631,23 +2865,17 @@ impl MyImageApp {
                     crate::capture_panel::apply_look(ui, &look);
                     ui.vertical_centered(|ui| {
                         let pane_count = session.stitcher.as_ref().map_or(0, Stitcher::pane_count);
-                        if pane_count >= 2 {
+                        if let Some(progress) = session.grid_progress {
+                            let (w, h) = progress.size;
+                            ui.small(format!("Panorama · {w} × {h} px"));
+                        } else if pane_count >= 2 {
                             ui.small(format!("Preview · {pane_count} panes"));
                         } else {
                             ui.small("Preview");
                         }
                         let (rect, _) =
                             ui.allocate_exact_size(preview_image_size, egui::Sense::hover());
-                        if let Some(texture) = &session.texture {
-                            let size = texture.size_vec2();
-                            let scale = (rect.width() / size.x).min(rect.height() / size.y);
-                            ui.painter().image(
-                                texture.id(),
-                                Rect::from_center_size(rect.center(), size * scale),
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                                Color32::WHITE,
-                            );
-                        }
+                        scroll_controls::paint_preview(ui.painter(), rect, session, &look);
                     });
                 });
         });
@@ -2731,6 +2959,10 @@ impl ScrollSession {
         self.auto_pan.is_some()
     }
 
+    pub(super) fn uses_scroll_shortcuts(&self) -> bool {
+        self.is_automatic() || self.grid_progress.is_some()
+    }
+
     pub fn guidance(&self) -> &'static str {
         if self.is_automatic() {
             return if self.speed == ScrollSpeed::Fast {
@@ -2743,7 +2975,7 @@ impl ScrollSession {
             .guidance(self.window_id.is_some() && self.window_crop.is_none())
     }
     pub(super) fn toggle_pause(&mut self) {
-        if self.finish_requested {
+        if self.finish_requested || self.grid_complete() {
             return;
         }
         self.paused = !self.paused;
@@ -2761,7 +2993,29 @@ impl ScrollSession {
     fn allows(&self, direction: ScrollDirection) -> bool {
         !self.reset_requested && self.one_way.is_none_or(|sign| sign == direction.sign())
     }
+    fn setting_width(&self) -> bool {
+        self.grid_progress.is_some_and(GridProgress::setting_width)
+    }
+    fn last_pass(&self) -> bool {
+        self.grid_progress.is_some_and(GridProgress::last_pass)
+    }
+    pub(super) fn grid_complete(&self) -> bool {
+        self.grid_progress.is_some_and(|p| p.direction.is_none())
+    }
     pub(super) fn sync_direction(&mut self, stitcher: &Stitcher) {
+        if let Some(progress) = stitcher.grid_progress()
+            && !self.reset_requested
+        {
+            self.grid_progress = Some(progress);
+            if let Some(direction) = progress.direction {
+                if self.auto_pan.is_some() {
+                    self.auto_pan = Some(direction);
+                }
+            } else {
+                self.paused = true;
+                self.message = "Panorama complete.".into();
+            }
+        }
         if !self.reset_requested && self.speed == ScrollSpeed::Fast && self.one_way.is_none() {
             self.one_way = stitcher.one_way.or_else(|| {
                 // Manual vertical scrolling collects downward only.
@@ -2859,6 +3113,15 @@ fn display_selection_bounds(
     )
 }
 
+fn scroll_body_bounds(bounds: Rect, view: (u32, u32), edges: FixedEdges) -> Rect {
+    let dx = bounds.width() / view.0 as f32;
+    let dy = bounds.height() / view.1 as f32;
+    Rect::from_min_max(
+        bounds.min + Vec2::new(edges.left as f32 * dx, edges.top as f32 * dy),
+        bounds.max - Vec2::new(edges.right as f32 * dx, edges.bottom as f32 * dy),
+    )
+}
+
 fn scroll_edges(rect: Rect) -> [Rect; 4] {
     let width = 2.;
     [
@@ -2885,12 +3148,14 @@ fn scroll_thumbnail(
     width: u32,
     height: u32,
     transposed: bool,
+    bands: Option<&FixedBands>,
 ) -> image::RgbaImage {
-    let (w, h) = if transposed {
+    let body = if transposed {
         (image.height(), image.width())
     } else {
         image.dimensions()
     };
+    let (w, h) = bands.map_or(body, |b| b.size(body));
     let scale = (width as f64 / w as f64)
         .min(height as f64 / h as f64)
         .min(1.);
@@ -2906,11 +3171,14 @@ fn scroll_thumbnail(
     image::RgbaImage::from_fn(out_w, out_h, |x, y| {
         let x = sample(x, w, out_w);
         let y = sample(y, h, out_h);
-        if transposed {
-            *image.get_pixel(y, x)
-        } else {
-            *image.get_pixel(x, y)
-        }
+        let pixel = |x, y| {
+            if transposed {
+                *image.get_pixel(y, x)
+            } else {
+                *image.get_pixel(x, y)
+            }
+        };
+        bands.map_or_else(|| pixel(x, y), |b| b.sample(body, x, y, pixel))
     })
 }
 
@@ -2963,19 +3231,16 @@ pub(super) fn demo_scroll_pixel(x: u32, y: u32) -> image::Rgba<u8> {
 
 /// Keep confirmation controls close to the selection and inside the display.
 fn controls_position(bounds: Rect, selected: Rect, size: Vec2) -> Pos2 {
-    let x = (selected.center().x - size.x / 2.).clamp(
-        bounds.left() + 8.,
-        (bounds.right() - size.x - 8.).max(bounds.left() + 8.),
-    );
-    let below = selected.bottom() + 12.;
-    let y = if below + size.y <= bounds.bottom() - 8. {
-        below
-    } else if selected.top() - 12. - size.y >= bounds.top() + 8. {
-        selected.top() - 12. - size.y
-    } else {
-        bounds.bottom() - size.y - 12.
-    };
-    Pos2::new(x, y.max(bounds.top() + 8.))
+    capture_toolbar::auto_position(bounds, size, Some(selected), &[selected])
+}
+
+fn overlay_window_rect(display: &DisplayInfo, bounds: Rect, window: &capture::WindowInfo) -> Rect {
+    let scale = bounds.size() / Vec2::new(display.width as f32, display.height as f32);
+    let offset = Vec2::new((window.x - display.x) as f32, (window.y - display.y) as f32);
+    Rect::from_min_size(
+        bounds.min + offset * scale,
+        Vec2::new(window.width as f32, window.height as f32) * scale,
+    )
 }
 
 /// Ratios remain valid across logical/display pixels and native window capture scale.
@@ -3085,6 +3350,185 @@ mod tests {
     }
 
     #[test]
+    fn capture_toolbar_drag_owns_the_gesture_and_double_click_restores_auto() {
+        use egui::{Event::PointerMoved, pos2};
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.capture_on_release = true;
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        screen.drag.start = Some(pos2(20., 10.));
+        screen.drag.end = Some(pos2(215., 590.));
+        let original = screen.drag.bounds().unwrap();
+        let grip_id = egui::Id::new(("capture-now-controls", screen.display.id)).with("grip");
+        let grip = || ctx.read_response(grip_id).unwrap().rect.center();
+        let frame = |app: &mut MyImageApp, screen: &mut Selection, events| {
+            let result = overlay_frame(app, &ctx, screen, events);
+            assert_eq!(result, None);
+            assert_eq!(screen.drag.bounds(), Some(original));
+            assert!(!screen.drag.active);
+            screen.toolbar.last.unwrap()
+        };
+        for _ in 0..3 {
+            frame(&mut app, &mut screen, vec![]);
+        }
+        let auto = screen.toolbar.last.unwrap();
+        assert!(auto.left() > original.right(), "{auto:?}");
+        let from = grip();
+        let to = pos2(48., 110.);
+        frame(
+            &mut app,
+            &mut screen,
+            vec![PointerMoved(from), pointer_button(from, true)],
+        );
+        let moved = frame(&mut app, &mut screen, vec![PointerMoved(to)]);
+        assert!(
+            moved.min.distance(auto.min + (to - from)) < 1.,
+            "{moved:?} {auto:?}"
+        );
+        frame(&mut app, &mut screen, vec![pointer_button(to, false)]);
+        assert_eq!(frame(&mut app, &mut screen, vec![]), moved);
+
+        // A complete drag can arrive in one frame, even beyond the screen edge.
+        let from = grip();
+        let to = pos2(810., 602.);
+        let clamped = frame(
+            &mut app,
+            &mut screen,
+            vec![
+                PointerMoved(from),
+                pointer_button(from, true),
+                PointerMoved(to),
+                pointer_button(to, false),
+            ],
+        );
+        assert!(clamped.max.distance(pos2(792., 592.)) < 1., "{clamped:?}");
+        // read_response outside a UI pass still refers to the previous
+        // frame. Click where the grip was just painted on the moved bar.
+        let p = clamped.min + (from - moved.min);
+        for _ in 0..2 {
+            frame(
+                &mut app,
+                &mut screen,
+                vec![PointerMoved(p), pointer_button(p, true)],
+            );
+            frame(&mut app, &mut screen, vec![pointer_button(p, false)]);
+        }
+        assert_eq!(frame(&mut app, &mut screen, vec![]), auto);
+        let resized = pos2(300., 500.);
+        app.settings.capture_on_release = false;
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            vec![
+                PointerMoved(original.max),
+                pointer_button(original.max, true),
+                PointerMoved(resized),
+                pointer_button(resized, false),
+            ],
+        );
+        assert_eq!(screen.drag.bounds().unwrap().max, resized);
+    }
+
+    #[test]
+    fn capture_toolbar_labels_avoid_the_region_and_yield_while_resizing() {
+        use egui::{Event::PointerMoved, pos2};
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let selected = Rect::from_min_max(pos2(215., 6.), pos2(532., 245.));
+        screen.drag.start = Some(selected.min);
+        screen.drag.end = Some(selected.max);
+        for _ in 0..3 {
+            overlay_frame(&mut app, &ctx, &mut screen, vec![]);
+        }
+        let (_, output) = overlay_output(&mut app, &ctx, &mut screen, vec![]);
+        let labels: Vec<Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    return None;
+                };
+                let s = &t.galley.job.text;
+                (s.starts_with("Adjust edges") || s == "317 × 239 px")
+                    .then(|| Rect::from_min_size(t.pos, t.galley.size()))
+            })
+            .collect();
+        assert_eq!(labels.len(), 2);
+        assert!(!labels[0].intersects(labels[1]));
+        for label in labels {
+            assert!(!label.intersects(selected.expand(7.)));
+            assert!(!label.intersects(screen.toolbar.last.unwrap()));
+        }
+        // Drag through the former toolbar. The area must keep following the pointer.
+        let end = screen.toolbar.last.unwrap().center();
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            vec![
+                PointerMoved(selected.max),
+                pointer_button(selected.max, true),
+            ],
+        );
+        let (_, output) = overlay_output(&mut app, &ctx, &mut screen, vec![PointerMoved(end)]);
+        assert!(magnifier_visible(&output));
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("Adjust edges"))));
+        assert_eq!(screen.drag.bounds().unwrap().max, end);
+        overlay_frame(
+            &mut app,
+            &ctx,
+            &mut screen,
+            vec![pointer_button(end, false)],
+        );
+        overlay_frame(&mut app, &ctx, &mut screen, vec![]);
+        assert!(
+            !screen
+                .toolbar
+                .last
+                .unwrap()
+                .intersects(screen.drag.bounds().unwrap())
+        );
+    }
+
+    #[test]
+    fn capture_toolbar_avoids_all_regions_and_leaves_fullscreen_handles_clear() {
+        use egui::{pos2, vec2};
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.));
+        let size = vec2(510., 48.);
+        let rect = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        for (selection, side) in [
+            (rect(100., 10., 600., 854.), "right"),
+            (rect(740., 10., 600., 854.), "left"),
+            (rect(100., 500., 1200., 390.), "above"),
+            (rect(100., 50., 1200., 390.), "below"),
+        ] {
+            let bar = Rect::from_min_size(controls_position(screen, selection, size), size);
+            assert!(
+                screen.contains_rect(bar) && !bar.intersects(selection.expand(8.)),
+                "{side} {bar:?}"
+            );
+        }
+        let regions = [
+            rect(0., 0., 400., 900.),
+            rect(1000., 0., 440., 900.),
+            rect(418., 0., 560., 600.),
+        ];
+        let placed = Rect::from_min_size(
+            capture_toolbar::auto_position(screen, size, Some(regions[0]), &regions),
+            size,
+        );
+        assert!(
+            screen.contains_rect(placed)
+                && regions.iter().all(|r| !r.expand(6.).intersects(placed)),
+            "{placed:?}"
+        );
+        let bar = Rect::from_min_size(controls_position(screen, screen, size), size);
+        assert!(screen.contains_rect(bar) && !bar.expand(10.).contains(screen.center_bottom()));
+    }
+
+    #[test]
     fn capture_toolbar_stays_compact_in_each_mode() {
         for mode in CaptureMode::ALL {
             let ctx = egui::Context::default();
@@ -3093,9 +3537,7 @@ mod tests {
             let mut screens = test_screens(&ctx, mode).screens;
             let screen = &mut screens[0];
             overlay_frame(&mut app, &ctx, screen, vec![]);
-            let size = ctx
-                .data(|data| data.get_temp::<Vec2>(egui::Id::new("capture-toolbar-size")))
-                .unwrap();
+            let size = screen.toolbar.last.unwrap().size();
             assert!(size.x < 620. && size.y < 60., "{mode:?}: {size:?}");
         }
     }
@@ -3391,6 +3833,41 @@ mod tests {
     }
 
     #[test]
+    fn capture_toolbar_clears_a_recording_window_near_the_bottom() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.video.target = video_session::VideoTarget::Window;
+        let mut screen = test_screens(&ctx, CaptureMode::Video).screens.remove(1);
+        screen.windows.push(capture::WindowInfo {
+            id: 7,
+            name: "Source".into(),
+            x: -800,
+            y: -180,
+            width: 800,
+            height: 180,
+        });
+        let mut windows = video_session::WindowSetup::default();
+        windows.single = Some(7);
+        windows.picker_target = Some(video_session::VideoTarget::Window);
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert_eq!(
+                        app.selection_overlay_ui(ctx, &mut screen, None, &mut windows),
+                        None
+                    );
+                },
+            );
+        }
+        assert!(screen.toolbar.last.unwrap().bottom() < 420.);
+        assert_eq!(screen.window_id, Some(7));
+    }
+
+    #[test]
     fn video_window_selection_paints_no_region_guides() {
         let ctx = egui::Context::default();
         let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
@@ -3498,11 +3975,14 @@ mod tests {
     #[test]
     fn scroll_preview_keeps_aspect_and_both_ends_of_a_long_capture() {
         let page = image::RgbaImage::from_fn(96, 9600, demo_scroll_pixel);
-        let preview = scroll_thumbnail(&page, 200, 300, false);
+        let preview = scroll_thumbnail(&page, 200, 300, false, None);
         assert_eq!(preview.dimensions(), (3, 300));
         assert_eq!(preview.get_pixel(0, 0), page.get_pixel(0, 0));
         assert_eq!(preview.get_pixel(2, 299), page.get_pixel(95, 9599));
-        assert_eq!(preview, scroll_thumbnail(&transpose(&page), 200, 300, true));
+        assert_eq!(
+            preview,
+            scroll_thumbnail(&transpose(&page), 200, 300, true, None)
+        );
     }
 
     #[test]
@@ -3551,7 +4031,12 @@ mod tests {
             width: 180,
             height: 150,
         };
-        app.start_scroll_session(&ctx, screen, rect, ScrollPlan::Manual(ScrollMode::Panorama));
+        app.start_scroll_session(
+            &ctx,
+            screen,
+            rect,
+            ScrollPlan::Manual(ScrollMode::Horizontal),
+        );
         let session = app.scroll_session.as_mut().unwrap();
         session.auto_pan = Some(ScrollDirection::Right);
         let stop = Arc::new(AtomicBool::new(false));
@@ -3612,7 +4097,7 @@ mod tests {
 
     #[test]
     fn region_scroll_recovers_after_a_wheel_jump_without_pressing_resume() {
-        for mode in [ScrollMode::Vertical, ScrollMode::Panorama] {
+        for mode in [ScrollMode::Vertical, ScrollMode::Horizontal] {
             let ctx = egui::Context::default();
             let mut app =
                 MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
@@ -3772,8 +4257,600 @@ mod tests {
             let session = app.scroll_session.as_ref().unwrap();
             assert_eq!(session.speed, speed);
             assert_eq!(session.auto_pan, Some(direction));
-            assert_eq!(session.mode == ScrollMode::Panorama, direction.horizontal());
+            assert_eq!(
+                session.mode == ScrollMode::Horizontal,
+                direction.horizontal()
+            );
             assert_eq!(session.one_way, (speed == Fast).then(|| direction.sign()));
+        }
+    }
+
+    #[test]
+    fn panorama_setup_explains_visual_boundaries_and_has_no_view_counts() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        app.settings.capture_on_release = false;
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        screen.drag.start = Some(Pos2::new(32., 40.));
+        screen.drag.end = Some(Pos2::new(232., 200.));
+        click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+        let labels = |app: &mut MyImageApp, screen: &mut Selection| {
+            let (_, out) = overlay_output(app, &ctx, screen, vec![]);
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let text = labels(&mut app, &mut screen);
+        assert!(text.iter().any(|s| s == "Keep headers and footers"));
+        assert!(
+            !text
+                .iter()
+                .any(|s| matches!(s.as_str(), "Top" | "Bottom" | "Width"))
+        );
+        click_overlay_control(&mut app, &ctx, &mut screen, "Panorama");
+        let text = labels(&mut app, &mut screen);
+        assert!(
+            text.iter()
+                .any(|s| s.contains("Set right edge") && s.contains("Finish"))
+        );
+        assert!(
+            !text
+                .iter()
+                .any(|s| s.contains("views") || matches!(s.as_str(), "Width" | "Height"))
+        );
+        for label in ["Start at the top left", "Keep frozen rows and columns"] {
+            assert!(
+                text.iter().any(|s| s == label),
+                "Missing {label} in {text:?}"
+            );
+        }
+        assert!(
+            !text
+                .iter()
+                .any(|s| matches!(s.as_str(), "Direction" | "Left" | "Right"))
+        );
+        if !cfg!(mac_app_store) {
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll speed");
+            assert!(!labels(&mut app, &mut screen).iter().any(|s| s == "Fast"));
+            click_overlay_control(&mut app, &ctx, &mut screen, "Precise");
+            click_overlay_control(&mut app, &ctx, &mut screen, "Manual");
+        }
+        assert!(!labels(&mut app, &mut screen).iter().any(|s| s == "Speed"));
+        for label in ["Single direction", "Horizontal"] {
+            click_overlay_control(&mut app, &ctx, &mut screen, label);
+        }
+        assert!(
+            labels(&mut app, &mut screen)
+                .iter()
+                .any(|s| s == "Keep side columns")
+        );
+        click_overlay_control(&mut app, &ctx, &mut screen, "Panorama");
+        let config = GridConfig::default();
+        assert_eq!(
+            screen.scroll_setup.as_ref().unwrap().plan(),
+            ScrollPlan::Manual(ScrollMode::Grid(config))
+        );
+        if !cfg!(mac_app_store) {
+            click_overlay_control(&mut app, &ctx, &mut screen, "Auto");
+            assert_eq!(
+                screen.scroll_setup.as_ref().unwrap().plan(),
+                ScrollPlan::AutoGrid(config, ScrollSpeed::Precise)
+            );
+        }
+        assert!(app.scroll_session.is_none());
+    }
+
+    #[test]
+    fn panorama_menu_respects_manual_auto_and_waits_for_visual_edges() {
+        for auto in [false, true] {
+            if cfg!(mac_app_store) && auto {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            app.settings.capture_on_release = false;
+            app.settings.scroll_speed = ScrollSpeed::Fast;
+            let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            screen.drag.start = Some(Pos2::new(32., 40.));
+            screen.drag.end = Some(Pos2::new(232., 200.));
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+            if !auto && !cfg!(mac_app_store) {
+                click_overlay_control(&mut app, &ctx, &mut screen, "Manual");
+            }
+            click_overlay_control(&mut app, &ctx, &mut screen, "Panorama");
+            click_overlay_control(&mut app, &ctx, &mut screen, "Fine-tune");
+            let (_, out) = overlay_output(&mut app, &ctx, &mut screen, vec![]);
+            for label in ["Top", "Bottom", "Left", "Right", "Start panorama"] {
+                assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text==label && t.pos.y>=0. && t.pos.y+t.galley.size().y<=600.)),"{label} outside overlay");
+            }
+            let Some(SelectionAction::Scroll(rect, plan)) =
+                activate_overlay_control(&mut app, &ctx, &mut screen, "Start panorama")
+            else {
+                panic!("no grid capture")
+            };
+            assert_eq!(plan.mode(), ScrollMode::Grid(GridConfig::default()));
+            assert_eq!(plan.speed(), ScrollSpeed::Balanced);
+            assert_eq!(plan.direction(), auto.then_some(ScrollDirection::Right));
+            assert_eq!(app.settings.scroll_speed, ScrollSpeed::Fast);
+            app.start_scroll_session(&ctx, screen, rect, plan);
+            let session = app.scroll_session.as_mut().unwrap();
+            if auto {
+                // Drive the real event handler through the first turn without sending input.
+                for x in [70, 140, 210] {
+                    let mut stitch = app
+                        .scroll_session
+                        .as_mut()
+                        .unwrap()
+                        .stitcher
+                        .take()
+                        .unwrap();
+                    let frame = image::RgbaImage::from_fn(rect.width, rect.height, |a, b| {
+                        demo_scroll_pixel(rect.x + a + x, rect.y + b)
+                    });
+                    assert!(stitch.grid_step(&frame).unwrap());
+                    app.work_tx
+                        .send(WorkEvent::ScrollSection(
+                            app.generation,
+                            Box::new(stitch),
+                            Ok(true),
+                            false,
+                        ))
+                        .unwrap();
+                    let _ = ctx.run(egui::RawInput::default(), |ctx| app.handle_events(ctx));
+                }
+                assert!(app.scroll_session.as_ref().unwrap().setting_width());
+                app.request_scroll_finish(&ctx);
+                assert_eq!(
+                    app.scroll_session.as_ref().unwrap().auto_pan,
+                    Some(ScrollDirection::Down)
+                );
+            } else {
+                session.toggle_pause();
+                assert!(session.paused);
+                session.toggle_pause();
+                for step in 0..6 {
+                    app.capture_scroll_section(&ctx);
+                    wait_for_scroll_sample(&mut app, &ctx);
+                    if step == 1 {
+                        app.finish_scroll_capture(&ctx);
+                        let session = app.scroll_session.as_mut().unwrap();
+                        assert!(!session.setting_width() && !session.paused);
+                        assert_eq!(
+                            session.grid_progress.unwrap().direction,
+                            Some(ScrollDirection::Down)
+                        );
+                    }
+                }
+                let session = app.scroll_session.as_mut().unwrap();
+                assert!(!session.grid_complete(), "{}", session.message);
+                app.finish_scroll_capture(&ctx);
+                let session = app.scroll_session.as_ref().unwrap();
+                assert!(session.last_pass());
+                assert_eq!(
+                    session.grid_progress.unwrap().direction,
+                    Some(ScrollDirection::Right)
+                );
+                let image = &session.stitcher.as_ref().unwrap().image;
+                assert_eq!(image.dimensions(), (332, 266));
+                let output = tempfile::tempdir().unwrap();
+                app.settings.output_dir = output.path().to_owned();
+                app.settings.capture_destination = capture::CaptureDestination::Editor;
+                // A second Enter while finishing must not save a partial strip.
+                app.request_scroll_finish(&ctx);
+                assert!(!app.scroll_session.as_ref().unwrap().paused);
+                for _ in 0..2 {
+                    app.capture_scroll_section(&ctx);
+                    wait_for_scroll_sample(&mut app, &ctx);
+                }
+                assert!(app.scroll_session.is_none());
+                assert!(app.last_path.as_ref().unwrap().is_file());
+                let image = &app.document.as_ref().unwrap().image;
+                assert_eq!(image.dimensions(), (332, 266));
+                assert!(
+                    image
+                        .enumerate_pixels()
+                        .all(|(x, y, v)| *v == demo_scroll_pixel(rect.x + x, rect.y + y))
+                );
+            }
+            app.cancel_capture(&ctx);
+        }
+    }
+
+    #[test]
+    fn panorama_restart_and_finish_while_sampling_keep_the_requested_boundaries() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        let output = tempfile::tempdir().unwrap();
+        app.settings.output_dir = output.path().to_owned();
+        app.settings.capture_destination = capture::CaptureDestination::Editor;
+        let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let rect = selection::PixelRect {
+            x: 30,
+            y: 30,
+            width: 240,
+            height: 180,
+        };
+        app.start_scroll_session(
+            &ctx,
+            screen,
+            rect,
+            ScrollPlan::Manual(ScrollMode::Grid(GridConfig::default())),
+        );
+        app.capture_scroll_section(&ctx);
+        app.request_scroll_finish(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_mut().unwrap();
+        assert_eq!(
+            session.grid_progress.unwrap().direction,
+            Some(ScrollDirection::Down)
+        );
+        assert_eq!(session.grid_progress.unwrap().size, (400, 180));
+        session.reset_requested = true;
+        app.capture_scroll_section(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_ref().unwrap();
+        assert!(session.setting_width() && session.uses_scroll_shortcuts());
+        assert_eq!(session.grid_progress.unwrap().size, (240, 180));
+        // Start fresh with a known demo origin and set both edges while busy.
+        app.cancel_capture(&ctx);
+        let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        app.start_scroll_session(
+            &ctx,
+            screen,
+            rect,
+            ScrollPlan::Manual(ScrollMode::Grid(GridConfig::default())),
+        );
+        for _ in 0..2 {
+            app.capture_scroll_section(&ctx);
+            app.request_scroll_finish(&ctx);
+            wait_for_scroll_sample(&mut app, &ctx);
+        }
+        let session = app.scroll_session.as_ref().unwrap();
+        assert!(session.last_pass());
+        assert_eq!(
+            session.grid_progress.unwrap().direction,
+            Some(ScrollDirection::Left)
+        );
+        app.capture_scroll_section(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        assert!(app.scroll_session.is_none());
+        let image = &app.document.as_ref().unwrap().image;
+        assert_eq!(image.dimensions(), (400, 240));
+        assert!(
+            image
+                .enumerate_pixels()
+                .all(|(x, y, v)| *v == demo_scroll_pixel(rect.x + x, rect.y + y))
+        );
+    }
+
+    #[test]
+    fn fixed_edges_keep_preview_and_saved_size_in_sync_across_restart() {
+        for direction in [ScrollDirection::Down, ScrollDirection::Right] {
+            let ctx = egui::Context::default();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            let rect = selection::PixelRect {
+                x: 20,
+                y: 20,
+                width: 240,
+                height: 180,
+            };
+            let edges = if direction.horizontal() {
+                FixedEdges {
+                    left: 10,
+                    right: 8,
+                    ..Default::default()
+                }
+            } else {
+                FixedEdges {
+                    top: 8,
+                    bottom: 6,
+                    ..Default::default()
+                }
+            };
+            let plan = ScrollPlan::Fixed {
+                direction,
+                auto_speed: None,
+                edges,
+                view: (120, 90),
+            };
+            app.start_scroll_session(&ctx, screen, rect, plan);
+            for restart in [false, true, false] {
+                app.scroll_session.as_mut().unwrap().reset_requested = restart;
+                app.capture_scroll_section(&ctx);
+                wait_for_scroll_sample(&mut app, &ctx);
+                let session = app.scroll_session.as_ref().unwrap();
+                let stitch = session.stitcher.as_ref().unwrap();
+                let bands = stitch.bands.as_ref().unwrap();
+                assert_eq!(bands.edges, edges.scaled((120, 90), (240, 180)));
+                let full = bands.clone().compose(stitch.image.clone()).unwrap();
+                let expected = if restart {
+                    (240, 180)
+                } else if direction.horizontal() {
+                    (320, 180)
+                } else {
+                    (240, 240)
+                };
+                assert_eq!(full.dimensions(), expected);
+                assert!(full == scroll_thumbnail(&stitch.image, 360, 360, false, Some(bands)));
+                assert!(
+                    full == scroll_thumbnail(
+                        &transpose(&stitch.image),
+                        360,
+                        360,
+                        true,
+                        Some(bands)
+                    )
+                );
+            }
+            app.cancel_capture(&ctx);
+        }
+    }
+
+    #[test]
+    fn visual_edges_set_both_ends_and_preserve_the_outer_capture_on_retina() {
+        use egui::{Event::PointerMoved, pos2};
+        for layout in ["Vertical", "Horizontal", "Panorama"] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            app.settings.capture_on_release = true;
+            let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(1);
+            let outer = Rect::from_min_max(pos2(100., 50.), pos2(700., 450.));
+            screen.drag.start = Some(outer.min);
+            screen.drag.end = Some(outer.max);
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+            if !cfg!(mac_app_store) {
+                click_overlay_control(&mut app, &ctx, &mut screen, "Manual");
+            }
+            click_overlay_control(&mut app, &ctx, &mut screen, layout);
+            click_overlay_control(&mut app, &ctx, &mut screen, "Mark visually");
+            for _ in 0..3 {
+                overlay_frame(&mut app, &ctx, &mut screen, vec![]);
+            }
+            // A reverse drag inside the frozen region marks both ends of
+            // the relevant axes. No action may trigger capture on release.
+            let from = pos2(632., 423.);
+            let to = pos2(160., 151.);
+            for events in [
+                vec![PointerMoved(from), pointer_button(from, true)],
+                vec![PointerMoved(to), pointer_button(to, false)],
+            ] {
+                assert_eq!(overlay_frame(&mut app, &ctx, &mut screen, events), None);
+                assert_eq!(screen.drag.bounds(), Some(outer));
+            }
+            click_overlay_control(&mut app, &ctx, &mut screen, "Apply");
+            let expected = FixedEdges {
+                left: if layout == "Vertical" { 0 } else { 120 },
+                right: if layout == "Vertical" { 0 } else { 136 },
+                top: if layout == "Horizontal" { 0 } else { 202 },
+                bottom: if layout == "Horizontal" { 0 } else { 54 },
+            };
+            let plan = screen.scroll_setup.as_ref().unwrap().plan();
+            let edges = match plan.mode() {
+                ScrollMode::Grid(config) => config.edges,
+                _ => plan.edges((1200, 800)),
+            };
+            assert_eq!(edges, expected, "{layout}");
+            let label = match layout {
+                "Vertical" => "Keep headers and footers",
+                "Horizontal" => "Keep side columns",
+                _ => "Keep frozen rows and columns",
+            };
+            click_overlay_control(&mut app, &ctx, &mut screen, label);
+            let disabled = screen.scroll_setup.as_ref().unwrap().plan();
+            match disabled.mode() {
+                ScrollMode::Grid(config) => assert_eq!(config.edges, FixedEdges::default()),
+                _ => assert_eq!(disabled.edges((1200, 800)), FixedEdges::default()),
+            }
+            click_overlay_control(&mut app, &ctx, &mut screen, label);
+            assert_eq!(screen.scroll_setup.as_ref().unwrap().plan(), plan);
+            click_overlay_control(&mut app, &ctx, &mut screen, "Mark visually");
+            click_overlay_control(&mut app, &ctx, &mut screen, "Reset fixed edges");
+            click_overlay_control(&mut app, &ctx, &mut screen, "Cancel marking");
+            assert_eq!(screen.scroll_setup.as_ref().unwrap().plan(), plan);
+            let start = if layout == "Panorama" {
+                "Start panorama"
+            } else {
+                "Start manual capture"
+            };
+            let Some(SelectionAction::Scroll(rect, accepted)) =
+                activate_overlay_control(&mut app, &ctx, &mut screen, start)
+            else {
+                panic!("lost selection after visual marking")
+            };
+            assert_eq!(accepted, plan);
+            assert_eq!(
+                (rect.x, rect.y, rect.width, rect.height),
+                (200, 100, 1200, 800)
+            );
+        }
+    }
+
+    #[test]
+    fn visual_edges_window_preserves_identity_and_reports_zero_for_an_unmarked_edge() {
+        use egui::{Event::PointerMoved, pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        app.settings.capture_mode = CaptureMode::Window;
+        app.settings.capture_on_release = false;
+        let mut selection = test_screens(&ctx, CaptureMode::Window);
+        let screen = &mut selection.screens[0];
+        screen.windows.push(capture::WindowInfo {
+            id: 22,
+            name: "Worksheet".into(),
+            x: 70,
+            y: 60,
+            width: 600,
+            height: 360,
+        });
+        screen.window_id = Some(22);
+        screen.drag.start = Some(pos2(70., 60.));
+        screen.drag.end = Some(pos2(670., 420.));
+        click_overlay_control(&mut app, &ctx, screen, "Scroll Capture");
+        click_overlay_control(&mut app, &ctx, screen, "Mark visually");
+        for _ in 0..3 {
+            overlay_frame(&mut app, &ctx, screen, vec![]);
+        }
+        let from = pos2(370., 60.);
+        let to = pos2(370., 163.);
+        assert_eq!(
+            overlay_frame(
+                &mut app,
+                &ctx,
+                screen,
+                vec![
+                    PointerMoved(from),
+                    pointer_button(from, true),
+                    PointerMoved(to),
+                    pointer_button(to, false)
+                ]
+            ),
+            None
+        );
+        let (_, out) = overlay_output(&mut app, &ctx, screen, vec![]);
+        assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text.contains("Top 103 px") && t.galley.job.text.contains("Bottom 0 px"))));
+        click_overlay_control(&mut app, &ctx, screen, "Apply");
+        let plan = screen.scroll_setup.as_ref().unwrap().plan();
+        assert_eq!(
+            plan.edges((1200, 720)),
+            FixedEdges {
+                top: 206,
+                ..Default::default()
+            }
+        );
+        click_overlay_control(&mut app, &ctx, screen, "Mark visually");
+        app.selection = Some(selection);
+        app.desktop_tx.send(DesktopEvent::CancelCapture).unwrap();
+        let _ = ctx.run(Default::default(), |ctx| app.handle_events(ctx));
+        let mut selection = app.selection.take().unwrap();
+        let screen = &mut selection.screens[0];
+        let label = if cfg!(mac_app_store) {
+            "Start manual capture"
+        } else {
+            "Start scrolling down"
+        };
+        let Some(SelectionAction::Window(request)) =
+            activate_overlay_control(&mut app, &ctx, screen, label)
+        else {
+            panic!("lost selected window")
+        };
+        assert_eq!(request.id, 22);
+        assert_eq!(request.scroll, Some(plan));
+    }
+
+    #[test]
+    fn visual_edges_individual_handles_and_escape_never_start_a_capture() {
+        use egui::{Event::PointerMoved, pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let outer = Rect::from_min_max(pos2(50., 40.), pos2(650., 440.));
+        screen.drag.start = Some(outer.min);
+        screen.drag.end = Some(outer.max);
+        click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+        click_overlay_control(&mut app, &ctx, &mut screen, "Panorama");
+        click_overlay_control(&mut app, &ctx, &mut screen, "Mark visually");
+        for _ in 0..3 {
+            overlay_frame(&mut app, &ctx, &mut screen, vec![]);
+        }
+        let drag = |app: &mut MyImageApp, screen: &mut Selection, a, b| {
+            assert_eq!(
+                overlay_frame(
+                    app,
+                    &ctx,
+                    screen,
+                    vec![
+                        PointerMoved(a),
+                        pointer_button(a, true),
+                        PointerMoved(b),
+                        pointer_button(b, false)
+                    ]
+                ),
+                None
+            );
+        };
+        drag(&mut app, &mut screen, outer.center_top(), pos2(350., 125.));
+        drag(
+            &mut app,
+            &mut screen,
+            outer.center_bottom(),
+            pos2(350., 408.),
+        );
+        drag(&mut app, &mut screen, pos2(50., 260.), pos2(121., 260.));
+        drag(&mut app, &mut screen, pos2(650., 260.), pos2(606., 260.));
+        assert_eq!(
+            overlay_frame(&mut app, &ctx, &mut screen, vec![key(egui::Key::Enter)]),
+            None
+        );
+        let plan = screen.scroll_setup.as_ref().unwrap().plan();
+        let ScrollMode::Grid(config) = plan.mode() else {
+            panic!()
+        };
+        assert_eq!(
+            config.edges,
+            FixedEdges {
+                top: 85,
+                bottom: 32,
+                left: 71,
+                right: 44
+            }
+        );
+        click_overlay_control(&mut app, &ctx, &mut screen, "Mark visually");
+        click_overlay_control(&mut app, &ctx, &mut screen, "Reset fixed edges");
+        assert_eq!(
+            overlay_frame(&mut app, &ctx, &mut screen, vec![key(egui::Key::Escape)]),
+            None
+        );
+        assert_eq!(screen.scroll_setup.as_ref().unwrap().plan(), plan);
+        assert_eq!(screen.drag.bounds(), Some(outer));
+    }
+
+    #[test]
+    fn fixed_edges_menu_only_offers_the_relevant_pair() {
+        for mode in [CaptureMode::Region, CaptureMode::Window] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            app.settings.capture_on_release = false;
+            let mut screen = test_screens(&ctx, mode).screens.remove(0);
+            screen.drag.start = Some(Pos2::new(60., 42.));
+            screen.drag.end = Some(Pos2::new(530., 460.));
+            click_overlay_control(&mut app, &ctx, &mut screen, "Scroll Capture");
+            if !cfg!(mac_app_store) {
+                click_overlay_control(&mut app, &ctx, &mut screen, "Manual");
+            }
+            click_overlay_control(&mut app, &ctx, &mut screen, "Fine-tune");
+            for axis in ["Vertical", "Horizontal"] {
+                click_overlay_control(&mut app, &ctx, &mut screen, axis);
+                let (_, out) = overlay_output(&mut app, &ctx, &mut screen, vec![]);
+                for label in ["Top", "Bottom", "Left", "Right", "Panorama"] {
+                    let want = match label {
+                        "Panorama" => mode == CaptureMode::Region,
+                        "Top" | "Bottom" => axis == "Vertical",
+                        _ => axis == "Horizontal",
+                    };
+                    assert_eq!(
+                        out.shapes.iter().any(
+                            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text==label)
+                        ),
+                        want,
+                        "{label}, {axis}, {mode:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -3915,7 +4992,18 @@ mod tests {
         assert!(click(session, "Keep visible area").1.finish);
         click(session, "Restart");
         assert!(session.reset_requested && !session.paused);
-        for mode in [ScrollMode::Vertical, ScrollMode::Panorama] {
+        session.reset_requested = false;
+        session.mode = ScrollMode::Grid(GridConfig::default());
+        let mut grid = session
+            .mode
+            .stitcher(image::RgbaImage::new(400, 360), false);
+        session.sync_direction(&grid);
+        assert!(click(session, "Set right edge").1.finish);
+        grid.mark_grid_edge();
+        session.sync_direction(&grid);
+        assert!(click(session, "Finish").1.finish);
+        session.grid_progress = None;
+        for mode in [ScrollMode::Vertical, ScrollMode::Horizontal] {
             session.mode = mode;
             for (w, h) in [(320., 420.), (440., 500.), (800., 600.), (1920., 1080.)] {
                 let screen = Rect::from_min_size(Pos2::new(-w, -h), Vec2::new(w, h));
@@ -3946,12 +5034,12 @@ mod tests {
     #[test]
     fn scrolling_controls_keep_the_selected_capture_mode_and_source() {
         use CaptureMode::{Region, Window};
-        use ScrollMode::{Panorama, Vertical};
+        use ScrollMode::{Horizontal, Vertical};
         for (capture_mode, return_hidden, scroll_mode, label, dimensions) in [
             (Window, false, Vertical, "Vertical", (400, 400)),
             (Window, true, Vertical, "Vertical", (400, 400)),
-            (Window, true, Panorama, "Horizontal", (533, 300)),
-            (Region, false, Panorama, "Horizontal", (533, 300)),
+            (Window, true, Horizontal, "Horizontal", (533, 300)),
+            (Region, false, Horizontal, "Horizontal", (533, 300)),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -5509,6 +6597,7 @@ mod tests {
             image,
             captured_at: Local::now(),
             drag: Default::default(),
+            toolbar: Default::default(),
             multi: Default::default(),
             region_shape: Default::default(),
             mode: CaptureMode::Text,

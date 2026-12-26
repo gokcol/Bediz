@@ -7,6 +7,10 @@ const JOIN_INSET: u32 = 2;
 
 mod automatic;
 pub(crate) use automatic::ScrollSpeed;
+mod edges;
+pub(crate) use edges::{FixedBands, FixedEdges};
+mod grid;
+pub(crate) use grid::{GridConfig, GridProgress};
 #[cfg(test)]
 mod multi_pane_tests;
 mod panorama;
@@ -47,6 +51,7 @@ impl From<JoinError> for String {
 
 #[derive(Clone)]
 pub struct Stitcher {
+    pub(crate) bands: Option<FixedBands>,
     pub(crate) speed: ScrollSpeed,
     // Also applies to late frames after Pause, Manual or Done.
     pub(crate) one_way: Option<i32>,
@@ -61,11 +66,13 @@ pub struct Stitcher {
     footer_height: u32,
     window_tracks: Option<window::WindowTracks>,
     panorama: Option<panorama::Track>,
+    grid: Option<grid::Grid>,
 }
 impl Stitcher {
     pub fn new(image: RgbaImage) -> Self {
         Self {
             speed: ScrollSpeed::default(),
+            bands: None,
             one_way: None,
             last: image.clone(),
             image,
@@ -78,6 +85,7 @@ impl Stitcher {
             footer_height: 0,
             window_tracks: None,
             panorama: None,
+            grid: None,
         }
     }
     pub fn window(image: RgbaImage) -> Self {
@@ -136,7 +144,9 @@ impl Stitcher {
             .pending
             .take()
             .is_some_and(|old| similar_frame(&old, &frame));
-        let result = if self.panorama.is_some() {
+        let result = if self.grid.is_some() {
+            self.join_grid(&frame)
+        } else if self.panorama.is_some() {
             self.join_panorama(&frame, pan, None)
         } else {
             self.join_window(&frame)
@@ -186,7 +196,8 @@ impl Stitcher {
                 // A region can include a PDF toolbar or footer. Locate its
                 // moving middle before giving up, retaining the selected width
                 // and including fixed edges only once in the final image.
-                Err(JoinError::Overlap(_)) if self.sections == 1 && self.preserve_bounds => {}
+                Err(JoinError::Overlap(_))
+                    if self.sections == 1 && self.preserve_bounds && self.bands.is_none() => {}
                 Err(error) => return Err(error),
             }
         }
@@ -275,7 +286,9 @@ impl Stitcher {
             .height()
             .checked_add(added)
             .ok_or("Capture is too tall.")?;
-        if height > 32_768 || u64::from(height) * u64::from(next.width()) > 100_000_000 {
+        let size = (next.width(), height);
+        let (full_w, full_h) = self.bands.as_ref().map_or(size, |b| b.size(size));
+        if crate::document::validate_dimensions(full_w, full_h).is_err() {
             return Err(
                 "This capture reached the image size limit. Finish it and start another capture."
                     .into(),

@@ -483,6 +483,79 @@ mod tests {
     }
 
     #[test]
+    fn recents_escape_clears_thumbnails_and_keeps_the_open_file() {
+        let (_dir, mut app, ctx, paths) = strip_app();
+        ctx.enable_accesskit();
+        let escape = || arrow(egui::Key::Escape, egui::Modifiers::NONE);
+        let has_button = |out: &egui::FullOutput, name: &str| {
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(name))
+        };
+        let trash = "Move selected files to Trash…";
+        for _ in 0..3 {
+            strip_frame(&mut app, &ctx, vec![]);
+        }
+        let output = strip_frame(&mut app, &ctx, vec![]);
+        // Aim at the image, clear of the horizontal scroll bar over its caption.
+        let thumbnail =
+            |out: &egui::FullOutput| strip_label(out, &paths[0]).unwrap() - egui::vec2(0., 24.);
+        let at = thumbnail(&output);
+        click_strip_point(&mut app, &ctx, at);
+        assert!(app.library.recents_have_focus(&ctx));
+        // No idle frame between the thumbnail click and Escape.
+        strip_frame(&mut app, &ctx, escape());
+        let out = strip_frame(&mut app, &ctx, vec![]);
+        assert!(!has_button(&out, trash));
+
+        let at = thumbnail(&out);
+        click_strip_point(&mut app, &ctx, at);
+        assert!(
+            app.library.recents_have_focus(&ctx),
+            "second click at {at:?}"
+        );
+        strip_frame(
+            &mut app,
+            &ctx,
+            arrow(egui::Key::A, egui::Modifiers::COMMAND),
+        );
+        let out = strip_frame(&mut app, &ctx, vec![]);
+        assert!(has_button(&out, trash));
+        assert!(!has_button(&out, "Clear selection"));
+        assert!(out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "12 selected")
+        ));
+
+        let at = thumbnail(&out);
+        for pressed in [true, false] {
+            strip_frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    pressed,
+                    button: egui::PointerButton::Secondary,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        strip_frame(&mut app, &ctx, vec![]);
+        assert!(egui::Popup::is_any_open(&ctx));
+        strip_frame(&mut app, &ctx, escape());
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(has_button(&strip_frame(&mut app, &ctx, vec![]), trash));
+        strip_frame(&mut app, &ctx, escape());
+        assert!(!has_button(&strip_frame(&mut app, &ctx, vec![]), trash));
+        assert_eq!(app.project_path.as_ref(), Some(&paths[0]));
+        assert_eq!(app.settings.recent_files, paths);
+        assert!(!app.busy && app.file_dialog.is_none());
+    }
+
+    #[test]
     fn strip_arrows_open_neighbors_keep_order_and_scroll_without_wrapping() {
         let (_dir, mut app, ctx, paths) = strip_app();
         app.settings.library.hidden_recents.insert(paths[1].clone());

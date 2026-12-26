@@ -2400,22 +2400,35 @@ impl EditorState {
                     self.canvas_context_point = response
                         .interact_pointer_pos()
                         .map(|pos| (object_point(pos, rect, scale, document), scale));
+                    if let Some((at, zoom)) = self.canvas_context_point {
+                        self.target_canvas_menu(document, history, at, zoom);
+                    }
                 }
                 if !canvas_resizing {
-                    egui::Popup::context_menu(&response)
+                    let context_menu = egui::Popup::context_menu(&response)
+                        .align(egui::RectAlign::BOTTOM_START)
+                        .align_alternatives(&[
+                            egui::RectAlign::BOTTOM_END,
+                            egui::RectAlign::TOP_START,
+                            egui::RectAlign::TOP_END,
+                        ])
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| {
                             self.canvas_menu(ui, document, history, self.canvas_context_point);
                         });
-                    self.region_scope_bar(ui, document, rect.min, scale);
-                    self.floating_properties(
-                        ui,
-                        document,
-                        history,
-                        rect.min,
-                        scale,
-                        ui.clip_rect(),
-                    );
+                    // Both shortcuts are foreground windows. Keep them from
+                    // appearing on top of a newly targeted object's menu.
+                    if context_menu.is_none() {
+                        self.region_scope_bar(ui, document, rect.min, scale);
+                        self.floating_properties(
+                            ui,
+                            document,
+                            history,
+                            rect.min,
+                            scale,
+                            ui.clip_rect(),
+                        );
+                    }
                 }
                 if !self.precision_active() {
                     self.paint_canvas_handles(ui, document, paint_rect);

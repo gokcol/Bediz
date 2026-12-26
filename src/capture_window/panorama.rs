@@ -28,8 +28,13 @@ use std::{
 pub(crate) struct Signals {
     monitor: Option<Retained<AnyObject>>,
     gesture: Arc<AtomicI64>,
-    scrollbars: Arc<[AtomicU64; 2]>,
+    scrollbars: Arc<ScrollPositions>,
     commands: Option<mpsc::Sender<Step>>,
+}
+
+struct ScrollPositions {
+    offsets: [AtomicU64; 2],
+    bottom_on_retry: AtomicBool,
 }
 
 struct Step {
@@ -89,7 +94,10 @@ impl Signals {
                 | NSEventMask::LeftMouseDragged,
             &on_input,
         );
-        let scrollbars = Arc::new(std::array::from_fn(|_| AtomicU64::new(f64::NAN.to_bits())));
+        let scrollbars = Arc::new(ScrollPositions {
+            offsets: std::array::from_fn(|_| AtomicU64::new(f64::NAN.to_bits())),
+            bottom_on_retry: AtomicBool::new(false),
+        });
         // The Store edition stitches user-controlled scrolls. Never request
         // Accessibility permission or send synthetic input to another app.
         let commands = if cfg!(mac_app_store) {
@@ -157,12 +165,13 @@ impl Signals {
         let scrollbars = self.scrollbars.clone();
         move || {
             let position = |axis: usize| {
-                let value = f64::from_bits(scrollbars[axis].load(Ordering::Relaxed));
+                let value = f64::from_bits(scrollbars.offsets[axis].load(Ordering::Relaxed));
                 value.is_finite().then_some(value)
             };
             PanSample {
                 scrollbar: position(0),
                 vertical_scrollbar: position(1),
+                bottom_on_retry: scrollbars.bottom_on_retry.load(Ordering::Relaxed),
                 gesture: gesture.load(Ordering::Relaxed),
             }
         }
@@ -210,7 +219,7 @@ fn watch_scrollbars(
     pid: i32,
     point: Pos2,
     horizontal: bool,
-    samples: Arc<[AtomicU64; 2]>,
+    samples: Arc<ScrollPositions>,
     commands: mpsc::Receiver<Step>,
 ) {
     // Reading accessibility elements and posting a wheel event are separate
@@ -225,7 +234,7 @@ fn watch_scrollbars(
     let value = CFString::from_str("AXValue");
     let mut route_under_pointer = false;
     loop {
-        for (bar, sample) in bars.iter().zip(samples.iter()) {
+        for (bar, sample) in bars.iter().zip(samples.offsets.iter()) {
             let position = bar.as_ref().map_or(f64::NAN, |(bar, origin)| {
                 number(bar, &value).map_or(f64::NAN, |current| current - origin)
             });
@@ -245,6 +254,17 @@ fn watch_scrollbars(
                     };
                 }
                 let axis = usize::from(!step.direction.horizontal());
+                // Only consult the limit after a failed downward step. A
+                // stationary screenshot alone can also mean a delayed app.
+                let bottom = step.wheel_retry
+                    && step.direction == ScrollDirection::Down
+                    && bars[1].as_ref().is_some_and(|(bar, origin)| {
+                        let max = CFString::from_str("AXMaxValue");
+                        number(bar, &value)
+                            .zip(number(bar, &max))
+                            .is_some_and(|(now, end)| end > *origin && (now - end).abs() <= 1e-8)
+                    });
+                samples.bottom_on_retry.store(bottom, Ordering::Relaxed);
                 let route = step.wheel_retry || route_under_pointer;
                 let result = move_step(
                     window,

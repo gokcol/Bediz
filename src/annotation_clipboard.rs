@@ -763,26 +763,23 @@ impl EditorState {
         document: &mut Document,
         history: &mut EditHistory,
     ) {
-        if canvas_menu::item(
+        let pixels = self.area.is_some();
+        if canvas_menu::command(
             ui,
-            "Copy",
+            if pixels {
+                "Copy selected area"
+            } else {
+                "Copy image"
+            },
             canvas_menu::MenuIcon::Glyph(inspector_widgets::Glyph::Copy),
             true,
-        )
-        .hover_hint(
-            "Copy the selected area, or whole image when no area is selected (Command/Ctrl + C)",
+            Key::C,
+            false,
         )
         .clicked()
         {
             self.finish_annotation_gesture(document, history);
             self.copy_current(ui.ctx(), document);
-            self.focus_canvas = true;
-            ui.close();
-        }
-        if self.extract_text_button(ui, document, history) {
-            ui.close();
-        }
-        if self.privacy_scan_button(ui, document, history, false) {
             ui.close();
         }
         if self.selected.is_some()
@@ -790,6 +787,7 @@ impl EditorState {
                 !document.annotations[i].kind.is_area_edit()
                     && document.annotations[i].kind != AnnotationKind::Fill
             })
+            && !pixels
             && canvas_menu::item(
                 ui,
                 "Copy editable annotations",
@@ -804,21 +802,22 @@ impl EditorState {
             self.copy_annotations(ui.ctx(), document);
             ui.close();
         }
-        if canvas_menu::item(
-            ui,
-            "Cut",
-            canvas_menu::MenuIcon::Glyph(inspector_widgets::Glyph::Cut),
-            self.area.is_some(),
-        )
-        .hover_hint(
-            "Copy the selected pixels, then clear that area to transparency (Command/Ctrl + X)",
-        )
-        .clicked()
+        if pixels
+            && canvas_menu::command(
+                ui,
+                "Cut",
+                canvas_menu::MenuIcon::Glyph(inspector_widgets::Glyph::Cut),
+                !self.locked_reference,
+                Key::X,
+                false,
+            )
+            .hover_hint("Copy the selected pixels, then clear that area to transparency")
+            .clicked()
         {
             self.cut_selection(ui.ctx(), document, history);
             ui.close();
         }
-        if canvas_menu::item(ui, "Paste", canvas_menu::MenuIcon::Paste, true)
+        if canvas_menu::command(ui, "Paste", canvas_menu::MenuIcon::Paste, true, Key::V, false)
             .hover_hint(
                 "Paste text as an editable text box, an image as a movable layer, or editable Bediz annotations (Command/Ctrl + V)",
             )

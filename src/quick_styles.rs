@@ -803,6 +803,7 @@ mod tests {
             );
         }
         assert_eq!(d.edit_state(), before);
+        click("Image", &mut e, &mut d, &mut h, &ctx, &texture);
         click("Rotate left", &mut e, &mut d, &mut h, &ctx, &texture);
         assert_eq!(d.output_size(), [600, 800]);
         click(

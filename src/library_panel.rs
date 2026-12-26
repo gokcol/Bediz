@@ -453,7 +453,8 @@ impl LibraryPanel {
             }
             let count = self.recent_selection.paths.len();
             if *open && count > 0 {
-                ui.small(format!("{count} selected"));
+                ui.small(format!("{count} selected"))
+                    .hover_hint("Press Esc to clear the selection");
                 appearance::input_scope(ui, enabled, keep_appearance, |ui| {
                     if appearance::icon_button(
                         ui,
@@ -463,11 +464,6 @@ impl LibraryPanel {
                     .clicked()
                     {
                         chosen = Some(LibraryAction::Trash(self.recent_selection.list()));
-                    }
-                    if appearance::icon_button(ui, "Clear selection", appearance::Icon::Close)
-                        .clicked()
-                    {
-                        self.recent_selection.clear();
                     }
                 });
             }
@@ -508,6 +504,9 @@ impl LibraryPanel {
             self.schedule_check(ui.ctx(), availability::WatchSet::Recents, &order);
         }
         self.recent_selection.retain(&order);
+        // A context menu can close while drawing a thumbnail. That Esc
+        // belongs to the menu, even if it is closed by the end of the row.
+        let menu_was_open = egui::Popup::is_any_open(ui.ctx());
         let mut chosen = None;
         egui::ScrollArea::horizontal()
             .id_salt(("recent-captures-strip", self.recent_filter))
@@ -539,6 +538,7 @@ impl LibraryPanel {
                                 response.id,
                                 egui::EventFilter {
                                     horizontal_arrows: true,
+                                    escape: !self.recent_selection.paths.is_empty(),
                                     ..Default::default()
                                 },
                             )
@@ -696,7 +696,7 @@ impl LibraryPanel {
                     }
                 });
             });
-        if let Some(paths) = self.recent_selection.keyboard(ui, &order) {
+        if !menu_was_open && let Some(paths) = self.recent_selection.keyboard(ui, &order) {
             chosen = Some(LibraryAction::Trash(paths));
         }
         chosen

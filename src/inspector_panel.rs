@@ -2563,7 +2563,7 @@ mod tests {
     }
     #[test]
     fn canvas_resize_menu_repeats_steps_presets_and_opens_detailed_dialog_with_shortcut() {
-        fn open_menu(w: &mut Workspace) {
+        fn open_menu(w: &mut Workspace, group: &str) {
             w.frame(vec![egui::Event::Key {
                 key: Key::Escape,
                 physical_key: None,
@@ -2588,11 +2588,11 @@ mod tests {
                     },
                 ]);
             }
-            w.settle();
+            w.click(&format!("{group} submenu"));
         }
         let mut w = Workspace::new();
         w.editor.inspector.close();
-        open_menu(&mut w);
+        open_menu(&mut w, "Image");
         w.click("Increase image size by 10%");
         assert_eq!(w.document.output_size(), [1320, 880]);
         assert!(w.editor.fit, "quick resize must retain Fit mode");
@@ -2621,7 +2621,7 @@ mod tests {
             ("150%", [308, 204]),
             ("Set to original", [1200, 800]),
         ] {
-            open_menu(&mut w);
+            open_menu(&mut w, "Image");
             let menu = w.settle();
             assert!(
                 !menu
@@ -2641,7 +2641,7 @@ mod tests {
             assert!(w.editor.resize.is_none());
             assert_eq!(w.document.output_size(), size);
         }
-        open_menu(&mut w);
+        open_menu(&mut w, "Image");
         w.click("Resize image…");
         assert!(w.editor.resize.is_some());
         let before_cancel = w.document.edit_state();
@@ -2650,7 +2650,7 @@ mod tests {
         assert!(w.editor.resize.is_none());
         assert_eq!(w.document.edit_state(), before_cancel);
         // The icon groups share rows and retain their original actions.
-        open_menu(&mut w);
+        open_menu(&mut w, "Image");
         let output = w.settle();
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
         let bounds = |label| {
@@ -2662,7 +2662,6 @@ mod tests {
         for labels in [
             vec!["Rotate left", "Rotate right", "Rotate 180°"],
             vec!["Flip horizontal", "Flip vertical"],
-            vec!["Select all", "Select all annotations", "Deselect"],
         ] {
             let row = bounds(labels[0]);
             for label in &labels[1..] {
@@ -2670,12 +2669,12 @@ mod tests {
             }
         }
         for (label, turns) in [("Rotate left", 3), ("Rotate right", 0), ("Rotate 180°", 2)] {
-            open_menu(&mut w);
+            open_menu(&mut w, "Image");
             w.click(label);
             assert_eq!(w.document.geometry.quarter_turns, turns);
         }
         for label in ["Flip horizontal", "Flip vertical"] {
-            open_menu(&mut w);
+            open_menu(&mut w, "Image");
             let before = w.document.geometry;
             w.click(label);
             assert_ne!(w.document.geometry, before);
@@ -2710,14 +2709,18 @@ mod tests {
         ];
         w.history = EditHistory::new(w.document.edit_state());
         let before_selection = w.document.edit_state();
-        open_menu(&mut w);
+        open_menu(&mut w, "Select");
         w.click("Select all");
         assert!(w.editor.area.is_some());
-        open_menu(&mut w);
+        open_menu(&mut w, "Select");
         w.click("Select all annotations");
         assert_eq!(w.editor.selected_indices(&w.document), vec![0, 1]);
         assert!(w.editor.area.is_none());
-        open_menu(&mut w);
+        // Use the active selection from the Image tools button. Right-clicking
+        // empty space on the canvas instead targets the image.
+        w.image_controls = true;
+        w.click("Image tools · crop, resize, rotate");
+        w.click("Select submenu");
         w.click("Deselect");
         assert!(w.editor.selected_indices(&w.document).is_empty());
         assert!(w.editor.area.is_none());

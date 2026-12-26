@@ -340,6 +340,70 @@ impl EditorState {
         history.commit(before, document);
     }
 
+    pub(super) fn arrange_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &mut Document,
+        history: &mut EditHistory,
+    ) {
+        use canvas_menu::{MenuIcon, item};
+        use inspector_widgets::Glyph;
+        let indices = self.selected_indices(document);
+        let editable = self.can_edit_selection(document);
+        for (label, front, extreme) in STACK_ORDER_ACTIONS.into_iter().rev() {
+            let enabled = editable
+                && if front {
+                    indices
+                        .first()
+                        .is_some_and(|&i| i + indices.len() < document.annotations.len())
+                } else {
+                    indices.last().is_some_and(|&i| i + 1 > indices.len())
+                };
+            if item(
+                ui,
+                label,
+                MenuIcon::Glyph(Glyph::Order { front, extreme }),
+                enabled,
+            )
+            .clicked()
+            {
+                self.reorder_layer(document, history, front, extreme);
+                ui.close();
+                return;
+            }
+        }
+        if let Some(target) = self.selected_layer(document)
+            && let Some(settings) = target.settings(document)
+        {
+            let parent_locked = matches!(target, LayerTarget::Annotation(i) if document.annotations[i].group_layer.locked);
+            let label = if settings.locked {
+                "Unlock layer"
+            } else {
+                "Lock layer"
+            };
+            ui.separator();
+            if item(
+                ui,
+                label,
+                MenuIcon::Glyph(Glyph::Lock(!settings.locked)),
+                !parent_locked,
+            )
+            .disabled_hint("Locked by its group")
+            .clicked()
+            {
+                let mut next = settings.clone();
+                next.locked = !next.locked;
+                self.finish_properties(document, history);
+                self.change_layer(target, next, document, history);
+                ui.close();
+            }
+        }
+        if item(ui, "Open Layers", MenuIcon::App(DialogIcon::Layers), true).clicked() {
+            self.inspector.show(InspectorPanel::Layers);
+            ui.close();
+        }
+    }
+
     pub(super) fn layers_panel(
         &mut self,
         ui: &mut egui::Ui,

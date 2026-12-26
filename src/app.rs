@@ -167,6 +167,7 @@ struct Selection {
     texture: egui::TextureHandle,
     captured_at: DateTime<Local>,
     drag: capture_session::RegionDrag,
+    toolbar: capture_session::CaptureToolbar,
     multi: capture_session::MultiRegions,
     region_shape: capture_session::ShapeDraft,
     mode: capture::CaptureMode,
@@ -1444,7 +1445,7 @@ impl MyImageApp {
                 DesktopEvent::CancelCapture => self.cancel_capture(ctx),
                 DesktopEvent::ToggleScrollPause => {
                     if let Some(session) = &mut self.scroll_session
-                        && session.is_automatic()
+                        && session.uses_scroll_shortcuts()
                     {
                         session.toggle_pause();
                     }
@@ -1453,7 +1454,7 @@ impl MyImageApp {
                     if self
                         .scroll_session
                         .as_ref()
-                        .is_some_and(ScrollSession::is_automatic)
+                        .is_some_and(ScrollSession::uses_scroll_shortcuts)
                     {
                         self.request_scroll_finish(ctx);
                     }
@@ -1736,7 +1737,8 @@ impl MyImageApp {
                                 if !session.paused {
                                     session.message = if stitcher.panorama_off_axis() {
                                         match session.mode {
-                                            ScrollMode::Panorama => "Return to the same rows to continue. Your preview is safe.",
+                                            ScrollMode::Horizontal => "Return to the same rows to continue. Your preview is safe.",
+                                            ScrollMode::Grid(_) => "Return to the last matched view.",
                                             ScrollMode::Vertical => "Return to the same columns to continue. Your preview is safe.",
                                         }
                                     } else if stitcher.needs_overlap() && session.speed == crate::scroll_capture::ScrollSpeed::Fast {
@@ -1744,7 +1746,8 @@ impl MyImageApp {
                                     } else if stitcher.needs_overlap() {
                                         match session.mode {
                                             ScrollMode::Vertical => "Scroll back up a little. Matching will resume automatically.",
-                                            ScrollMode::Panorama => "Pan back a little. Matching will resume automatically.",
+                                            ScrollMode::Horizontal => "Pan back a little. Matching will resume automatically.",
+                                            ScrollMode::Grid(_) => "Back up slightly",
                                         }
                                     } else {
                                         session.guidance()
@@ -1763,7 +1766,15 @@ impl MyImageApp {
                         session.stitcher = Some(*stitcher);
                         session.next_capture =
                             std::time::Instant::now() + session.sample_interval();
-                        if final_sample && failed {
+                        if failed
+                            && session.finish_requested
+                            && matches!(session.mode, ScrollMode::Grid(_))
+                        {
+                            session.finish_requested = false;
+                            session
+                                .message
+                                .push_str(" Resume to retry or use the last matched area.");
+                        } else if final_sample && failed {
                             session.finish_requested = false;
                             session.message.push_str(
                                 " Resume to retry, or choose Done to keep the accepted sections.",
@@ -1771,8 +1782,9 @@ impl MyImageApp {
                         }
                         // Done may cancel a step after the wheel event but before
                         // the redraw. Sample that last view without sending input.
-                        finish = session.finish_requested
-                            && (final_sample || (!unchanged && session.is_automatic()));
+                        finish = session.grid_complete()
+                            || (session.finish_requested
+                                && (final_sample || (!unchanged && session.is_automatic())));
                         collect_final = session.finish_requested && !finish;
                     }
                     if finish {
@@ -3005,7 +3017,7 @@ impl MyImageApp {
             desktop.set_scroll_controls_active(
                 self.scroll_session
                     .as_ref()
-                    .is_some_and(ScrollSession::is_automatic),
+                    .is_some_and(ScrollSession::uses_scroll_shortcuts),
             );
         }
         self.poll_update_service(ctx, frame);

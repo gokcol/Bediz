@@ -33,6 +33,7 @@ pub(crate) struct PanSample {
     /// Change from the first position reported by the same scrollbar.
     pub scrollbar: Option<f64>,
     pub vertical_scrollbar: Option<f64>,
+    pub bottom_on_retry: bool,
     pub gesture: i64,
 }
 
@@ -41,6 +42,7 @@ impl PanSample {
         Self {
             scrollbar: self.vertical_scrollbar,
             vertical_scrollbar: self.scrollbar,
+            bottom_on_retry: false,
             gesture: 0,
         }
     }
@@ -107,13 +109,13 @@ impl Stitcher {
         let track = self.panorama.unwrap();
         let cropped = track.content.map(|area| crop(frame, area));
         let frame = cropped.as_ref().unwrap_or(frame);
-        if pan.vertical_scrollbar.is_some_and(|position| {
+        let stationary = pan.same_scroll_position(track.anchor);
+        let cross_axis = pan.vertical_scrollbar.is_some_and(|position| {
             (position - track.anchor.vertical_scrollbar.unwrap_or(0.)).abs() > 1e-8
-        }) || !settled_pan_anchor(
-            &self.last,
-            frame,
-            !self.preserve_bounds && pan.same_scroll_position(track.anchor),
-        ) {
+        });
+        let same_view = settled_pan_anchor(&self.last, frame, !self.preserve_bounds && stationary)
+            || (stationary && self.bands.is_some() && scrollbar_change(&self.last, frame));
+        if cross_axis || !same_view {
             return Err("The view changed since the last match. Return to it, then Resume.".into());
         }
         Ok(())
@@ -278,9 +280,21 @@ impl Stitcher {
         let right = (next_x + i64::from(next.width())).max(i64::from(accepted.width()));
         let width = right - left;
         let width = width as u32;
-        if crate::document::validate_dimensions(width, next.height()).is_err() {
-            return Err("This panorama reached the image size limit. Choose Done to keep the captured area.".into());
+        // Automatic vertical capture is transposed here. Both kinds of
+        // fixed strips therefore extend the first dimension of this image.
+        let margin = self.bands.as_ref().map_or(0, |b| {
+            let (x, y) = b.size((0, 0));
+            x + y
+        });
+        if crate::document::validate_dimensions(width + margin, next.height()).is_err() {
+            return Err(
+                "This capture reached the image size limit. Choose Done to keep the captured area."
+                    .into(),
+            );
         }
+        let [top, bottom] = self.bands.as_mut().map_or([0, 0], |bands| {
+            bands.observe_pan(&self.last, &next, (-left) as u32)
+        });
         let grew = width > accepted.width();
         if grew {
             // Copy whole scanlines. Reprocessing every old pixel separately
@@ -295,13 +309,20 @@ impl Stitcher {
             } else {
                 0..accepted.width() as usize * 4 - inset
             };
-            for ((row, old), new) in joined
+            for (y, ((row, old), new)) in joined
                 .chunks_exact_mut(width as usize * 4)
                 .zip(accepted.chunks_exact(accepted.width() as usize * 4))
                 .zip(next.chunks_exact(next.width() as usize * 4))
+                .enumerate()
             {
                 row[new_x..new_x + new.len()].copy_from_slice(new);
-                row[old_x + keep.start..old_x + keep.end].copy_from_slice(&old[keep.clone()]);
+                // Keep the complete original toolbar, including its outer
+                // pixels. Only scrolling rows need the overlap inset.
+                if y < top as usize || y >= (next.height() - bottom) as usize {
+                    row[old_x..old_x + old.len()].copy_from_slice(old);
+                } else {
+                    row[old_x + keep.start..old_x + keep.end].copy_from_slice(&old[keep.clone()]);
+                }
             }
             self.image = joined;
             self.sections += 1;
@@ -345,7 +366,83 @@ fn color_changed(a: &[u8], b: &[u8], threshold: u8) -> bool {
     (0..3).any(|channel| a[channel].abs_diff(b[channel]) > threshold)
 }
 
-fn motion_rows(previous: &RgbaImage, next: &RgbaImage) -> Vec<u32> {
+// Excel can fade both overlay scrollbars between accepted frames. The
+// horizontal thumb is just above the sheet tabs, not at the very bottom.
+// Only forgive changes confined to long, narrow, dense strips. Real motion
+// in even a small part of the worksheet must still go through alignment.
+pub(super) fn scrollbar_change(a: &RgbaImage, b: &RgbaImage) -> bool {
+    let (w, h) = a.dimensions();
+    if w < 96 || h < 96 || b.dimensions() != (w, h) {
+        return false;
+    }
+    struct Strip {
+        x: std::ops::Range<u32>,
+        y: std::ops::Range<u32>,
+        pixels: u32,
+    }
+    impl Strip {
+        fn fits(&self, horizontal: bool) -> bool {
+            if self.pixels == 0 {
+                return true;
+            }
+            let (width, height) = (self.x.end - self.x.start, self.y.end - self.y.start);
+            let (length, depth) = if horizontal {
+                (width, height)
+            } else {
+                (height, width)
+            };
+            (3..=28).contains(&depth)
+                && length >= 64.max(depth * 5)
+                && self.pixels * 4 >= length * depth * 3
+        }
+    }
+    let empty = || Strip {
+        x: w..0,
+        y: h..0,
+        pixels: 0,
+    };
+    let mut horizontal = empty();
+    let mut vertical = empty();
+    let stride = w as usize * 4;
+    for (y, (a, b)) in a
+        .chunks_exact(stride)
+        .zip(b.chunks_exact(stride))
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        let y = y as u32;
+        let mut first = w;
+        let mut last = 0;
+        let mut count = 0;
+        for (x, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+            if color_changed(p, q, 14) {
+                first = first.min(x as u32);
+                last = x as u32 + 1;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        let strip = if count >= 48 && y >= h * 3 / 4 {
+            &mut horizontal
+        } else if first >= w * 3 / 4 && last - first <= 28 {
+            &mut vertical
+        } else {
+            return false;
+        };
+        strip.x.start = strip.x.start.min(first);
+        strip.x.end = strip.x.end.max(last);
+        strip.y.start = strip.y.start.min(y);
+        strip.y.end = y + 1;
+        strip.pixels += count;
+    }
+    horizontal.pixels + vertical.pixels > 0 && horizontal.fits(true) && vertical.fits(false)
+}
+
+pub(super) fn motion_rows(previous: &RgbaImage, next: &RgbaImage) -> Vec<u32> {
     let width = next.width() as usize;
     let stride = width * 4;
     let mut rows = Vec::new();
@@ -382,7 +479,7 @@ fn motion_rows(previous: &RgbaImage, next: &RgbaImage) -> Vec<u32> {
     rows
 }
 
-fn match_rows(
+pub(super) fn match_rows(
     previous: &RgbaImage,
     next: &RgbaImage,
     rows: &[u32],
@@ -726,6 +823,7 @@ mod tests {
             PanSample {
                 scrollbar: Some(horizontal),
                 vertical_scrollbar: Some(vertical),
+                bottom_on_retry: false,
                 gesture: 0,
             }
             .transposed()

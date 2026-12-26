@@ -94,9 +94,27 @@ impl Stitcher {
         if stopped() {
             return Ok(false);
         }
-        let follows_manual = self.panorama.is_none();
-        let first_pan = !follows_manual && self.sections == 1;
-        if follows_manual {
+        let grid = self.grid_progress();
+        let follows_manual = self.panorama.is_none() && grid.is_none();
+        let first_pan = self.panorama.is_some() && self.sections == 1;
+        if let Some(progress) = grid {
+            if progress.direction != Some(direction) {
+                return Err("Check the next arrow before resuming.".into());
+            }
+            // Account for late wheel motion after Pause before sending a new
+            // event. It may complete a sweep and change the next direction.
+            if !self.same_grid_view(&baseline) {
+                wait(Duration::from_millis(100));
+                let (current, _) = sample()?;
+                if stopped() {
+                    return Ok(false);
+                }
+                if !settled_pan_frames(&baseline, &current) {
+                    return Err("Wait for the page to stop moving, then Resume.".into());
+                }
+                return self.grid_step(&current);
+            }
+        } else if follows_manual {
             if direction == ScrollDirection::Up {
                 return Err(
                     "Choose Done to keep this capture. Start a new capture to auto-scroll up."
@@ -120,6 +138,7 @@ impl Stitcher {
             }
             return self.observe_pan_step(&current, pan, direction);
         }
+        let mut bottom_confirmed = false;
         for retry in [false, true] {
             if stopped() || !send(retry)? || stopped() {
                 return Ok(false);
@@ -147,6 +166,7 @@ impl Stitcher {
                     return Ok(false);
                 }
                 let moved = !settled_pan_frames(&baseline, &current);
+                bottom_confirmed = retry && pan.bottom_on_retry;
                 saw_motion |= moved || !pan.same_scroll_position(before);
                 if previous
                     .as_ref()
@@ -159,12 +179,19 @@ impl Stitcher {
                 }
                 // Even Fast requires two matching views, never just a scrollbar tick.
                 if moved && stationary >= stable_pairs && mismatch.is_none() {
-                    let result = if follows_manual {
+                    let result = if grid.is_some() {
+                        self.grid_step(&current)
+                    } else if follows_manual {
                         self.observe_down_step(&current)
                     } else {
                         self.observe_pan_step(&current, pan, direction)
                     };
                     match result {
+                        Ok(false) if grid.is_some() => {
+                            mismatch = Some(
+                                "Couldn’t match the next view. Try smaller steps in Manual.".into(),
+                            );
+                        }
                         Ok(false) if follows_manual => {
                             mismatch = Some("No new rows matched. Choose Manual or Done.".into());
                         }
@@ -185,6 +212,26 @@ impl Stitcher {
             }
             // Only a completely idle viewport can receive the fallback wheel
             // event. A delayed repaint must not cause a second jump.
+        }
+        if let Some(p) = grid {
+            if p.setting_width() {
+                return Err(
+                    "No movement. Choose Set right edge to continue down, or switch to Manual."
+                        .into(),
+                );
+            }
+            // Both wheel attempts stayed still. A short final downward
+            // step may have left a partial strip to complete sideways.
+            if direction == ScrollDirection::Down && p.origin.1 > 0 && bottom_confirmed {
+                self.mark_grid_edge();
+                return Ok(true);
+            }
+            if p.last_pass() {
+                return Err(
+                    "No movement. Resume, switch to Manual or save the completed rows.".into(),
+                );
+            }
+            return Err("No movement. Resume, switch to Manual or choose Finish.".into());
         }
         Err("No more movement detected. Choose Done or switch to Manual.".into())
     }

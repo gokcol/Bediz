@@ -116,14 +116,7 @@ impl CaptureMagnifier {
             (diameter + 6.).max(caption_size.x),
             diameter + 9. + caption_size.y,
         );
-        let available = Rect::from_min_max(
-            bounds.min + Vec2::splat(8.),
-            Pos2::new(
-                bounds.right() - 8.,
-                controls.top().min(bounds.bottom()) - 8.,
-            ),
-        );
-        let card = place_card(pointer, card_size, available);
+        let card = place_loupe(pointer, card_size, bounds.shrink(8.), controls);
         let radius = diameter * 0.5;
         let center = Pos2::new(card.center().x, card.top() + radius + 3.);
         let image_rect = Rect::from_center_size(center, display_size);
@@ -207,6 +200,30 @@ fn circular_lens(texture: egui::TextureId, image_rect: Rect) -> egui::Mesh {
         mesh.add_triangle(0, index + 1, (index + 1) % SEGMENTS + 1);
     }
     mesh
+}
+
+fn place_loupe(pointer: Pos2, size: Vec2, available: Rect, controls: Rect) -> Rect {
+    let preferred = place_card(pointer, size, available);
+    let avoid = controls.expand(8.);
+    if !preferred.intersects(avoid) {
+        return preferred;
+    }
+    // The movable controls can sit anywhere, including along the top edge.
+    [
+        Rect::from_min_max(available.min, Pos2::new(available.right(), avoid.top())),
+        Rect::from_min_max(Pos2::new(available.left(), avoid.bottom()), available.max),
+        Rect::from_min_max(available.min, Pos2::new(avoid.left(), available.bottom())),
+        Rect::from_min_max(Pos2::new(avoid.right(), available.top()), available.max),
+    ]
+    .into_iter()
+    .filter(|space| space.width() >= size.x && space.height() >= size.y)
+    .map(|space| place_card(pointer, size, space))
+    .filter(|card| !card.expand(6.).contains(pointer))
+    .min_by(|a, b| {
+        a.distance_to_pos(pointer)
+            .total_cmp(&b.distance_to_pos(pointer))
+    })
+    .unwrap_or(preferred)
 }
 
 fn place_card(pointer: Pos2, size: Vec2, available: Rect) -> Rect {
@@ -350,6 +367,17 @@ mod tests {
             );
             assert!(tile.pixels.contains(&Color32::TRANSPARENT));
         }
+    }
+
+    #[test]
+    fn loupe_uses_space_below_a_moved_toolbar() {
+        let available = Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(784., 584.));
+        let pointer = Pos2::new(150., 22.);
+        let bar = Rect::from_min_size(Pos2::new(170., 10.), Vec2::new(520., 48.));
+        let card = place_loupe(pointer, Vec2::new(120., 144.), available, bar);
+        assert!(available.contains_rect(card));
+        assert!(!card.contains(pointer));
+        assert!(!card.intersects(bar));
     }
 
     #[test]

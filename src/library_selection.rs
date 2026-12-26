@@ -103,7 +103,28 @@ impl FileSelection {
         self.paths.iter().cloned().collect()
     }
     pub fn keyboard(&mut self, ui: &egui::Ui, order: &[PathBuf]) -> Option<Vec<PathBuf>> {
-        if !ui.is_enabled() || !self.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id))) {
+        let focus = self.focus?;
+        if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
+            return None;
+        }
+        // Esc can drop focus at the start of the frame, including on the
+        // first keypress after a click, before the focus lock takes effect.
+        if !self.paths.is_empty()
+            && ui.memory(|m| {
+                m.has_focus(focus) || (m.focused().is_none() && m.had_focus_last_frame(focus))
+            })
+            && ui.input_mut(|i| {
+                i.focused
+                    && !i.pointer.any_down()
+                    && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            })
+        {
+            self.clear();
+            ui.memory_mut(|m| m.surrender_focus(focus));
+            ui.ctx().request_repaint();
+            return None;
+        }
+        if !ui.memory(|m| m.has_focus(focus)) {
             return None;
         }
         ui.input_mut(|i| {
@@ -119,9 +140,6 @@ impl FileSelection {
             });
             if select_all {
                 self.select_all(order);
-            }
-            if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
-                self.clear();
             }
             if (i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
