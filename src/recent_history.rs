@@ -148,7 +148,6 @@ impl MyImageApp {
     fn recents_keyboard(&mut self, ctx: &egui::Context) {
         if self.busy
             || !self.settings.recents_open
-            || !matches!(self.view, View::Editor | View::Viewer)
             || self.capture_hotkey_editor.is_some()
             || self.guide_open
             || self.help.open
@@ -166,33 +165,48 @@ impl MyImageApp {
         {
             return;
         }
-        let Some(document) = &self.document else {
-            return;
-        };
-        let keyboard_scope = self.library.recents_have_focus(ctx)
-            || if self.view == View::Editor {
-                self.editor.can_browse_recents(ctx, document)
-            } else {
-                ctx.memory(|memory| memory.focused().is_none())
-            };
-        if !keyboard_scope {
-            return;
-        }
-        let Some(key) = ctx.input(|input| {
+        let Some((key, range)) = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::Key {
                     key: key @ (egui::Key::ArrowLeft | egui::Key::ArrowRight),
                     pressed: true,
                     modifiers,
                     ..
-                } if modifiers.is_none() => Some(*key),
+                } if modifiers.is_none() || *modifiers == egui::Modifiers::SHIFT => {
+                    Some((*key, modifiers.shift))
+                }
                 _ => None,
             })
         }) else {
             return;
         };
-        let visible = self.recent_project_paths();
         let active = self.project_path.as_ref().or(self.last_path.as_ref());
+        let strip_focus = self.library.recents_have_focus(ctx);
+        if !strip_focus {
+            let Some(document) = &self.document else {
+                return;
+            };
+            let can_browse = match self.view {
+                View::Editor => self.editor.can_browse_recents(ctx, document),
+                View::Viewer => ctx.memory(|memory| memory.focused().is_none()),
+                _ => false,
+            };
+            if !can_browse || active.is_none() {
+                return;
+            }
+        }
+        if range {
+            // Shift follows all visible thumbnails, just like Shift-click.
+            // Plain arrows keep browsing image projects only.
+            let start = if strip_focus { None } else { active };
+            self.library
+                .extend_recent_range(ctx, &self.settings.recent_files, start, key);
+            return;
+        }
+        if !matches!(self.view, View::Editor | View::Viewer) || self.document.is_none() {
+            return;
+        }
+        let visible = self.recent_project_paths();
         let Some(index) = visible.iter().position(|path| Some(path) == active) else {
             return;
         };
@@ -553,6 +567,67 @@ mod tests {
         assert_eq!(app.project_path.as_ref(), Some(&paths[0]));
         assert_eq!(app.settings.recent_files, paths);
         assert!(!app.busy && app.file_dialog.is_none());
+    }
+
+    #[test]
+    fn strip_shift_arrows_extend_reverse_scroll_and_clear_without_opening() {
+        let (_dir, mut app, ctx, paths) = strip_app();
+        app.settings.library.hidden_recents.insert(paths[1].clone());
+        app.library = LibraryPanel::with_preferences(app.settings.library.clone());
+        let right = || arrow(egui::Key::ArrowRight, egui::Modifiers::SHIFT);
+        let left = || arrow(egui::Key::ArrowLeft, egui::Modifiers::SHIFT);
+        let count = |out: &egui::FullOutput, n| {
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == format!("{n} selected"))
+            })
+        };
+        for _ in 0..3 {
+            strip_frame(&mut app, &ctx, vec![]);
+        }
+        // Start from the current image without first clicking its thumbnail.
+        let out = strip_frame(&mut app, &ctx, right());
+        assert!(count(&out, 2));
+        assert!(app.library.recents_have_focus(&ctx));
+        assert!(count(&strip_frame(&mut app, &ctx, right()), 3));
+        assert!(count(&strip_frame(&mut app, &ctx, left()), 2));
+        for _ in 0..paths.len() {
+            strip_frame(&mut app, &ctx, right());
+        }
+        let out = strip_frame(&mut app, &ctx, vec![]);
+        assert!(count(&out, 11));
+        assert!(strip_label(&out, paths.last().unwrap()).is_some());
+        assert!(count(&strip_frame(&mut app, &ctx, left()), 10));
+        strip_frame(
+            &mut app,
+            &ctx,
+            arrow(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        assert!(!count(&strip_frame(&mut app, &ctx, vec![]), 10));
+        assert_eq!(app.project_path.as_ref(), Some(&paths[0]));
+        assert_eq!(app.settings.recent_files, paths);
+        assert!(!app.busy && !app.has_unsaved_edits());
+    }
+
+    #[test]
+    fn strip_shift_arrows_select_from_a_clicked_thumbnail_even_on_home() {
+        let (_dir, mut app, ctx, paths) = strip_app();
+        let mut output = strip_frame(&mut app, &ctx, vec![]);
+        for _ in 0..3 {
+            output = strip_frame(&mut app, &ctx, vec![]);
+        }
+        click_strip_point(
+            &mut app,
+            &ctx,
+            strip_label(&output, &paths[0]).unwrap() - egui::vec2(0., 24.),
+        );
+        app.view = View::Home;
+        app.document = None;
+        let right = arrow(egui::Key::ArrowRight, egui::Modifiers::SHIFT);
+        let out = strip_frame(&mut app, &ctx, [right.clone(), right].concat());
+        assert!(out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "3 selected")
+        ));
+        assert!(app.view == View::Home && !app.busy);
     }
 
     #[test]

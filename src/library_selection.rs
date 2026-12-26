@@ -9,6 +9,8 @@ use std::{
 pub(super) struct FileSelection {
     pub paths: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
+    // The moving end of a Shift range can be on either side of the anchor.
+    range_end: Option<PathBuf>,
     pub focus: Option<egui::Id>,
 }
 impl FileSelection {
@@ -25,6 +27,7 @@ impl FileSelection {
             }
             self.paths
                 .extend(order[a.min(b)..=a.max(b)].iter().cloned());
+            self.range_end = Some(path.to_owned());
             return;
         }
         if toggle {
@@ -36,6 +39,21 @@ impl FileSelection {
             self.paths.insert(path.to_owned());
         }
         self.anchor = Some(path.to_owned());
+        self.range_end = None;
+    }
+    pub(super) fn step_range(&mut self, order: &[PathBuf], right: bool) -> Option<PathBuf> {
+        let anchor = self.anchor.as_ref()?;
+        let end = self.range_end.as_ref().unwrap_or(anchor);
+        let index = order.iter().position(|p| p == end)?;
+        let next = if right {
+            (index + 1).min(order.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        if next != index {
+            self.click(&order[next], order, false, true);
+        }
+        Some(order[next].clone())
     }
     pub fn context(&mut self, path: &Path) {
         if !self.paths.contains(path) {
@@ -58,16 +76,27 @@ impl FileSelection {
         if self.anchor.as_ref().is_some_and(|p| !visible.contains(p)) {
             self.anchor = None;
         }
+        if self.anchor.is_none()
+            || self
+                .range_end
+                .as_ref()
+                .is_some_and(|p| !visible.contains(p))
+        {
+            self.range_end = None;
+        }
     }
     pub fn clear(&mut self) {
         self.paths.clear();
         self.anchor = None;
+        self.range_end = None;
     }
     pub fn select_all(&mut self, order: &[PathBuf]) {
         self.paths = order.iter().cloned().collect();
         self.anchor = order.first().cloned();
+        self.range_end = order.last().cloned();
     }
     pub fn set_group(&mut self, paths: impl IntoIterator<Item = PathBuf>, selected: bool) {
+        self.range_end = None;
         let mut first = None;
         for path in paths {
             first.get_or_insert_with(|| path.clone());

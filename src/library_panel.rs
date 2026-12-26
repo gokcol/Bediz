@@ -529,6 +529,9 @@ impl LibraryPanel {
                         }
                         if self.recent_scroll_to.as_ref() == Some(path) && ui.is_enabled() {
                             ui.scroll_to_rect(rect, None);
+                            // We handled the arrow. Cancel egui's deferred focus
+                            // jump, including on the first key from the canvas.
+                            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                             response.request_focus();
                             self.recent_selection.focus = Some(response.id);
                             self.recent_scroll_to = None;
@@ -689,7 +692,7 @@ impl LibraryPanel {
                         }
                         if !peeking {
                             response.hover_hint(format!(
-                                "{}\nHold Space for Quick Peek\nCtrl/⌘-click to select · Right-click for actions",
+                                "{}\nHold Space for Quick Peek\nCtrl/⌘-click to select · Shift+←/→ for a range\nRight-click for actions",
                                 path.display()
                             ));
                         }

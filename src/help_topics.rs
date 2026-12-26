@@ -792,6 +792,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Use the icons beside Refresh to show images, videos, albums, or favorites. Choose All to see everything again. Press Esc in the strip to clear your selection and keep the current file open. Changing filters also clears the selection.",
             ),
             step(
+                "Select a range",
+                "Click a thumbnail in Recents. Hold Shift and press Right Arrow or Left Arrow to extend the selection without opening another file. Reverse direction to shrink it, or Shift-click the last thumbnail you want.",
+            ),
+            step(
                 "Take a Quick Peek",
                 "Hover over a thumbnail in Recents, Library, or Albums and hold Space. Move to another thumbnail to compare. Release Space to return. Videos show a still frame.",
             ),

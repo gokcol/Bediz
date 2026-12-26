@@ -87,6 +87,45 @@ impl LibraryPanel {
         self.visible_recent_order(paths).cloned().collect()
     }
 
+    pub(crate) fn extend_recent_range(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &[PathBuf],
+        start: Option<&PathBuf>,
+        key: egui::Key,
+    ) {
+        let order = self.visible_recents(paths);
+        if let Some(path) = start {
+            if !order.contains(path) {
+                return;
+            }
+            self.recent_selection.click(path, &order, false, false);
+        } else {
+            self.recent_selection.retain(&order);
+        }
+        // A held key can deliver several repeats between two frames.
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key: pressed_key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                    && *pressed_key == key
+                    && *modifiers == egui::Modifiers::SHIFT
+                    && let Some(end) = self
+                        .recent_selection
+                        .step_range(&order, key == egui::Key::ArrowRight)
+                {
+                    self.recent_scroll_to = Some(end);
+                    return false;
+                }
+                true
+            });
+        });
+    }
+
     fn set_recent_filter(&mut self, filter: Filter) {
         if self.recent_filter != filter {
             self.recent_filter = filter;

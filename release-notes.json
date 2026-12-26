@@ -1,14 +1,14 @@
 {
   "version": "5.1.0",
-  "build": 268,
-  "store_version": "5.1.7.0",
+  "build": 269,
+  "store_version": "5.1.8.0",
   "changes": [
+    "Hold Shift and press the left or right arrow to select a range of thumbnails in Recents without opening them. Press Esc to clear the selection.",
     "Right-click an object, a selected area or the canvas for a shorter menu. Open groups by hovering or tapping. Menus move away from window edges and scroll when space is tight.",
     "Panorama checks the return pass against the captured sheet and waits for temporary scrollbars to fade before joining views.",
     "In Scroll Capture, choose Mark visually and draw around the moving content. Adjust the shaded edges to keep headers, footers or pinned columns just once.",
     "In Panorama, start at the top left. Choose Set right edge at the last column and Finish at the last row. Bediz completes the final pass without scrolling farther down.",
     "Use Fine-tune to adjust marked headers, footers and frozen columns in pixels. Uncheck the option to temporarily ignore the marks.",
-    "Press Esc to clear a selection in Recents.",
     "The capture toolbar looks for space outside your selection on all four sides. Drag the dotted handle to move it, or double-click the handle to restore automatic placement.",
     "Pause, resume or finish scrolling from a compact bar. The live preview stays visible on Mac and Windows. Pause to restart or switch from Auto to Manual.",
     "Capture menus explain each choice. Check the output dimensions for a selected region before saving or copying.",
