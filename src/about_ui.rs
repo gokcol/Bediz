@@ -15,6 +15,14 @@ fn mac_review_url(id: Option<&str>) -> Option<String> {
     ))
 }
 
+/// The Store build always knows its own listing. Other Mac builds link to it
+/// only when a listing id is supplied at build time.
+#[cfg(target_os = "macos")]
+fn mac_store_id() -> Option<&'static str> {
+    option_env!("BEDIZ_MAC_APP_STORE_ID")
+        .or(cfg!(mac_app_store).then_some(crate::updates::MAC_APP_STORE_ID))
+}
+
 #[cfg(target_os = "windows")]
 fn open_store_review(ctx: &egui::Context) {
     use windows::{
@@ -42,9 +50,6 @@ fn open_store_review(ctx: &egui::Context) {
 // Keep this inside the existing information dialogs. No startup prompt, tracking or
 // external request unless the user chooses a link.
 pub(super) fn review_links(ui: &mut egui::Ui) {
-    if cfg!(mac_app_store) && option_env!("BEDIZ_MAC_APP_STORE_ID").is_none() {
-        return;
-    }
     let p = appearance::palette(ui.ctx());
     ui.horizontal(|ui| {
         let (star, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
@@ -70,7 +75,7 @@ pub(super) fn review_links(ui: &mut egui::Ui) {
             open_store_review(ui.ctx());
         }
         #[cfg(target_os = "macos")]
-        if let Some(url) = mac_review_url(option_env!("BEDIZ_MAC_APP_STORE_ID")) {
+        if let Some(url) = mac_review_url(mac_store_id()) {
             ui.hyperlink_to(RichText::new("Rate on the Mac App Store").size(13.), url);
         }
     });

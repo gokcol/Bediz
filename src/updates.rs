@@ -19,6 +19,8 @@ pub const CHECK_LABEL: &str = if cfg!(mac_app_store) {
 };
 pub const RELEASES_URL: &str = "https://github.com/gokcol/Bediz/releases";
 pub const STORE_URL: &str = "https://apps.microsoft.com/detail/9PL3HWB23J38";
+/// The Mac App Store listing. One source for the update link and the review link.
+pub const MAC_APP_STORE_ID: &str = "6850075148";
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DAY: u64 = 24 * 60 * 60;
 

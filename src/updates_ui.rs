@@ -19,9 +19,10 @@ impl MyImageApp {
 
     pub(super) fn start_update_check(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if cfg!(mac_app_store) {
-            ctx.open_url(egui::OpenUrl::new_tab(
-                "https://apps.apple.com/app/id6850075148",
-            ));
+            ctx.open_url(egui::OpenUrl::new_tab(format!(
+                "https://apps.apple.com/app/id{}",
+                updates::MAC_APP_STORE_ID
+            )));
             return;
         }
         if self.updates.checking() {
