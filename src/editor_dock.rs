@@ -373,11 +373,12 @@ impl EditorState {
                         )
                     });
                     let tool = self.tool;
-                    paint_tool_icon(
+                    paint_toolbar_icon(
                         ui.painter(),
                         rect.center() - Vec2::new(10., 0.),
                         tool,
                         toolbar_ink(ctx, tool),
+                        21.,
                     );
                     chevron(ui, rect.center() + Vec2::new(13., 0.), true);
                     if !egui::Popup::is_any_open(ctx)

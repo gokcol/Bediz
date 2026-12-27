@@ -1,8 +1,9 @@
 {
   "version": "5.2.0",
-  "build": 281,
-  "store_version": "5.2.1.0",
+  "build": 282,
+  "store_version": "5.2.2.0",
   "changes": [
+    "The Shapes button keeps the same icon when you choose Ellipse or any other shape. Properties still shows which shape you’re drawing.",
     "Hover cards in Library and Albums open faster, stay steady as you move over an item, and remain visible when you cross a small gap between thumbnails.",
     "Pinch to resize thumbnails in Library or an album’s Browse by date view. The Library slider now hides its pixel label as soon as you release it.",
     "Hover over a thumbnail in Library or Albums to see dimensions and file size side by side. The new card gives the original and modified times their own rows when available.",

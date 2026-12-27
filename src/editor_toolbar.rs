@@ -136,6 +136,23 @@ fn tool_face(
     (center, ink)
 }
 
+// The toolbar represents the Shapes group. Keep the individual outline for
+// object previews and saved styles, and the chosen tool for drawing.
+fn paint_toolbar_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    tool: Tool,
+    color: Color32,
+    size: f32,
+) {
+    use crate::icon_style::{self, Glyph};
+    if tool.kind().is_some_and(AnnotationKind::is_shape) {
+        icon_style::paint(painter, center, Glyph::Shapes, color, size);
+    } else {
+        paint_tool_icon_sized(painter, center, tool, color, size);
+    }
+}
+
 fn tool_button(
     ui: &mut egui::Ui,
     tool: Tool,
@@ -163,7 +180,7 @@ fn tool_button(
             toolbar_ink(ui.ctx(), tool),
             in_dock,
         );
-        paint_tool_icon_sized(
+        paint_toolbar_icon(
             ui.painter(),
             center,
             tool,
@@ -221,7 +238,7 @@ fn tool_menu_row(
         )
     });
     paint_menu_row(ui, rect, &response, selected);
-    paint_tool_icon_sized(
+    paint_toolbar_icon(
         ui.painter(),
         rect.left_center() + egui::vec2(14., 0.),
         tool,
@@ -902,7 +919,7 @@ impl EditorState {
                                 ui.set_min_width(226.);
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(egui::vec2(24., 25.), Sense::hover());
-                                paint_tool_icon_sized(
+                                paint_toolbar_icon(
                                     ui.painter(),
                                     icon_rect.center(),
                                     tool,
@@ -968,6 +985,36 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shapes_button_keeps_its_icon_and_activates_the_chosen_shape() {
+        let ctx = egui::Context::default();
+        let render = |tool| {
+            ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    tool_button(ui, tool, "Shapes", true, Vec2::splat(36.), true);
+                });
+            })
+            .shapes
+        };
+        let expected = render(Tool::Rectangle);
+        for (kind, name) in crate::shapes::CHOICES
+            .into_iter()
+            .chain(crate::shapes::THREE_D)
+        {
+            let editor = EditorState {
+                shape_kind: kind,
+                ..Default::default()
+            };
+            let (tool, _, _) = editor
+                .tools()
+                .into_iter()
+                .find(|t| t.1 == "Shapes")
+                .unwrap();
+            assert_eq!(tool.kind(), Some(kind), "{name}");
+            assert_eq!(render(tool), expected, "{name}");
+        }
+    }
 
     #[test]
     fn reclicking_a_toolbar_tool_returns_to_select_without_an_edit() {
