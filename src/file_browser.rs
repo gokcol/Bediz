@@ -64,7 +64,14 @@ impl MyImageApp {
         let missing = self.library.take_missing_paths();
         if !missing.is_empty() {
             self.settings.recent_files.retain(|p| !missing.contains(p));
-            self.settings.album_capture.forget(&missing);
+            // Keep capture destinations on a volume that is only unavailable:
+            // forgetting them would silently send later captures elsewhere.
+            let removed: Vec<_> = missing
+                .iter()
+                .filter(|path| crate::library_files::removed_in_place(path))
+                .cloned()
+                .collect();
+            self.settings.album_capture.forget(&removed);
             self.leave_unavailable_video(&missing, View::VideoStart);
             if self.albums.forget(&missing) && self.view == View::Album {
                 self.view = View::Albums;
