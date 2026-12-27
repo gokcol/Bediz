@@ -200,7 +200,7 @@ impl MyImageApp {
             // Plain arrows keep browsing image projects only.
             let start = if strip_focus { None } else { active };
             self.library
-                .extend_recent_range(ctx, &self.settings.recent_files, start, key);
+                .extend_recent_range(ctx, &self.settings.recent_files, start);
             return;
         }
         if !matches!(self.view, View::Editor | View::Viewer) || self.document.is_none() {

@@ -1,4 +1,5 @@
 //! Selection is independent from the open document and from the other browser surface.
+use crate::thumbnail_range::Endpoint;
 use eframe::egui;
 use std::{
     collections::BTreeSet,
@@ -10,7 +11,7 @@ pub(super) struct FileSelection {
     pub paths: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
     // The moving end of a Shift range can be on either side of the anchor.
-    range_end: Option<PathBuf>,
+    range_end: Option<Endpoint<PathBuf>>,
     pub focus: Option<egui::Id>,
 }
 impl FileSelection {
@@ -27,7 +28,7 @@ impl FileSelection {
             }
             self.paths
                 .extend(order[a.min(b)..=a.max(b)].iter().cloned());
-            self.range_end = Some(path.to_owned());
+            self.range_end = Some(Endpoint::new(path.to_owned()));
             return;
         }
         if toggle {
@@ -41,19 +42,30 @@ impl FileSelection {
         self.anchor = Some(path.to_owned());
         self.range_end = None;
     }
-    pub(super) fn step_range(&mut self, order: &[PathBuf], right: bool) -> Option<PathBuf> {
+    pub(super) fn extend_range<'a>(
+        &mut self,
+        ctx: &egui::Context,
+        len: usize,
+        row_starts: &[usize],
+        path_at: impl Fn(usize) -> &'a PathBuf,
+    ) -> Option<usize> {
         let anchor = self.anchor.as_ref()?;
-        let end = self.range_end.as_ref().unwrap_or(anchor);
-        let index = order.iter().position(|p| p == end)?;
-        let next = if right {
-            (index + 1).min(order.len() - 1)
-        } else {
-            index.saturating_sub(1)
-        };
-        if next != index {
-            self.click(&order[next], order, false, true);
+        let current = self.range_end.as_ref();
+        let target =
+            crate::thumbnail_range::target(ctx, len, row_starts, anchor, current, |path| {
+                (0..len).find(|&i| path_at(i) == path)
+            })?;
+        let end = target.item;
+        if current.map_or(anchor, |e| &e.item) == path_at(end) {
+            // Hitting an edge must leave a non-contiguous selection intact.
+            return Some(end);
         }
-        Some(order[next].clone())
+        let start = (0..len).find(|&i| path_at(i) == anchor)?;
+        self.paths.clear();
+        self.paths
+            .extend((start.min(end)..=start.max(end)).map(|i| path_at(i).clone()));
+        self.range_end = Some(target.map(|i| path_at(i).clone()));
+        Some(end)
     }
     pub fn context(&mut self, path: &Path) {
         if !self.paths.contains(path) {
@@ -80,7 +92,7 @@ impl FileSelection {
             || self
                 .range_end
                 .as_ref()
-                .is_some_and(|p| !visible.contains(p))
+                .is_some_and(|end| !visible.contains(&end.item))
         {
             self.range_end = None;
         }
@@ -93,7 +105,7 @@ impl FileSelection {
     pub fn select_all(&mut self, order: &[PathBuf]) {
         self.paths = order.iter().cloned().collect();
         self.anchor = order.first().cloned();
-        self.range_end = order.last().cloned();
+        self.range_end = order.last().cloned().map(Endpoint::new);
     }
     pub fn set_group(&mut self, paths: impl IntoIterator<Item = PathBuf>, selected: bool) {
         self.range_end = None;
@@ -136,21 +148,8 @@ impl FileSelection {
         if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
             return None;
         }
-        // Esc can drop focus at the start of the frame, including on the
-        // first keypress after a click, before the focus lock takes effect.
-        if !self.paths.is_empty()
-            && ui.memory(|m| {
-                m.has_focus(focus) || (m.focused().is_none() && m.had_focus_last_frame(focus))
-            })
-            && ui.input_mut(|i| {
-                i.focused
-                    && !i.pointer.any_down()
-                    && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-            })
-        {
+        if !self.paths.is_empty() && crate::thumbnail_range::clear_requested(ui, focus) {
             self.clear();
-            ui.memory_mut(|m| m.surrender_focus(focus));
-            ui.ctx().request_repaint();
             return None;
         }
         if !ui.memory(|m| m.has_focus(focus)) {
@@ -294,6 +293,7 @@ impl super::LibraryPanel {
             } else {
                 hits
             };
+            self.selection.range_end = None;
             self.selection.anchor = self
                 .filtered
                 .iter()

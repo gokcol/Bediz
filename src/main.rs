@@ -81,6 +81,7 @@ mod templates;
 mod text_path;
 mod text_style;
 mod texture_cache;
+mod thumbnail_range;
 mod tooltip;
 mod updates;
 

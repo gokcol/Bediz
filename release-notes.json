@@ -1,9 +1,9 @@
 {
   "version": "5.1.0",
-  "build": 269,
-  "store_version": "5.1.8.0",
+  "build": 271,
+  "store_version": "5.1.9.0",
   "changes": [
-    "Hold Shift and press the left or right arrow to select a range of thumbnails in Recents without opening them. Press Esc to clear the selection.",
+    "In Library or an album’s Browse by date view, click a thumbnail and hold Shift. Up and Down select by row. Left and Right select by thumbnail and also work in Recents. Pause or switch directions without losing your selection. Press Esc to clear it.",
     "Right-click an object, a selected area or the canvas for a shorter menu. Open groups by hovering or tapping. Menus move away from window edges and scroll when space is tight.",
     "Panorama checks the return pass against the captured sheet and waits for temporary scrollbars to fade before joining views.",
     "In Scroll Capture, choose Mark visually and draw around the moving content. Adjust the shaded edges to keep headers, footers or pinned columns just once.",

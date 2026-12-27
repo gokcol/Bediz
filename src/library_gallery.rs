@@ -26,6 +26,7 @@ pub(super) struct Row {
 }
 pub(super) struct Gallery {
     pub rows: Vec<Row>,
+    pub row_starts: Vec<usize>,
     pub cards: Vec<Rect>,
     pub day_checkboxes: Vec<Rect>,
     pub height: f32,
@@ -40,6 +41,7 @@ impl Gallery {
         } = geometry;
         let mut gallery = Self {
             rows: Vec::new(),
+            row_starts: Vec::new(),
             cards: vec![Rect::NOTHING; order.len()],
             day_checkboxes: Vec::new(),
             height: 0.,
@@ -79,6 +81,7 @@ impl Gallery {
                 }
             }
             for start in (first..end).step_by(columns) {
+                gallery.row_starts.push(start);
                 let stop = (start + columns).min(end);
                 for index in start..stop {
                     gallery.cards[index] = Rect::from_min_size(

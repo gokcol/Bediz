@@ -793,7 +793,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Select a range",
-                "Click a thumbnail in Recents. Hold Shift and press Right Arrow or Left Arrow to extend the selection without opening another file. Reverse direction to shrink it, or Shift-click the last thumbnail you want.",
+                "Click a thumbnail and hold Shift. Left and Right extend the selection one thumbnail at a time in Recents, Library and albums. In Library and an album’s Browse by date view, Up and Down move the end of the selection by one row. Reverse direction to shrink the range or press Esc to clear it.",
             ),
             step(
                 "Take a Quick Peek",

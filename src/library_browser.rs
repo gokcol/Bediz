@@ -252,7 +252,7 @@ impl LibraryPanel {
         if self
             .selection
             .focus
-            .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)))
+            .is_some_and(|id| ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id)))
             && ui.input(|input| {
                 input
                     .events
@@ -656,17 +656,6 @@ impl LibraryPanel {
         };
         let width = (available - gap * (columns - 1) as f32) / columns as f32;
         let row_height = card_height;
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt(("library-thumbnails", mode))
-            .scroll_source(egui::scroll_area::ScrollSource {
-                drag: false,
-                ..Default::default()
-            })
-            .auto_shrink([false, false]);
-        if self.reset_scroll {
-            scroll = scroll.vertical_scroll_offset(0.);
-            self.reset_scroll = false;
-        }
         let mut action = None;
         let geometry = gallery::Geometry {
             columns,
@@ -680,6 +669,29 @@ impl LibraryPanel {
             .filter(|(cached, _)| *cached == geometry)
             .map(|(_, gallery)| gallery)
             .unwrap_or_else(|| gallery::Gallery::new(&self.entries, &self.filtered, geometry));
+        let target = if self.marquee.is_none()
+            && crate::thumbnail_range::can_select(ui, self.selection.focus)
+        {
+            self.selection
+                .extend_range(ui.ctx(), self.filtered.len(), &gallery.row_starts, |i| {
+                    &self.entries[self.filtered[i]].path
+                })
+        } else {
+            None
+        };
+        let mut scroll = crate::thumbnail_range::gallery_scroll(
+            ui,
+            ("library-thumbnails", mode),
+            target.map(|index| gallery.cards[index].top()),
+            row_height,
+        )
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: false,
+            ..Default::default()
+        });
+        if std::mem::take(&mut self.reset_scroll) && target.is_none() {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
         scroll.show_viewport(ui, |ui, visible| {
             ui.set_height(gallery.height);
             let origin = ui.max_rect().min;
@@ -819,7 +831,14 @@ impl LibraryPanel {
                                     let entry = self.entries[self.filtered[position]].clone();
                                     if let Some(next) = ui
                                         .push_id(&entry.path, |ui| {
-                                            self.card(ui, &entry, width, row_height, list)
+                                            self.card(
+                                                ui,
+                                                &entry,
+                                                width,
+                                                row_height,
+                                                list,
+                                                target == Some(position),
+                                            )
                                         })
                                         .inner
                                     {
@@ -856,11 +875,16 @@ impl LibraryPanel {
         width: f32,
         height: f32,
         list: bool,
+        focus: bool,
     ) -> Option<LibraryAction> {
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
         if !ui.is_rect_visible(rect) {
             return None;
+        }
+        if focus {
+            self.selection.focus = Some(response.id);
+            response.request_focus();
         }
         self.request_preview(entry);
         let peeking = self.peek_at(&response, &entry.path);
@@ -1161,7 +1185,7 @@ impl LibraryPanel {
                 ui.add(
                     egui::Label::new(
                         RichText::new(entry.map_or_else(
-                            || "Ctrl/⌘-click to select · Shift-click for a range · Double-click to open".into(),
+                            || "Ctrl/⌘-click to select · Shift-click or Shift+Arrow for a range · Double-click to open".into(),
                             |entry| format!("{} · {}", entry.name, size_text(entry.bytes)),
                         ))
                         .small()
@@ -1548,7 +1572,14 @@ mod tests {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             assert!(
                                 panel
-                                    .card(ui, &entry, 240., if list { 72. } else { 160. }, list)
+                                    .card(
+                                        ui,
+                                        &entry,
+                                        240.,
+                                        if list { 72. } else { 160. },
+                                        list,
+                                        false
+                                    )
                                     .is_none()
                             );
                         });

@@ -1,6 +1,7 @@
 //! Browse the captures in an album by date, independently of their PDF order.
 use super::*;
 use crate::library::TileSize;
+use crate::thumbnail_range::Endpoint;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 
@@ -8,6 +9,8 @@ use std::collections::BTreeMap;
 pub(super) struct Gallery {
     pub(super) selected: BTreeSet<u64>,
     anchor: Option<u64>,
+    range_end: Option<Endpoint<u64>>,
+    focus: Option<egui::Id>,
 }
 
 pub(super) enum Action {
@@ -40,19 +43,19 @@ fn sections(entries: &[album::Entry]) -> BTreeMap<Section, Vec<&album::Entry>> {
 
 impl Gallery {
     pub(super) fn retain(&mut self, entries: &[album::Entry]) {
-        self.selected
-            .retain(|id| entries.iter().any(|entry| entry.id == *id));
-        if self
-            .anchor
-            .is_some_and(|id| !entries.iter().any(|entry| entry.id == id))
-        {
-            self.anchor = None;
+        let filled = |id: &u64| entries.iter().any(|e| e.id == *id && e.size.is_some());
+        self.selected.retain(filled);
+        self.anchor = self.anchor.filter(filled);
+        self.range_end = self.range_end.filter(|end| filled(&end.item));
+        if self.anchor.is_none() {
+            self.range_end = None;
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.selected.clear();
         self.anchor = None;
+        self.range_end = None;
     }
 
     fn pick(&mut self, id: u64, order: &[u64], toggle: bool, extend: bool) {
@@ -63,10 +66,10 @@ impl Gallery {
             && let Some(to) = order.iter().position(|&item| item == id)
         {
             if !toggle {
-                self.clear();
-                self.anchor = Some(order[from]);
+                self.selected.clear();
             }
             self.selected.extend(&order[from.min(to)..=from.max(to)]);
+            self.range_end = Some(Endpoint::new(id));
             return;
         }
         if !toggle {
@@ -76,6 +79,34 @@ impl Gallery {
             self.selected.insert(id);
         }
         self.anchor = Some(id);
+        self.range_end = None;
+    }
+
+    fn keyboard(&mut self, ui: &egui::Ui, order: &[u64], row_starts: &[usize]) -> Option<usize> {
+        let focus = self.focus?;
+        if !self.selected.is_empty() && crate::thumbnail_range::clear_requested(ui, focus) {
+            self.clear();
+            return None;
+        }
+        if !crate::thumbnail_range::can_select(ui, self.focus) {
+            return None;
+        }
+        let anchor = self.anchor.as_ref()?;
+        let target = crate::thumbnail_range::target(
+            ui.ctx(),
+            order.len(),
+            row_starts,
+            anchor,
+            self.range_end.as_ref(),
+            |current| order.iter().position(|id| id == current),
+        )?;
+        let end = target.map(|i| order[i]);
+        if end.item != self.range_end.map_or(*anchor, |e| e.item) {
+            self.pick(end.item, order, false, true);
+            self.range_end = Some(end);
+            ui.ctx().request_repaint();
+        }
+        Some(target.item)
     }
 
     pub(super) fn show(
@@ -87,13 +118,6 @@ impl Gallery {
         tile_size: TileSize,
     ) -> (Option<Action>, Vec<u64>) {
         let groups = sections(entries);
-        let order: Vec<_> = groups
-            .values()
-            .rev()
-            .flatten()
-            .filter(|entry| entry.size.is_some())
-            .map(|entry| entry.id)
-            .collect();
         let (minimum, height) = tile_size.card_size();
         let height = height * 0.86;
         let gap = ui.spacing().item_spacing;
@@ -101,11 +125,36 @@ impl Gallery {
         let columns = ((available + gap.x) / (minimum + gap.x)).floor().max(1.) as usize;
         let width = (available - gap.x * (columns - 1) as f32) / columns as f32;
         let header_height = 29.;
+        let header_step = header_height + gap.y;
+        let row_step = height + gap.y;
+        let section_gap = 6.;
         let mut action = None;
         let mut visible_ids = Vec::new();
-        egui::ScrollArea::vertical()
-            .id_salt(("album-captures", path))
-            .auto_shrink([false; 2])
+        let mut order = Vec::with_capacity(entries.len());
+        let mut row_starts = Vec::new();
+        for (section, group) in groups.iter().rev() {
+            if *section != Section::Waiting {
+                for row in group.chunks(columns) {
+                    row_starts.push(order.len());
+                    order.extend(row.iter().map(|entry| entry.id));
+                }
+            }
+        }
+        let target = self.keyboard(ui, &order, &row_starts);
+        let target_top = target.and_then(|mut index| {
+            let mut top = 0.;
+            // The non-selectable waiting section follows all filled groups.
+            for group in groups.values().rev() {
+                top += header_step;
+                if index < group.len() {
+                    return Some(top + (index / columns) as f32 * row_step);
+                }
+                index -= group.len();
+                top += group.len().div_ceil(columns) as f32 * row_step + section_gap;
+            }
+            None
+        });
+        crate::thumbnail_range::gallery_scroll(ui, ("album-captures", path), target_top, height)
             .show_viewport(ui, |ui, viewport| {
                 let origin = ui.max_rect().min;
                 let mut top = 0.;
@@ -117,7 +166,7 @@ impl Gallery {
                         );
                         day_header(ui, rect, *section, group.len());
                     }
-                    top += header_height + gap.y;
+                    top += header_step;
                     for row in group.chunks(columns) {
                         if top + height > viewport.top() && top < viewport.bottom() {
                             for (column, &entry) in row.iter().enumerate() {
@@ -129,14 +178,17 @@ impl Gallery {
                                 if entry.size.is_some() {
                                     visible_ids.push(entry.id);
                                 }
-                                if let Some(next) = self.card(ui, rect, entry, preview, &order) {
+                                let focus = target.is_some_and(|i| order[i] == entry.id);
+                                if let Some(next) =
+                                    self.card(ui, rect, entry, preview, &order, focus)
+                                {
                                     action = Some(next);
                                 }
                             }
                         }
-                        top += height + gap.y;
+                        top += row_step;
                     }
-                    top += 6.;
+                    top += section_gap;
                 }
                 ui.set_min_height(top);
             });
@@ -150,11 +202,16 @@ impl Gallery {
         entry: &album::Entry,
         preview: Option<&egui::TextureHandle>,
         order: &[u64],
+        focus: bool,
     ) -> Option<Action> {
         let id = entry.id;
         let filled = entry.size.is_some();
         let palette = appearance::palette(ui.ctx());
         let response = ui.interact(rect, ui.id().with(("capture", id)), egui::Sense::click());
+        if filled && (focus || response.clicked() || response.secondary_clicked()) {
+            self.focus = Some(response.id);
+            response.request_focus();
+        }
         if filled && response.clicked() {
             let modifiers = ui.input(|input| input.modifiers);
             self.pick(
@@ -249,8 +306,11 @@ impl Gallery {
             });
             if checkbox.changed() {
                 self.pick(id, order, true, false);
+                self.focus = Some(checkbox.id);
+                checkbox.request_focus();
                 ui.ctx().request_repaint();
             }
+            checkbox.hover_hint("Select capture · Shift+Arrow for a range");
         }
         let mut action = (response.double_clicked() && filled).then_some(Action::Open(id));
         response.context_menu(|ui| {
@@ -322,6 +382,106 @@ fn day_header(ui: &mut egui::Ui, rect: Rect, section: Section, count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn album_shift_arrows_cross_dates_and_skip_waiting_slots() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        let entries: Vec<_> = (1..=15)
+            .map(|id| album::Entry {
+                id,
+                title: format!("Capture {id}"),
+                note: String::new(),
+                size: (id != 6).then_some([160, 90]),
+                captured_on: (id != 1).then(|| format!("2026-10-0{}", if id > 12 { 6 } else { 5 })),
+            })
+            .collect();
+        let mut gallery = Gallery::default();
+        let frame = |gallery: &mut Gallery, events| {
+            let mut shown = Vec::new();
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(555., 420.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (action, ids) = gallery.show(
+                            ui,
+                            Path::new("Demo.bedizalbum"),
+                            &entries,
+                            &HashMap::new(),
+                            TileSize::Medium,
+                        );
+                        assert!(action.is_none());
+                        shown = ids;
+                    });
+                },
+            );
+            (out, shown)
+        };
+        let keys = |key, count| {
+            (0..count)
+                .map(|i| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: i > 0,
+                    modifiers: if key == Key::Escape {
+                        Modifiers::NONE
+                    } else {
+                        Modifiers::SHIFT
+                    },
+                })
+                .collect()
+        };
+        let (out, _) = frame(&mut gallery, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Capture 14" => {
+                    Some(t.pos + Vec2::new(30., -40.))
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut gallery,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(gallery.selected, BTreeSet::from([14]));
+        // Two columns, then a single capture before the next day's full row.
+        frame(&mut gallery, keys(Key::ArrowDown, 1));
+        assert_eq!(gallery.selected, BTreeSet::from([14, 15]));
+        frame(&mut gallery, keys(Key::ArrowDown, 1));
+        assert_eq!(gallery.selected, BTreeSet::from([14, 15, 2, 3]));
+        frame(&mut gallery, keys(Key::ArrowUp, 2));
+        assert_eq!(gallery.selected, BTreeSet::from([14]));
+        frame(&mut gallery, keys(Key::ArrowRight, 2));
+        assert_eq!(gallery.selected, BTreeSet::from([14, 15, 2]));
+        frame(&mut gallery, keys(Key::ArrowLeft, 3));
+        assert_eq!(gallery.selected, BTreeSet::from([13, 14]));
+        let (_, shown) = frame(&mut gallery, keys(Key::ArrowRight, 20));
+        assert!(shown.contains(&1));
+        assert_eq!(gallery.selected.len(), 13);
+        assert!(!gallery.selected.contains(&6));
+        frame(&mut gallery, keys(Key::ArrowLeft, 1));
+        assert!(!gallery.selected.contains(&1));
+        frame(&mut gallery, keys(Key::Escape, 1));
+        assert!(gallery.selected.is_empty());
+    }
 
     #[test]
     fn date_headers_and_thumbnail_selection_follow_the_gallery_order() {

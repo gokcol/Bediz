@@ -736,6 +736,154 @@ mod tests {
         result
     }
     #[test]
+    fn library_shift_arrows_follow_filtered_rows_in_every_layout() {
+        use crate::library::GalleryView;
+        use egui::{Event, Key, Modifiers};
+        for (layout, view) in LibraryLayout::ALL
+            .into_iter()
+            .map(|layout| (layout, GalleryView::Grid))
+            .chain([(LibraryLayout::Classic, GalleryView::List)])
+        {
+            let (ctx, mut panel, paths) = selection_fixture(view, 48);
+            panel.set_layout(layout);
+            // Exclude one capture and put the last one in a new date group.
+            panel.entries[1].name = "Other.myimage".into();
+            panel.entries[47].date = panel.entries[47].date.succ_opt().unwrap();
+            panel.search = "Project".into();
+            panel.filter_dirty = true;
+            panel.recent_selection.click(&paths[1], &[], false, false);
+            click_control(&ctx, &mut panel, &paths, "Project00.myimage");
+            let press = |panel: &mut LibraryPanel, key, count| {
+                let modifiers = if key == Key::Escape {
+                    Modifiers::NONE
+                } else {
+                    Modifiers::SHIFT
+                };
+                let keys = (0..count)
+                    .map(|i| Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        physical_key: None,
+                        repeat: i > 0,
+                    })
+                    .collect();
+                let (out, action) = frame(&ctx, panel, false, &paths, keys, modifiers);
+                assert!(action.is_none(), "{layout:?}");
+                out
+            };
+            let columns = panel.gallery.as_ref().unwrap().0.columns;
+            press(&mut panel, Key::ArrowRight, 1);
+            assert_eq!(
+                panel.selection.list(),
+                [paths[0].clone(), paths[2].clone()],
+                "{layout:?}"
+            );
+            // Pausing between keys must not give focus to an adjacent control.
+            frame(&ctx, &mut panel, false, &paths, vec![], Modifiers::NONE);
+            press(&mut panel, Key::ArrowDown, 1);
+            assert_eq!(panel.selection.paths.len(), columns + 2, "{layout:?}");
+            frame(&ctx, &mut panel, false, &paths, vec![], Modifiers::NONE);
+            press(&mut panel, Key::ArrowRight, 1);
+            assert_eq!(panel.selection.paths.len(), columns + 3, "{layout:?}");
+            press(&mut panel, Key::ArrowUp, 1);
+            assert_eq!(panel.selection.paths.len(), 3, "{layout:?}");
+            let out = press(&mut panel, Key::ArrowDown, 50);
+            // Contact Sheet flows across dates. The other grids put the
+            // last date in a row of its own, and lists have one column.
+            let cards = &panel.gallery.as_ref().unwrap().1.cards;
+            let last_row = cards.last().unwrap().top();
+            let column = 2 % columns;
+            let last =
+                (cards.partition_point(|card| card.top() < last_row) + column).min(cards.len() - 1);
+            assert_eq!(panel.selection.paths.len(), last + 1, "{layout:?}");
+            assert!(
+                bounds(&out, "Drag to select projects")
+                    .contains(bounds(&out, &format!("Project{:02}.myimage", last + 1)).center())
+            );
+            press(&mut panel, Key::ArrowUp, 50);
+            assert_eq!(panel.selection.paths.len(), 1 + column, "{layout:?}");
+            press(&mut panel, Key::ArrowLeft, 50);
+            assert_eq!(panel.selection.single(), Some(&paths[0]), "{layout:?}");
+            let out = press(&mut panel, Key::ArrowRight, 50);
+            assert_eq!(panel.selection.paths.len(), 47, "{layout:?}");
+            assert!(
+                bounds(&out, "Drag to select projects")
+                    .contains(bounds(&out, "Project47.myimage").center())
+            );
+            press(&mut panel, Key::ArrowLeft, 1);
+            assert_eq!(panel.selection.paths.len(), 46, "{layout:?}");
+            press(&mut panel, Key::ArrowLeft, 50);
+            assert_eq!(panel.selection.single(), Some(&paths[0]), "{layout:?}");
+            press(&mut panel, Key::Escape, 1);
+            assert!(panel.selection.paths.is_empty(), "{layout:?}");
+            assert_eq!(panel.recent_selection.single(), Some(&paths[1]));
+
+            click_control(&ctx, &mut panel, &paths, "Select Project00.myimage");
+            press(&mut panel, Key::ArrowRight, 1);
+            assert!(matches!(
+                click_action(&ctx, &mut panel, &paths, "Move to Album…"),
+                Some(LibraryAction::MoveToAlbum(selected)) if selected == [paths[0].clone(), paths[2].clone()]
+            ));
+        }
+    }
+
+    #[test]
+    fn library_shift_arrows_leave_the_search_field_in_control() {
+        use egui::{Event, Key, Modifiers};
+        let (ctx, mut panel, paths) = selection_fixture(crate::library::GalleryView::Grid, 4);
+        click_control(&ctx, &mut panel, &paths, "Project01.myimage");
+        let (out, _) = frame(&ctx, &mut panel, false, &paths, vec![], Modifiers::NONE);
+        let pos = find(&out, "Filter by name or time…");
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut panel,
+                false,
+                &paths,
+                vec![
+                    Event::PointerMoved(pos),
+                    primary(pos, pressed, Modifiers::NONE),
+                ],
+                Modifiers::NONE,
+            );
+        }
+        frame(
+            &ctx,
+            &mut panel,
+            false,
+            &paths,
+            vec![Event::Text("Project".into())],
+            Modifiers::NONE,
+        );
+        let search = ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(panel.search, "Project");
+        for key in [
+            Key::ArrowLeft,
+            Key::ArrowDown,
+            Key::ArrowUp,
+            Key::ArrowRight,
+        ] {
+            frame(
+                &ctx,
+                &mut panel,
+                false,
+                &paths,
+                vec![Event::Key {
+                    key,
+                    modifiers: Modifiers::SHIFT,
+                    pressed: true,
+                    physical_key: None,
+                    repeat: false,
+                }],
+                Modifiers::SHIFT,
+            );
+            assert!(ctx.memory(|m| m.has_focus(search)));
+            assert_eq!(panel.selection.single(), Some(&paths[1]));
+        }
+    }
+
+    #[test]
     fn quick_actions_use_only_the_library_selection_in_every_layout() {
         for layout in LibraryLayout::ALL {
             let (ctx, mut p, paths) = selection_fixture(crate::library::GalleryView::Grid, 4);
