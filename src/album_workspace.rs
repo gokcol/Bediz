@@ -87,7 +87,8 @@ pub(super) struct State {
     name: String,
     layout: Layout,
     details: Option<(u64, String, String)>,
-    remove: Option<u64>,
+    /// The entry awaiting a Remove confirmation, exactly as the prompt showed it.
+    remove: Option<album::Entry>,
     preview_loading: bool,
     revision: u64,
     undo_move: Option<UndoMove>,
@@ -276,6 +277,16 @@ impl State {
             && open.path == path
         {
             open.album = album;
+            // The prompt names one entry. If that entry changed underneath it
+            // (a capture can fill an empty slot under the same id), confirming
+            // would delete something the user never saw.
+            if self
+                .remove
+                .as_ref()
+                .is_some_and(|seen| !open.album.entries.contains(seen))
+            {
+                self.remove = None;
+            }
             open.gallery.retain(&open.album.entries);
             self.revision += 1;
             open.previews.retain(|id, _| {
@@ -1083,12 +1094,19 @@ impl MyImageApp {
             }
             ui.separator();
         }
-        if let Some(id) = self.albums.remove {
+        if let Some(entry) = self.albums.remove.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Remove this entry and its artwork from the album?");
+                ui.label(if entry.title.trim().is_empty() {
+                    "Remove this entry and its artwork from the album?".to_owned()
+                } else {
+                    format!(
+                        "Remove “{}” and its artwork from the album?",
+                        entry.title.trim()
+                    )
+                });
                 if appearance::action_button(ui, "Remove entry", Icon::Trash, true, true).clicked()
                 {
-                    requested = Some(Change::Remove(id));
+                    requested = Some(Change::Remove(entry.id));
                     self.albums.remove = None;
                 }
                 if appearance::action_button(ui, "Cancel", Icon::Close, true, false).clicked() {
@@ -1169,7 +1187,7 @@ impl MyImageApp {
                                         ));
                                     }
                                     if card.remove {
-                                        self.albums.remove = Some(entry.id);
+                                        self.albums.remove = Some(entry.clone());
                                     }
                                     if let Some((id, index)) = card.destination {
                                         requested = Some(Change::Move { id, index });
@@ -1491,6 +1509,54 @@ mod tests {
             assert_eq!(album::Reader::open(&path).unwrap().album.captures(), 0);
             assert!(!app.can_undo_album_move());
         }
+    }
+
+    #[test]
+    fn pending_remove_is_withdrawn_when_its_entry_changes_but_survives_other_changes() {
+        let storage = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let (mut app, path, _) = staged_move(&ctx, storage.path());
+        let updated = album::change(&path, Change::Placeholder).unwrap();
+        let placeholder = updated
+            .entries
+            .iter()
+            .find(|entry| entry.size.is_none())
+            .unwrap()
+            .clone();
+        app.albums.open = Some(Opened {
+            path: path.clone(),
+            album: updated,
+            previews: HashMap::new(),
+            gallery: gallery::Gallery::default(),
+            arranging: false,
+        });
+        // The user asks to remove the empty placeholder.
+        app.albums.remove = Some(placeholder.clone());
+        // An unrelated entry changing leaves the question standing.
+        let other = app.albums.open.as_ref().unwrap().album.entries[0].id;
+        assert_ne!(other, placeholder.id);
+        let updated = album::change(
+            &path,
+            Change::Details {
+                id: other,
+                title: "Renamed".into(),
+                note: String::new(),
+            },
+        )
+        .unwrap();
+        app.albums.apply(&path, updated, None);
+        assert_eq!(app.albums.remove.as_ref(), Some(&placeholder));
+        // A capture fills the placeholder under the same id: the prompt no
+        // longer describes what confirming would delete.
+        let mut updated = app.albums.open.as_ref().unwrap().album.clone();
+        let slot = updated
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == placeholder.id)
+            .unwrap();
+        slot.size = Some([640, 480]);
+        app.albums.apply(&path, updated, Some(placeholder.id));
+        assert!(app.albums.remove.is_none());
     }
 
     #[test]
