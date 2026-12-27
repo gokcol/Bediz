@@ -784,8 +784,11 @@ fn write_contents(
     } else if document
         .annotations
         .iter()
-        .any(|a| a.shape_angle != 0 || !a.view_3d.flat())
+        .any(|a| a.shape_angle != 0 || !a.view_3d.flat() || a.shape_fill.is_some())
     {
+        // Builds before independent fills would open the project, silently
+        // draw the interior in the border color and drop the fill on save.
+        // Reading stays ungated: earlier files with a fill carry lower versions.
         32
     } else if has_layer_masks(&document.annotations) {
         31
@@ -2290,6 +2293,33 @@ mod tests {
         bytes[8..12].copy_from_slice(&7_u32.to_le_bytes());
         fs::write(&path, bytes).unwrap();
         assert!(load_project(&path).unwrap_err().contains("version 8"));
+    }
+
+    #[test]
+    fn independent_shape_fills_are_saved_with_a_version_older_builds_refuse() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fill.myimage");
+        let mut doc = sample_document();
+        save_project(&doc, &path).unwrap();
+        let plain = u32::from_le_bytes(fs::read(&path).unwrap()[8..12].try_into().unwrap());
+        assert!(
+            plain < 32,
+            "a project without new features stays readable: {plain}"
+        );
+        let shape = &mut doc.annotations[2];
+        assert!(shape.kind.is_shape());
+        shape.fill = true;
+        shape.shape_fill = Some(crate::shape_fill::ShapeFill::solid([20, 120, 220, 128]));
+        save_project(&doc, &path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 32);
+        assert_eq!(load_project(&path).unwrap().edit_state(), doc.edit_state());
+        // A file written before this gate carries the fill under a lower
+        // version and must still open with the fill intact.
+        let mut older = bytes;
+        older[8..12].copy_from_slice(&plain.to_le_bytes());
+        fs::write(&path, older).unwrap();
+        assert_eq!(load_project(&path).unwrap().edit_state(), doc.edit_state());
     }
 
     #[test]
