@@ -837,6 +837,10 @@ pub(super) struct ScrollSession {
     bounds: Rect,
     return_hidden: bool,
     reset_requested: bool,
+    /// Orientation before a Restart, and whether its worker replaced the preview.
+    pending_reset: Option<(bool, Arc<AtomicBool>)>,
+    /// A Restart whose first sample failed. Resume tries it again.
+    retry_reset: bool,
     pub paused: bool,
     pub finish_requested: bool,
     pub single_frame_warning: bool,
@@ -2225,6 +2229,8 @@ impl MyImageApp {
                     bounds,
                     return_hidden: selection.return_hidden,
                     reset_requested: false,
+                    pending_reset: None,
+                    retry_reset: false,
                     paused: false,
                     finish_requested: false,
                     single_frame_warning: false,
@@ -2339,6 +2345,8 @@ impl MyImageApp {
             bounds: area.bounds,
             return_hidden: area.return_hidden,
             reset_requested: false,
+            pending_reset: None,
+            retry_reset: false,
             paused: false,
             finish_requested: false,
             single_frame_warning: false,
@@ -2359,6 +2367,10 @@ impl MyImageApp {
         let Some(session) = &mut self.scroll_session else {
             return;
         };
+        if std::mem::take(&mut session.retry_reset) && !session.finish_requested {
+            // Resume after a failed Restart restarts; Done keeps the earlier capture.
+            session.reset_requested = true;
+        }
         if session.auto_pan.is_some()
             && !session.paused
             && !session.finish_requested
@@ -2402,6 +2414,7 @@ impl MyImageApp {
         let mode = session.mode;
         let final_sample = session.finish_requested;
         let reset = std::mem::take(&mut session.reset_requested);
+        let reset_done = reset.then(|| session.begin_reset());
         let bands = stitcher.bands.take();
         let whole_window = window_id.is_some() && window_crop.is_none() && bands.is_none();
         let edges = bands.as_ref().map_or_else(FixedEdges::default, |b| b.edges);
@@ -2410,9 +2423,7 @@ impl MyImageApp {
             _ => edges,
         };
         let (body_w, body_h) = moving.body((rect.width, rect.height));
-        if reset {
-            session.vertical_auto_track = false;
-        } else if mode == ScrollMode::Vertical && !session.paused && !final_sample {
+        if !reset && mode == ScrollMode::Vertical && !session.paused && !final_sample {
             if session.auto_pan.is_none()
                 && session.vertical_auto_track
                 && session.one_way != Some(-1)
@@ -2602,6 +2613,9 @@ impl MyImageApp {
                         stitcher = mode.stitcher(image, whole_window);
                         stitcher.bands = bands;
                         stitcher.reset_pan_anchor(pan_sample());
+                        if let Some(done) = &reset_done {
+                            done.store(true, Ordering::Release);
+                        }
                         Ok(true)
                     } else if mode == ScrollMode::Horizontal {
                         stitcher.observe(image, pan_sample())
@@ -2981,6 +2995,28 @@ impl ScrollSession {
             self.guidance()
         }
         .into();
+    }
+    /// A Restart samples a new, untransposed first view. Until the worker has
+    /// one, the stitcher still holds the earlier capture in its orientation.
+    fn begin_reset(&mut self) -> Arc<AtomicBool> {
+        let done = Arc::new(AtomicBool::new(false));
+        self.pending_reset = Some((self.vertical_auto_track, done.clone()));
+        self.vertical_auto_track = false;
+        done
+    }
+    /// Settle a Restart when its worker returns. True when the preview was not
+    /// replaced: the earlier capture and its orientation are kept for Done, and
+    /// the Restart is tried again on Resume.
+    pub(super) fn settle_reset(&mut self) -> bool {
+        let Some((auto_track, done)) = self.pending_reset.take() else {
+            return false;
+        };
+        if done.load(Ordering::Acquire) {
+            return false;
+        }
+        self.vertical_auto_track = auto_track;
+        self.retry_reset = true;
+        true
     }
     fn allows(&self, direction: ScrollDirection) -> bool {
         !self.reset_requested && self.one_way.is_none_or(|sign| sign == direction.sign())
@@ -4050,6 +4086,76 @@ mod tests {
         assert!(session.pending_pan_stop.is_none());
         assert!(app.document.is_none());
         app.cancel_capture(&ctx);
+    }
+
+    #[test]
+    fn failed_restart_keeps_the_earlier_capture_and_is_retried_only_on_resume() {
+        for finish in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            let rect = selection::PixelRect {
+                x: 100,
+                y: 100,
+                width: 180,
+                height: 150,
+            };
+            app.start_scroll_session(&ctx, screen, rect, ScrollPlan::Manual(ScrollMode::Vertical));
+            for _ in 0..2 {
+                app.capture_scroll_section(&ctx);
+                wait_for_scroll_sample(&mut app, &ctx);
+            }
+            let session = app.scroll_session.as_mut().unwrap();
+            let sections = session.stitcher.as_ref().unwrap().sections;
+            assert!(sections > 1);
+            // The earlier capture was auto-tracked (held transposed). Restart
+            // hands the stitcher to a worker whose first sample then fails.
+            session.vertical_auto_track = true;
+            let stitcher = session.stitcher.take().unwrap();
+            let replaced = session.begin_reset();
+            assert!(!session.vertical_auto_track);
+            app.busy = true;
+            app.work_tx
+                .send(WorkEvent::ScrollSection(
+                    app.generation,
+                    Box::new(stitcher),
+                    Err("The capture area changed size.".into()),
+                    false,
+                ))
+                .unwrap();
+            wait_for_scroll_sample(&mut app, &ctx);
+            let session = app.scroll_session.as_mut().unwrap();
+            assert!(!replaced.load(Ordering::Acquire));
+            assert!(
+                session.vertical_auto_track,
+                "the kept capture must keep its orientation"
+            );
+            assert!(session.paused && session.retry_reset && !session.reset_requested);
+            assert!(session.pending_reset.is_none());
+            assert_eq!(session.stitcher.as_ref().unwrap().sections, sections);
+            assert!(
+                session.message.contains("Resume to restart")
+                    && session.message.contains("Done to keep"),
+                "{}",
+                session.message
+            );
+            if finish {
+                // Done saves the earlier capture without sampling again.
+                app.request_scroll_finish(&ctx);
+                assert!(app.scroll_session.is_none());
+            } else {
+                // Resume performs the Restart that was asked for.
+                session.paused = false;
+                app.capture_scroll_section(&ctx);
+                wait_for_scroll_sample(&mut app, &ctx);
+                let session = app.scroll_session.as_ref().unwrap();
+                assert!(!session.retry_reset && !session.reset_requested);
+                assert!(session.pending_reset.is_none() && !session.vertical_auto_track);
+                assert_eq!(session.stitcher.as_ref().unwrap().sections, 1);
+                app.cancel_capture(&ctx);
+            }
+        }
     }
 
     #[test]

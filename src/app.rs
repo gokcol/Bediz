@@ -1673,6 +1673,7 @@ impl MyImageApp {
                     let unchanged = matches!(result, Ok(false));
                     if let Some(session) = &mut self.scroll_session {
                         session.clear_pending_pan();
+                        let restart_failed = session.settle_reset();
                         session.sync_direction(&stitcher);
                         match result {
                             Ok(true) => {
@@ -1709,6 +1710,11 @@ impl MyImageApp {
                                 session.paused = true;
                                 if final_sample || session.is_automatic() {
                                     session.texture = None;
+                                }
+                                if restart_failed && !final_sample {
+                                    session.message.push_str(
+                                        " Resume to restart from this view, or choose Done to keep the earlier capture.",
+                                    );
                                 }
                             }
                         }
