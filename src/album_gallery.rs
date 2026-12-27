@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Gallery {
     pub(super) selected: BTreeSet<u64>,
+    collapsed: BTreeSet<NaiveDate>,
     anchor: Option<u64>,
     range_end: Option<Endpoint<u64>>,
     focus: Option<egui::Id>,
@@ -114,83 +115,131 @@ impl Gallery {
         ui: &mut egui::Ui,
         path: &Path,
         entries: &[album::Entry],
-        previews: &HashMap<u64, Option<egui::TextureHandle>>,
+        previews: &HashMap<u64, EntryPreview>,
         tile_size: TileSize,
+        day_style: crate::library::DayStyle,
     ) -> (Option<Action>, Vec<u64>) {
         let groups = sections(entries);
-        let (minimum, height) = tile_size.card_size();
-        let height = height * 0.86;
+        let height = tile_size.card_height() * 0.86;
         let gap = ui.spacing().item_spacing;
         let available = (ui.available_width() - 14.).max(40.);
-        let columns = ((available + gap.x) / (minimum + gap.x)).floor().max(1.) as usize;
-        let width = (available - gap.x * (columns - 1) as f32) / columns as f32;
-        let header_height = 29.;
-        let header_step = header_height + gap.y;
+        let days = crate::gallery_date::DayLayout::new(day_style, available);
+        let dated_grid = tile_size.fit_columns(days.grid_width(), gap.x);
+        let plain_grid = tile_size.fit_columns(available, gap.x);
         let row_step = height + gap.y;
-        let section_gap = 6.;
         let mut action = None;
         let mut visible_ids = Vec::new();
         let mut order = Vec::with_capacity(entries.len());
         let mut row_starts = Vec::new();
-        for (section, group) in groups.iter().rev() {
-            if *section != Section::Waiting {
-                for row in group.chunks(columns) {
+        let mut row_tops = Vec::new();
+        let mut blocks = Vec::new();
+        let mut top = 0.;
+        for (&section, group) in groups.iter().rev() {
+            let grid = if matches!(section, Section::Day(_)) {
+                dated_grid
+            } else {
+                plain_grid
+            };
+            let (columns, _) = grid;
+            let closed = matches!(section, Section::Day(d) if self.collapsed.contains(&d));
+            let body = group.len().div_ceil(columns) as f32 * row_step - gap.y;
+            let block = days.block(top, body, closed);
+            let start = if matches!(section, Section::Day(_)) {
+                top = block.frame.bottom() + 12.;
+                block.grid.min
+            } else {
+                let origin = egui::pos2(0., top + 34. + gap.y);
+                top = origin.y + body + 12.;
+                origin
+            };
+            blocks.push((section, group, block, start, closed, grid));
+            if !closed && section != Section::Waiting {
+                for (i, row) in group.chunks(columns).enumerate() {
                     row_starts.push(order.len());
+                    row_tops.push(start.y + i as f32 * row_step);
                     order.extend(row.iter().map(|entry| entry.id));
                 }
             }
         }
         let target = self.keyboard(ui, &order, &row_starts);
-        let target_top = target.and_then(|mut index| {
-            let mut top = 0.;
-            // The non-selectable waiting section follows all filled groups.
-            for group in groups.values().rev() {
-                top += header_step;
-                if index < group.len() {
-                    return Some(top + (index / columns) as f32 * row_step);
-                }
-                index -= group.len();
-                top += group.len().div_ceil(columns) as f32 * row_step + section_gap;
-            }
-            None
-        });
+        let target_top =
+            target.map(|i| row_tops[row_starts.partition_point(|&start| start <= i) - 1]);
         crate::thumbnail_range::gallery_scroll(ui, ("album-captures", path), target_top, height)
             .show_viewport(ui, |ui, viewport| {
                 let origin = ui.max_rect().min;
-                let mut top = 0.;
-                for (section, group) in groups.iter().rev() {
-                    if top + header_height > viewport.top() && top < viewport.bottom() {
-                        let rect = Rect::from_min_size(
-                            origin + Vec2::new(0., top),
-                            Vec2::new(available, header_height),
-                        );
-                        day_header(ui, rect, *section, group.len());
+                let today = chrono::Local::now().date_naive();
+                ui.set_min_height((top - 12.).max(0.));
+                for (section, group, block, start, closed, (columns, width)) in blocks {
+                    if block.frame.top() > viewport.bottom() {
+                        break;
                     }
-                    top += header_step;
-                    for row in group.chunks(columns) {
-                        if top + height > viewport.top() && top < viewport.bottom() {
-                            for (column, &entry) in row.iter().enumerate() {
-                                let rect = Rect::from_min_size(
-                                    origin + Vec2::new(column as f32 * (width + gap.x), top),
-                                    Vec2::new(width, height),
-                                );
-                                let preview = previews.get(&entry.id).and_then(Option::as_ref);
-                                if entry.size.is_some() {
-                                    visible_ids.push(entry.id);
+                    if let Section::Day(date) = section {
+                        if !block.frame.intersects(viewport) {
+                            continue;
+                        }
+                        let selected = group
+                            .iter()
+                            .filter(|e| self.selected.contains(&e.id))
+                            .count();
+                        let response = block.show(ui, viewport, date, today, group.len(), selected);
+                        if response.toggle {
+                            if !self.collapsed.remove(&date) {
+                                self.collapsed.insert(date);
+                            }
+                            self.range_end = None;
+                            ui.ctx().request_repaint();
+                        }
+                        if let Some(checkbox) = response.selection {
+                            if selected == group.len() {
+                                for entry in group {
+                                    self.selected.remove(&entry.id);
                                 }
-                                let focus = target.is_some_and(|i| order[i] == entry.id);
-                                if let Some(next) =
-                                    self.card(ui, rect, entry, preview, &order, focus)
-                                {
-                                    action = Some(next);
-                                }
+                                self.anchor = self.selected.first().copied();
+                            } else {
+                                self.selected.extend(group.iter().map(|e| e.id));
+                                self.anchor = Some(group[0].id);
+                            }
+                            self.range_end = None;
+                            self.focus = Some(checkbox.id);
+                            checkbox.request_focus();
+                            ui.ctx().request_repaint();
+                        }
+                        if closed {
+                            continue;
+                        }
+                    } else {
+                        let rect = Rect::from_min_size(
+                            origin + Vec2::new(0., block.frame.top()),
+                            Vec2::new(available, 34.),
+                        );
+                        if ui.is_rect_visible(rect) {
+                            other_header(ui, rect, section, group.len());
+                        }
+                    }
+                    for (i, row) in group.chunks(columns).enumerate() {
+                        let y = start.y + i as f32 * row_step;
+                        if y > viewport.bottom() {
+                            break;
+                        }
+                        if y + height <= viewport.top() {
+                            continue;
+                        }
+                        for (column, &entry) in row.iter().enumerate() {
+                            let rect = Rect::from_min_size(
+                                origin + Vec2::new(start.x + column as f32 * (width + gap.x), y),
+                                Vec2::new(width, height),
+                            );
+                            let preview = previews.get(&entry.id);
+                            if entry.size.is_some() {
+                                visible_ids.push(entry.id);
+                            }
+                            let focus = target.is_some_and(|i| order[i] == entry.id);
+                            if let Some(next) = self.card(ui, rect, entry, preview, &order, focus) {
+                                action = Some(next);
                             }
                         }
-                        top += row_step;
                     }
-                    top += section_gap;
                 }
-                ui.set_min_height(top);
             });
         (action, visible_ids)
     }
@@ -200,7 +249,7 @@ impl Gallery {
         ui: &mut egui::Ui,
         rect: Rect,
         entry: &album::Entry,
-        preview: Option<&egui::TextureHandle>,
+        preview: Option<&EntryPreview>,
         order: &[u64],
         focus: bool,
     ) -> Option<Action> {
@@ -251,9 +300,23 @@ impl Gallery {
             },
             egui::StrokeKind::Inside,
         );
-        let image = Rect::from_min_max(rect.min + Vec2::splat(5.), rect.max - Vec2::new(5., 38.));
+        let compact = TileSize::compact_card(rect.width(), rect.height());
+        let generated = filled && gallery_details::time_from_stem(&entry.title).is_some();
+        let title = (!generated).then_some(entry.title.as_str());
+        let image = Rect::from_min_max(
+            rect.min + Vec2::splat(5.),
+            rect.max
+                - Vec2::new(
+                    5.,
+                    if compact {
+                        5.
+                    } else {
+                        gallery_details::caption_height(title.is_some())
+                    },
+                ),
+        );
         ui.painter().rect_filled(image, 7, palette.base);
-        if let Some(preview) = preview {
+        if let Some(preview) = preview.and_then(|p| p.image.as_ref()) {
             let size = preview.size_vec2();
             let fit = (image.width() / size.x).min(image.height() / size.y);
             ui.painter().image(
@@ -271,23 +334,11 @@ impl Gallery {
                 24.,
             );
         }
-        let footer = Rect::from_min_max(
-            egui::pos2(rect.left() + 9., image.bottom() + 1.),
-            rect.max - Vec2::splat(9.),
-        );
-        ui.place(
-            footer,
-            egui::Label::new(egui::RichText::new(&entry.title).strong())
-                .selectable(false)
-                .truncate(),
-        );
-        let tooltip = if entry.note.is_empty() {
-            entry.title.clone()
-        } else {
-            format!("{}\n{}", entry.title, entry.note)
-        };
-        let response = response.hover_hint(tooltip);
-        if filled {
+        if !compact {
+            gallery_details::paint_caption(ui, rect, title, image_size(entry, preview));
+        }
+        let response = response.pointer_hint_ui(|ui| capture_hover(ui, entry, preview));
+        if filled && (!compact || selected || response.contains_pointer() || response.has_focus()) {
             let checkbox_area = Rect::from_min_size(rect.min + Vec2::splat(9.), Vec2::splat(24.));
             ui.painter().rect_filled(checkbox_area, 6, palette.surface);
             let mut checked = selected;
@@ -347,17 +398,14 @@ impl Gallery {
     }
 }
 
-fn day_header(ui: &mut egui::Ui, rect: Rect, section: Section, count: usize) {
+fn other_header(ui: &mut egui::Ui, rect: Rect, section: Section, count: usize) {
+    let (label, icon) = match section {
+        Section::Day(_) => unreachable!(),
+        Section::UnknownDate => ("Date unknown", Icon::CalendarMonth),
+        Section::Waiting => ("Waiting for capture", Icon::Capture),
+    };
     let palette = appearance::palette(ui.ctx());
     ui.painter().rect_filled(rect, 5, palette.base);
-    let (label, icon) = match section {
-        Section::Day(date) => (
-            date.format("%Y / %B / %d · %A").to_string(),
-            Icon::CalendarDay,
-        ),
-        Section::UnknownDate => ("Date unknown".into(), Icon::CalendarDay),
-        Section::Waiting => ("Waiting for capture".into(), Icon::Capture),
-    };
     appearance::icon(
         ui.painter(),
         rect.left_center() + Vec2::new(16., 0.),
@@ -384,6 +432,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cards_show_full_image_and_project_size_and_keep_details_on_small_tiles() {
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::default();
+        let mut entry = album::Entry {
+            id: 2,
+            title: "090713-123456789".into(),
+            note: "Original caption".into(),
+            size: Some([1200, 600]),
+            captured_on: Some("2026-10-18".into()),
+            captured_time: None,
+            modified_at: None,
+        };
+        let preview = EntryPreview {
+            image: Some(ctx.load_texture(
+                "thumbnail",
+                egui::ColorImage::filled([4, 2], Color32::WHITE),
+                egui::TextureOptions::default(),
+            )),
+            bytes: Some(4096),
+        };
+        let mut frame = |entry: &album::Entry, width: f32, time, events| {
+            ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 160.));
+                        gallery.card(ui, rect, entry, Some(&preview), &[2], false);
+                    });
+                },
+            )
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        for (width, t) in [(290., 0.), (200., 0.05)] {
+            let card = frame(&entry, width, t, vec![]);
+            assert!(
+                card.iter().any(|s| s == "1200 × 600 px · 4.0 KB"),
+                "{card:?}"
+            );
+            assert!(
+                !card
+                    .iter()
+                    .any(|s| s.contains("Captured") || s.contains("09:07") || s.contains("2026"))
+            );
+        }
+        entry.captured_time = Some("09:07:13".into());
+        entry.modified_at = Some(std::time::SystemTime::now());
+        entry.title = "Sample title".into();
+        let narrow = frame(&entry, 100., 0.1, vec![]);
+        assert!(
+            narrow
+                .iter()
+                .any(|s| s.contains("1200") && s.contains("600"))
+        );
+        assert!(narrow.iter().any(|s| s == "Sample title"));
+        frame(
+            &entry,
+            72.,
+            0.2,
+            vec![egui::Event::PointerMoved(Pos2::new(52., 80.))],
+        );
+        frame(&entry, 72., 1., vec![]);
+        let tooltip = frame(&entry, 72., 1.1, vec![]);
+        for label in [
+            "Sample title",
+            "Original caption",
+            "Size",
+            "4.0 KB",
+            "Original",
+            "18 Oct 2026 · 09:07:13",
+            "Modified",
+            &gallery_details::date_text(entry.modified_at),
+            "Dimensions",
+            "1200 × 600 px",
+        ] {
+            assert!(
+                tooltip.iter().any(|s| s == label),
+                "missing {label}: {tooltip:?}"
+            );
+        }
+    }
+
+    #[test]
     fn album_shift_arrows_cross_dates_and_skip_waiting_slots() {
         use egui::{Event, Key, Modifiers};
         let ctx = egui::Context::default();
@@ -393,6 +533,8 @@ mod tests {
                 title: format!("Capture {id}"),
                 note: String::new(),
                 size: (id != 6).then_some([160, 90]),
+                captured_time: None,
+                modified_at: None,
                 captured_on: (id != 1).then(|| format!("2026-10-0{}", if id > 12 { 6 } else { 5 })),
             })
             .collect();
@@ -413,6 +555,7 @@ mod tests {
                             &entries,
                             &HashMap::new(),
                             TileSize::Medium,
+                            crate::library::DayStyle::default(),
                         );
                         assert!(action.is_none());
                         shown = ids;
@@ -492,6 +635,8 @@ mod tests {
             note: String::new(),
             size: Some([160, 90]),
             captured_on: date.map(str::to_owned),
+            captured_time: None,
+            modified_at: None,
         };
         let entries = [
             entry(1, "Older", Some("2026-10-05")),
@@ -503,7 +648,7 @@ mod tests {
         let mut frame = |events| {
             ctx.run(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(775., 760.))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(625., 760.))),
                     events,
                     ..Default::default()
                 },
@@ -515,6 +660,7 @@ mod tests {
                             &entries,
                             &HashMap::new(),
                             TileSize::Medium,
+                            crate::library::DayStyle::default(),
                         );
                         assert_eq!(visible, [2, 4, 1, 3]);
                     });
@@ -530,8 +676,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(labels.contains(&"2026 / October / 06 · Tuesday"));
-        assert!(labels.contains(&"2026 / October / 05 · Monday"));
+        assert!(labels.iter().any(|s| s.ends_with("Oct 6, 2026")));
+        assert!(labels.iter().any(|s| s.ends_with("Oct 5, 2026")));
         assert!(labels.contains(&"Date unknown"));
         let cards: Vec<_> = output
             .shapes
@@ -545,15 +691,27 @@ mod tests {
                 _ => None,
             })
             .collect();
+        // The first day's two cards fill the frame, and a single capture on
+        // the next day stays aligned to the same column.
+        let first = cards[0];
+        let second = cards[1];
+        assert!((first.left() - (625. - 14. - second.right())).abs() < 0.1);
+        assert_eq!(first.x_range(), cards[2].x_range());
         let click = |pos, pressed| egui::Event::PointerButton {
             pos,
             pressed,
             button: egui::PointerButton::Primary,
             modifiers: egui::Modifiers::NONE,
         };
-        for pos in [cards[0].center(), cards[1].min + Vec2::splat(20.)] {
+        for (pos, badge) in [
+            (cards[0].center(), "1 of 2 selected"),
+            (cards[1].min + Vec2::splat(20.), "2 selected"),
+        ] {
             frame(vec![egui::Event::PointerMoved(pos), click(pos, true)]);
             frame(vec![click(pos, false)]);
+            assert!(frame(vec![]).shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == badge)
+            }));
         }
         assert_eq!(gallery.selected, BTreeSet::from([2, 4]));
     }

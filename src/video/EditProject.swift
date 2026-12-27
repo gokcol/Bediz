@@ -238,6 +238,7 @@ struct VideoEditClip: Codable, Equatable, Identifiable {
 }
 
 struct VideoEditProject: Codable, Equatable {
+    static let maximumBytes = 128 * 1_024 * 1_024
     private(set) var version = 1
     var source: URL
     private(set) var clips: [VideoEditClip]
@@ -284,6 +285,35 @@ struct VideoEditProject: Codable, Equatable {
         }
         try values.encode(savedClips, forKey: .clips)
         if !references.isEmpty { try values.encode(references, forKey: .frameReferences) }
+    }
+
+    private static func projectEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        // Keep the size of a base64 string independent of how many '/' it contains.
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return encoder
+    }
+
+    func checkStorage(maximum: Int = Self.maximumBytes) throws {
+        // Encode the same structure as Save, including shared frame references, but
+        // count binary payloads instead of copying or base64-encoding them on every edit.
+        final class PayloadSize { var bytes = 0 }
+        let payload = PayloadSize()
+        let encoder = Self.projectEncoder()
+        encoder.dataEncodingStrategy = .custom { data, destination in
+            payload.bytes += ((data.count + 2) / 3) * 4
+            guard payload.bytes <= maximum else { throw VideoEditError.projectTooLarge }
+            var value = destination.singleValueContainer()
+            try value.encode("")
+        }
+        let metadata = try encoder.encode(self)
+        guard metadata.count <= maximum - payload.bytes else { throw VideoEditError.projectTooLarge }
+    }
+
+    func projectData() throws -> Data {
+        let data = try Self.projectEncoder().encode(self)
+        guard data.count <= Self.maximumBytes else { throw VideoEditError.projectTooLarge }
+        return data
     }
 
     var length: Int64 { clips.reduce(0) { $0 + $1.length } }
@@ -484,12 +514,41 @@ struct VideoEditProject: Codable, Equatable {
     }
 }
 
+struct VideoEditHistory {
+    private var previous: [VideoEditProject] = []
+    private var upcoming: [VideoEditProject] = []
+
+    var canUndo: Bool { !previous.isEmpty }
+    var canRedo: Bool { !upcoming.isEmpty }
+
+    mutating func record(from current: VideoEditProject, to next: VideoEditProject) throws {
+        // A refused edit must leave both stacks and the current project intact.
+        try next.checkStorage()
+        previous.append(current)
+        if previous.count > 32 { previous.removeFirst() }
+        upcoming.removeAll()
+    }
+
+    mutating func undo(_ current: VideoEditProject) -> VideoEditProject? {
+        guard let old = previous.popLast() else { return nil }
+        upcoming.append(current)
+        return old
+    }
+
+    mutating func redo(_ current: VideoEditProject) -> VideoEditProject? {
+        guard let next = upcoming.popLast() else { return nil }
+        previous.append(current)
+        return next
+    }
+}
+
 enum VideoEditError: LocalizedError {
-    case invalidProject, noVideo, noExport, artwork, render
+    case invalidProject, projectTooLarge, noVideo, noExport, artwork, render
 
     var errorDescription: String? {
         switch self {
         case .invalidProject: "The video project is incomplete or refers to a different recording."
+        case .projectTooLarge: "Video projects can be up to 128 MB. Remove a large image or freeze frame, or split the project."
         case .noVideo: "The source has no readable video track."
         case .noExport: "Bediz couldn’t export this video as MP4."
         case .artwork: "Choose an image or a Bediz project that can be opened as artwork."

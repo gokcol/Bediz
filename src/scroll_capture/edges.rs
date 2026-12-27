@@ -131,25 +131,30 @@ impl FixedBands {
             self.edges.left.into(),
             self.edges.top.into(),
         );
+        self.paint(&mut target);
+        Ok(target)
+    }
+
+    pub(super) fn paint(self, target: &mut RgbaImage) {
+        let (w, h) = target.dimensions();
         for (strip, x, y) in [
             (&self.start, 0, 0),
             (&self.end, w - self.end.width(), h - self.end.height()),
         ] {
             if strip.width() > 0 && strip.height() > 0 {
-                imageops::replace(&mut target, strip, x.into(), y.into());
+                imageops::replace(target, strip, x.into(), y.into());
             }
         }
         if w > self.view_width {
             let start = self.edges.left + self.prepended;
             let end = self.view_width - self.edges.right + self.prepended;
             self.controls.widen(
-                &mut target,
+                target,
                 start..end,
                 self.prepended,
                 w - self.view_width - self.prepended,
             );
         }
-        Ok(target)
     }
 }
 

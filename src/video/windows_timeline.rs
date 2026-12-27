@@ -1,6 +1,6 @@
 use super::*;
-use crate::app::windows_project::{Clip, Layer, MAX_DURATION_MS, Project};
-use std::{path::Path, sync::atomic::AtomicU64};
+use crate::app::windows_project::{Clip, Layer, MAX_DURATION_MS, Project, QUICK_PREVIEW_MS};
+use std::{ops::Range, path::Path, sync::atomic::AtomicU64};
 
 #[derive(Default)]
 pub(super) struct Timeline {
@@ -11,13 +11,26 @@ pub(super) struct Timeline {
     layer: Option<usize>,
     frame_request: Option<u64>,
     next_reference: u64,
-    preview: Option<tempfile::TempDir>,
+    preview: Option<Preview>,
     seek: Option<i64>,
     render: Option<Render>,
 }
 
+struct Preview {
+    folder: tempfile::TempDir,
+    span: Range<i64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderKind {
+    Quick,
+    Full,
+    Export,
+}
+
 struct Render {
-    preview: bool,
+    kind: RenderKind,
+    span: Range<i64>,
     returned_to: i64,
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
@@ -37,6 +50,7 @@ enum Action {
     Split,
     RemoveClip,
     Save,
+    QuickPreview,
     Preview,
     Source,
     Export,
@@ -53,7 +67,7 @@ impl Timeline {
 
     pub(super) fn player_file(&self, original: &Path) -> PathBuf {
         if let Some(preview) = &self.preview {
-            return preview.path().join("preview.mp4");
+            return preview.folder.path().join("preview.mp4");
         }
         self.project
             .as_ref()
@@ -182,8 +196,8 @@ impl MyImageApp {
         }
         let source = self.windows_timeline.project.as_ref().and_then(|project| {
             native_time.map(|(position, _)| {
-                if self.windows_timeline.preview.is_some() {
-                    project.source_time(position)
+                if let Some(preview) = &self.windows_timeline.preview {
+                    project.source_time((preview.span.start + position).min(preview.span.end - 1))
                 } else {
                     position.clamp(0, project.duration - 1)
                 }
@@ -204,13 +218,13 @@ impl MyImageApp {
             }
             if let Some(render) = &timeline.render {
                 ui.horizontal(|ui| {
-                    let fraction =
-                        render.progress.load(Ordering::Relaxed) as f32 / project.length() as f32;
+                    let fraction = render.progress.load(Ordering::Relaxed) as f32
+                        / (render.span.end - render.span.start) as f32;
                     ui.add(egui::ProgressBar::new(fraction).desired_width(220.).text(
-                        if render.preview {
-                            "Rendering preview…"
-                        } else {
-                            "Exporting MP4…"
+                        match render.kind {
+                            RenderKind::Quick => "Rendering quick preview…",
+                            RenderKind::Full => "Rendering preview…",
+                            RenderKind::Export => "Exporting MP4…",
                         },
                     ));
                     if appearance::icon_button(ui, "Cancel render", Icon::Close).clicked() {
@@ -337,16 +351,38 @@ impl MyImageApp {
                 {
                     action = Some(Action::Save);
                 }
-                if timeline.preview.is_some() {
+                if let Some(preview) = &timeline.preview {
                     if appearance::action_button(ui, "Show Source", Icon::Back, true, false)
                         .clicked()
                     {
                         action = Some(Action::Source);
                     }
-                } else if appearance::action_button(ui, "Preview Edits", Icon::Play, true, false)
-                    .clicked()
-                {
-                    action = Some(Action::Preview);
+                    if preview.span != (0..project.length()) {
+                        ui.label(format!(
+                            "Quick Preview  {} – {}",
+                            time(preview.span.start),
+                            time(preview.span.end)
+                        ));
+                    }
+                } else {
+                    if project.length() > QUICK_PREVIEW_MS
+                        && appearance::action_button(ui, "Quick Preview · 10 s", Icon::Play, source.is_some(), false)
+                            .hover_hint("Preview ten seconds around the playhead. Export still includes every clip.")
+                            .clicked()
+                    {
+                        action = Some(Action::QuickPreview);
+                    }
+                    let full_label = if project.length() > QUICK_PREVIEW_MS {
+                        "Full Preview"
+                    } else {
+                        "Preview Edits"
+                    };
+                    if appearance::action_button(ui, full_label, Icon::Play, true, false)
+                        .hover_hint("Render a preview of the entire edited video.")
+                        .clicked()
+                    {
+                        action = Some(Action::Preview);
+                    }
                 }
                 ui.weak(format!("Edited length  {}", time(project.length())));
             });
@@ -365,49 +401,58 @@ impl MyImageApp {
             Action::Annotate => self.request_windows_frame(ctx, time, None),
             Action::Edit(layer) => self.request_windows_frame(ctx, time, Some(layer)),
             Action::Seek(source) => {
-                if let Some(player) = &self.video_player {
-                    let time = self
-                        .windows_timeline
-                        .project
-                        .as_ref()
-                        .filter(|_| self.windows_timeline.preview.is_some())
-                        .map_or(source, |p| p.output_time(source));
-                    player.seek(time);
+                let timeline = &self.windows_timeline;
+                if let (Some(preview), Some(project)) = (&timeline.preview, &timeline.project) {
+                    let output = project.output_time(source);
+                    if preview.span.contains(&output) {
+                        if let Some(player) = &self.video_player {
+                            player.seek(output - preview.span.start);
+                        }
+                    } else {
+                        self.return_to_windows_source(source);
+                    }
+                } else if let Some(player) = &self.video_player {
+                    player.seek(source);
                 }
             }
             Action::Save => {
                 self.save_windows_video();
             }
-            Action::Preview => self.start_windows_video_render(ctx, time, true),
-            Action::Export => self.start_windows_video_render(ctx, time, false),
+            Action::QuickPreview => self.start_windows_video_render(ctx, time, RenderKind::Quick),
+            Action::Preview => self.start_windows_video_render(ctx, time, RenderKind::Full),
+            Action::Export => self.start_windows_video_render(ctx, time, RenderKind::Export),
             Action::Source => self.return_to_windows_source(time),
             action => {
                 let timeline = &mut self.windows_timeline;
                 let Some(project) = &mut timeline.project else {
                     return;
                 };
-                let changed = match action {
+                let changed = project.try_edit(timeline.file.as_deref(), |project| match action {
                     Action::Trim(range) => project.trim(timeline.clip, range),
-                    Action::Split => {
-                        let changed = project.split(timeline.clip, time);
-                        if changed {
-                            timeline.clip += 1;
-                        }
-                        changed
-                    }
+                    Action::Split => project.split(timeline.clip, time),
                     Action::RemoveClip => project.remove(timeline.clip),
                     Action::Delete(index) if index < project.layers.len() => {
                         project.layers.remove(index);
-                        timeline.layer = None;
                         true
                     }
                     _ => false,
-                };
-                if changed {
-                    timeline.clip = timeline.clip.min(project.clips.len() - 1);
-                    timeline.changed = true;
-                    self.return_to_windows_source(time);
+                });
+                match changed {
+                    Err(message) => {
+                        self.error = Some(message);
+                        return;
+                    }
+                    Ok(false) => return,
+                    Ok(true) => {}
                 }
+                match action {
+                    Action::Split => timeline.clip += 1,
+                    Action::Delete(_) => timeline.layer = None,
+                    _ => {}
+                }
+                timeline.clip = timeline.clip.min(project.clips.len() - 1);
+                timeline.changed = true;
+                self.return_to_windows_source(time);
             }
         }
     }
@@ -472,17 +517,18 @@ impl MyImageApp {
         request: frame_annotation::Request,
         duration: i64,
         art: Option<frame_annotation::Artwork>,
-    ) -> bool {
+    ) -> Result<(), String> {
+        use super::frame_annotation::FRAME_UNAVAILABLE;
         let timeline = &mut self.windows_timeline;
         if timeline.frame_request != Some(request.id) {
-            return false;
+            return Err(FRAME_UNAVAILABLE.into());
         }
         if let Some(art) = art {
             let Some(project) = &mut timeline.project else {
-                return false;
+                return Err(FRAME_UNAVAILABLE.into());
             };
             if !(1..=request.available).contains(&duration) {
-                return false;
+                return Err(FRAME_UNAVAILABLE.into());
             }
             let layer = Layer {
                 start: request.time,
@@ -490,7 +536,10 @@ impl MyImageApp {
                 reference: art.reference,
                 annotations: art.annotations,
             };
-            if request.editing {
+            let changed = project.try_edit(timeline.file.as_deref(), |project| {
+                if !request.editing {
+                    return project.add_layer(layer);
+                }
                 let Some(previous) = timeline
                     .layer
                     .and_then(|index| project.layers.get_mut(index))
@@ -498,27 +547,32 @@ impl MyImageApp {
                     return false;
                 };
                 *previous = layer;
-            } else {
-                if !project.add_layer(layer) {
-                    return false;
-                }
+                true
+            })?;
+            if !changed {
+                return Err(FRAME_UNAVAILABLE.into());
+            }
+            if !request.editing {
                 timeline.layer = Some(project.layers.len() - 1);
             }
             timeline.changed = true;
             self.return_to_windows_source(request.time);
-            self.show_video_status(
-                "Annotation added to the timeline. Preview Edits plays the result.",
-            );
+            self.show_video_status("Annotation saved to the timeline. Preview to see the result.");
         }
         self.windows_timeline.frame_request = None;
-        true
+        Ok(())
     }
 
-    fn start_windows_video_render(&mut self, ctx: &egui::Context, position: i64, preview: bool) {
-        let Some(project) = self.windows_timeline.project.clone() else {
+    fn start_windows_video_render(&mut self, ctx: &egui::Context, position: i64, kind: RenderKind) {
+        let Some(mut project) = self.windows_timeline.project.clone() else {
             return;
         };
-        let destination = if preview {
+        let span = if kind == RenderKind::Quick {
+            project.quick_preview(position)
+        } else {
+            0..project.length()
+        };
+        let destination = if kind != RenderKind::Export {
             None
         } else {
             let name = project
@@ -547,7 +601,8 @@ impl MyImageApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         self.windows_timeline.render = Some(Render {
-            preview,
+            kind,
+            span,
             returned_to: project.output_time(position),
             cancel: cancel.clone(),
             progress: progress.clone(),
@@ -586,10 +641,17 @@ impl MyImageApp {
         match result {
             Ok(Rendered::Preview(preview)) => {
                 self.video_player = None;
-                self.windows_timeline.preview = Some(preview);
+                self.windows_timeline.preview = Some(Preview {
+                    folder: preview,
+                    span: render.span,
+                });
                 self.windows_timeline.seek = Some(render.returned_to);
                 self.video_open_pending = true;
-                self.show_video_status("Edited preview is ready");
+                self.show_video_status(if render.kind == RenderKind::Quick {
+                    "Quick Preview is ready. Export MP4 includes the full edited video."
+                } else {
+                    "Edited preview is ready"
+                });
             }
             Ok(Rendered::File(path)) => {
                 self.status = format!("Exported {}", path.display());

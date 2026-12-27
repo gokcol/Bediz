@@ -14,13 +14,29 @@ private struct RecorderError: LocalizedError {
     }
 }
 
+// A camera may stop sending samples without reporting an error. Use receipt
+// time, not pixel changes: a perfectly still presenter is still a live feed.
+struct PresenterFrame<Frame> {
+    private var last: (value: Frame, received: UInt64)?
+    var hasReceivedFrame: Bool { last != nil }
+
+    mutating func receive(_ frame: Frame, at now: UInt64) {
+        last = (frame, now)
+    }
+
+    func current(at now: UInt64) -> Frame? {
+        guard let last, now >= last.received, now - last.received < 2_000_000_000 else { return nil }
+        return last.value
+    }
+}
+
 // Share a single camera between the live preview and the recording encoder.
 private final class WebcamSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private static let queue = DispatchQueue(label: "com.myimage.app.webcam")
     private static let log = Logger(subsystem: "com.myimage.app", category: "PresenterCamera")
     let session = AVCaptureSession()
     private let lock = NSLock()
-    private var frame: CIImage?
+    private var frame = PresenterFrame<CIImage>()
     private var failure: String?
 
     override init() {
@@ -87,15 +103,19 @@ private final class WebcamSource: NSObject, AVCaptureVideoDataOutputSampleBuffer
     func snapshot() -> (frame: CIImage?, failure: String?) {
         lock.lock()
         defer { lock.unlock() }
-        return (frame, failure)
+        let image = frame.current(at: DispatchTime.now().uptimeNanoseconds)
+        if image == nil, frame.hasReceivedFrame {
+            return (nil, "Presenter camera paused. Check your camera connection.")
+        }
+        return (image, failure)
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let buffer = sample.imageBuffer else { return }
         let image = CIImage(cvPixelBuffer: buffer)
         lock.lock()
-        let firstFrame = frame == nil
-        frame = image
+        let firstFrame = !frame.hasReceivedFrame
+        frame.receive(image, at: DispatchTime.now().uptimeNanoseconds)
         failure = nil
         lock.unlock()
         if firstFrame { Self.log.notice("First camera frame received") }
@@ -117,7 +137,7 @@ private final class WebcamPreview {
     }
 
     func show(target: CGRect, position: CGPoint, windowID: CGWindowID, sizeRatio: CGFloat, mirrored: Bool) {
-        guard source.snapshot().frame != nil else { return }
+        guard source.snapshot().frame != nil else { hide(); return }
         var bounds = target
         if windowID != 0 {
             guard let window = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID)
@@ -341,6 +361,8 @@ private final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private let cameraSize: CGFloat
     private let cameraMirrored: Bool
     private var webcam: WebcamSource?
+    private var cameraMissing = false
+    private var cameraInterrupted = false
     private let maxNanoseconds: UInt64
     private let diskReserve: UInt64
     private let audioSource: AudioSource
@@ -828,12 +850,12 @@ private final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate,
     private func tick() {
         let camera = webcam?.snapshot()
         let cameraFrame = camera?.frame
-        if let failure = camera?.failure {
+        if lastFrameIndex < 0, let failure = camera?.failure {
             fail(RecorderError(failure))
             return
         }
         let captureReady = windowTiles.isEmpty ? screenFrame != nil : windowFrames.count == windowTiles.count
-        guard captureReady, cameraPosition == nil || cameraFrame != nil else {
+        guard captureReady, lastFrameIndex >= 0 || cameraPosition == nil || cameraFrame != nil else {
             if lastFrameIndex == -1 {
                 startupTicks += 1
                 if startupTicks > Int(frameRate.fps * 8) {
@@ -841,6 +863,16 @@ private final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate,
                 }
             }
             return
+        }
+        // Once recording starts the screen and audio must continue through a
+        // webcam interruption. The next fresh sample restores the bubble.
+        if lastFrameIndex >= 0, activeStart != nil, cameraPosition != nil {
+            let missing = cameraFrame == nil
+            if missing != cameraMissing {
+                cameraMissing = missing
+                cameraInterrupted = cameraInterrupted || missing
+                publish(1, missing ? "Presenter camera paused. Screen recording continues." : "")
+            }
         }
         let now = DispatchTime.now().uptimeNanoseconds
         if lastFrameIndex < 0 && countdownNanoseconds > 0 {
@@ -962,6 +994,7 @@ private final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate,
                 self.publish(2)
             case 2 where self.lastFrameIndex >= 0 && self.activeStart == nil:
                 self.activeStart = DispatchTime.now().uptimeNanoseconds
+                self.cameraMissing = false
                 self.publish(1)
             case 3:
                 self.finish()
@@ -1018,7 +1051,9 @@ private final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate,
         audioInput?.markAsFinished()
         writer.finishWriting { [self] in
             if writer.status == .completed {
-                let messages = [note, usedFallbackRate ? fallbackNotice : nil].compactMap { $0 }
+                let messages = [note, usedFallbackRate ? fallbackNotice : nil,
+                                cameraInterrupted ? "The presenter camera was unavailable for part of the recording." : nil]
+                    .compactMap { $0 }
                 publish(4, messages.joined(separator: " · "))
             } else {
                 publish(-1, writer.error?.localizedDescription ?? "The video could not be finalized.")

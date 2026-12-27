@@ -304,7 +304,8 @@ impl Grid {
         }
         let mut pixels = std::mem::take(image).into_raw();
         let len = (area(size) * 4) as usize;
-        if pixels.try_reserve_exact(len - pixels.len()).is_err() {
+        let extra = len - pixels.len();
+        if !super::reserve_growth(&mut pixels, extra) {
             *image = RgbaImage::from_raw(w, h, pixels).unwrap();
             return Err("Not enough memory to extend the panorama.".into());
         }
@@ -435,7 +436,7 @@ impl Stitcher {
 
     /// If the last pass cannot be completed, the user can explicitly
     /// keep the last full rectangle. Move the original footer back too.
-    pub(crate) fn into_scroll_image(self) -> RgbaImage {
+    pub(super) fn into_flat_image(self) -> RgbaImage {
         let Some(grid) = self.grid else {
             return self.image;
         };
@@ -519,6 +520,8 @@ impl Stitcher {
         let b = focus(frame, grid.config.edges, direction);
         let rows = panorama::motion_rows(&a, &b);
         let measured = panorama::match_rows(&a, &b, &rows, None);
+        // Both matching crops can be viewport-sized. Release them before growth.
+        drop((a, b));
         // Excel repaints the selection border when a different cell is
         // focused. A stationary sheet is not a lost overlap.
         if measured == Some(0) {

@@ -16,6 +16,7 @@ mod multi_pane_tests;
 mod panorama;
 #[cfg(test)]
 mod robustness_tests;
+mod strips;
 mod window;
 pub(crate) use panorama::PanSample;
 pub(crate) use panorama::{ScrollDirection, settled_pan_frames, transpose};
@@ -55,7 +56,9 @@ pub struct Stitcher {
     pub(crate) speed: ScrollSpeed,
     // Also applies to late frames after Pause, Manual or Done.
     pub(crate) one_way: Option<i32>,
-    pub image: RgbaImage,
+    // The flat buffer moves into strips on the first horizontal extension.
+    image: RgbaImage,
+    strips: strips::Strips,
     last: RgbaImage,
     pub sections: usize,
     window_size: Option<(u32, u32)>,
@@ -76,6 +79,7 @@ impl Stitcher {
             one_way: None,
             last: image.clone(),
             image,
+            strips: strips::Strips::default(),
             sections: 1,
             window_size: None,
             window_area: None,
@@ -90,11 +94,13 @@ impl Stitcher {
     }
     pub fn window(image: RgbaImage) -> Self {
         let size = image.dimensions();
-        Self {
-            window_size: Some(size),
-            window_tracks: Some(window::WindowTracks::new(image.clone())),
-            ..Self::new(image)
-        }
+        let mut stitch = Self::new(image);
+        stitch.window_size = Some(size);
+        // Each pane tracks its own last frame. Reuse the outer matching
+        // buffer as the reference for detecting new panes.
+        let initial = std::mem::take(&mut stitch.last);
+        stitch.window_tracks = Some(window::WindowTracks::new(initial));
+        stitch
     }
     pub fn region(image: RgbaImage) -> Self {
         let (width, height) = image.dimensions();
@@ -162,12 +168,9 @@ impl Stitcher {
     }
     fn join_window(&mut self, frame: &RgbaImage) -> Result<bool, JoinError> {
         if let Some(window) = &mut self.window_tracks {
-            let Some(image) = window.observe(frame)? else {
-                return Ok(false);
-            };
-            self.image = image;
-            self.sections += 1;
-            return Ok(true);
+            let added = window.observe(frame, &mut self.image)?;
+            self.sections += usize::from(added);
+            return Ok(added);
         }
         if let Some(rect) = self.window_area {
             if self.last.dimensions() == frame.dimensions() && similar_frame(&self.last, frame) {
@@ -300,14 +303,9 @@ impl Stitcher {
         let old_height = self.image.height();
         let mut bytes = std::mem::take(&mut self.image).into_raw();
         let extra = added as usize * stride;
-        if bytes.capacity() - bytes.len() < extra {
-            let spare = (bytes.len() / 4).min(16 * 1024 * 1024);
-            if bytes.try_reserve_exact(extra.max(spare)).is_err()
-                && bytes.try_reserve_exact(extra).is_err()
-            {
-                self.image = RgbaImage::from_raw(next.width(), old_height, bytes).unwrap();
-                return Err("Not enough memory. Choose Done to keep the accepted sections.".into());
-            }
+        if !reserve_growth(&mut bytes, extra) {
+            self.image = RgbaImage::from_raw(next.width(), old_height, bytes).unwrap();
+            return Err("Not enough memory. Choose Done to keep the accepted sections.".into());
         }
         let inset = JOIN_INSET.min(overlap / 2);
         let insertion = (old_height - self.footer_height - inset) as usize * stride;
@@ -320,6 +318,18 @@ impl Stitcher {
         self.sections += 1;
         Ok(true)
     }
+}
+
+// Small wheel steps should not reallocate every row. Keep the same bounded
+// headroom for vertical and two-dimensional capture, retrying without it on
+// memory-constrained systems.
+fn reserve_growth(bytes: &mut Vec<u8>, extra: usize) -> bool {
+    if bytes.capacity() - bytes.len() >= extra {
+        return true;
+    }
+    let spare = (bytes.len() / 4).min(16 * 1024 * 1024);
+    bytes.try_reserve_exact(extra.max(spare)).is_ok()
+        || (spare > extra && bytes.try_reserve_exact(extra).is_ok())
 }
 
 fn crop(image: &RgbaImage, rect: crate::selection::PixelRect) -> RgbaImage {

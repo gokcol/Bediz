@@ -6,6 +6,17 @@ Capture screenshots, record video, and annotate images or paused video frames on
 
 [Get Bediz from Microsoft Store](https://apps.microsoft.com/detail/9PL3HWB23J38). Record a display or up to four windows in one MP4, then play it back and annotate individual frames in Bediz.
 
+## New in Bediz 5.2
+
+- **Library and Albums.** Filter by file type, resize thumbnails with the slider and choose how to group captures by day. Cards show dimensions and file size together. Hover over a thumbnail to see the original and modified times when available.
+- **Return to your place on Mac.** Click the Bediz Dock icon to return to the same view, selection and scroll position.
+- **Large albums and libraries.** Album saves check for conflicting changes and reuse unchanged records on Mac volumes with file cloning. The file format is unchanged. Library searches reuse their ordering and calendar, and extending a keyboard range updates just the changed items.
+- **Capture across displays.** Any display prepares monitors in parallel and identifies when only some displays are available. Selecting a specific monitor prevents the shortcut from silently switching to another display.
+- **Scroll capture.** Long horizontal and automatic vertical captures keep newly exposed strips and assemble the final image on a background worker. Panorama reuses space as the image grows.
+- **Video editing.** The editor checks the 128 MiB project limit before accepting changes. The limit applies to the editable project, including embedded images. It does not limit the source recording or exported movie.
+- **Windows Quick Preview.** For edits longer than ten seconds, choose **Quick Preview · 10 s** near the playhead or **Full Preview** for the complete timeline. **Export MP4** always exports the entire edit.
+- **Mac presenter camera.** If the camera stops delivering frames during recording, Bediz flags the interruption and keeps recording the screen. When frames resume the presenter reappears.
+
 ## New in Bediz 5.1
 
 - **Edit curved arrows.** Arrowheads, circles and diamonds stay attached through tight bends. Switch to an elbow and the bend handle stays on the line.
@@ -31,7 +42,7 @@ Capture screenshots, record video, and annotate images or paused video frames on
 
 Open **Home** to start a capture, record video or create an image from a template. In **Editor**, add editable arrows, shapes, stamps, steps, callouts, highlights and freehand ink. Use **Library** to browse projects or **Albums** to group related captures.
 
-Bediz automatically creates and saves **`.myimage` projects**, keeping each original image and its editable changes together in one portable file. Browse image projects in **Library** and find recent projects, videos and albums in **Recents**. Switching images or quitting flushes pending edits; opening a project keeps its place until you change it. Existing capture/project pairs are matched by their original pixels, and verified old captures in MyImage’s dated storage are moved to Trash. External imported originals stay untouched. Deleting a project also trashes any remaining managed legacy image associated with it. **Save As…** saves an editable `.myimage` project or a flattened JPG, PNG, GIF, HEIF, TIFF, WebP or PDF copy with visible annotations included. Image edits are stored as reversible settings in the project.
+Bediz automatically creates and saves **`.myimage` projects**, keeping each original image and its editable changes together in one portable file. Browse images, videos and Step Recorder walkthroughs in **Library** and find recent projects, videos and albums in **Recents**. Switching images or quitting flushes pending edits; opening a project keeps its place until you change it. Existing capture/project pairs are matched by their original pixels, and verified old captures in MyImage’s dated storage are moved to Trash. External imported originals stay untouched. Deleting a project also trashes any remaining managed legacy image associated with it. **Save As…** saves an editable `.myimage` project or a flattened JPG, PNG, GIF, HEIF, TIFF, WebP or PDF copy with visible annotations included. Image edits are stored as reversible settings in the project.
 
 Real capture, rounded PNG saving/viewing, and both physical capture shortcuts were verified on macOS in the capture milestone. Annotation and library milestones include automated tests and native macOS browsing, save/reopen, and editing checks. The export, image-edit, privacy, markup, freehand, grouping, layout, layers, clipboard, and 0.13.0 preset milestones add independent image/PDF checks and native macOS editing, export, and project-reopening checks. Results are recorded in [the validation record](docs/RELEASE-VALIDATION.md). Windows runtime validation remains pending.
 
@@ -327,10 +338,12 @@ Dates use the computer's local time. A completed PNG is published without overwr
 Right-click a thumbnail for **Open in Editor**, **Copy**, **Rename**, **Duplicate**, **Favorites**, **File info**, and **Reveal in Finder/Explorer**. **Copy** puts one saved image on the system clipboard at full resolution, including transparency and the saved annotations/effects of `.myimage` projects. It runs in the background, confirms **Copied to clipboard**, and keeps the open document and Recents order unchanged. A selected batch stays selected when right-clicked; Copy is available for a single file. Duplicating a `.myimage` file retains its original and editable objects; renaming preserves its extension and never replaces another file. Recents also offers **Reveal in Library** for files inside the library folder and **Remove from Recents**, which hides entries without deleting files. Reopening a hidden file adds it back.
 
 1. Choose **Library** in the top toolbar. It browses the same folder used for new captures, including images and `.myimage` projects in its subfolders.
-2. Browse **All files**, **Images**, **Projects** or **Favorites**, then select a year, month or day. Collection counts, clickable breadcrumbs and Back/Forward make it easy to move between dates. Search narrows filenames within that collection and date.
-3. Sort by **Date modified**, **Date created**, **Name** or **Size**. Click the active sort again (or its direction arrow) to reverse the order. Creation timestamps come from the filesystem; unavailable dates appear last. Switch between grid and list views, with S/M/L thumbnail sizes.
+2. Under **Collections**, choose **All files**, **Images** (including editable projects), **Videos** (MP4 and MOV), **Step Captures**, or **Favorites**. Each Step Recorder walkthrough appears once. Double-click it to review all its steps. Other albums stay in **Albums**. Select a year, month or day, or search within a collection. The date counts follow the collection, and Back and Forward restore earlier views.
+3. Sort by **Date modified**, **Date created**, **Name** or **Size**. Click the active sort again (or its direction arrow) to reverse the order. Drag the slider to set a preferred thumbnail width from 56 to 288 px. Bediz distributes extra space evenly across the columns so full rows reach both edges. The buttons at each end adjust the preferred width by 16 px. With the slider focused, the arrow keys adjust it by 1 px.
 4. Double-click a thumbnail or choose **Open in Editor**. Project annotations stay editable. Hover a card to star it, or use its right-click menu. Favorites and display preferences are remembered.
 5. Use **Refresh library** after changing files outside Bediz. Returning to Library and successfully saving a capture, project, or export also refreshes the listing. **Folder** selects the library and destination for future captures.
+
+In **Settings → Library → Date groups**, choose **Framed days** (the default), **Slim bands** or **Date rail**. These styles apply to Gallery Cards, Classic and an album’s **Browse by date** view. Click a date heading to fold or unfold a day. Its checkbox selects or deselects the entire day, including items outside the viewport. Shift ranges skip folded days.
 
 Project thumbnails include saved image edits and annotations. Browsing does not discard the image currently open in the editor; opening a different item prompts to save unsaved changes. Save projects beside their source captures to find both in the same dated folder.
 
@@ -610,7 +623,7 @@ Reopen `/Applications/Bediz.app`, explicitly request capture, grant permission i
 
 macOS capture uses **ScreenCaptureKit's `SCScreenshotManager`**, which requires macOS 14 or later. Windows uses **GDI `BitBlt` through `xcap 0.9.8`**. `xcap` also supplies display metadata on both platforms. There is no legacy CoreGraphics screenshot fallback on macOS, and Windows Graphics Capture is not implemented. Capture errors are reported; permission failures do not produce substitute blank images. Secure/protected content and HDR fidelity are not guaranteed by this milestone.
 
-On macOS, mirrored displays are matched automatically as the same desktop; no monitor-name selection is needed. Capture refreshes display IDs and bounds after any timer delay so changes made while Capture Now is open are reflected in the selection overlay. A disconnected unrelated display still produces an error rather than capturing a different desktop.
+On macOS, mirrored displays are matched automatically as the same desktop; no monitor-name selection is needed. Capture refreshes display IDs and bounds after any timer delay so changes made while Capture Now is open are reflected in the selection overlay. If a specifically selected display disconnects, Bediz asks you to select another one. With Any display, the overlay remains available on working monitors.
 
 ## Development and validation
 
@@ -620,6 +633,8 @@ cargo run -- --demo
 ```
 
 `--demo` substitutes a generated 1600 × 1000 test image for screen pixels. It exercises selection, masks, saving, and viewing without requesting Screen Recording access. Every demo launch starts with isolated defaults and an output folder at the system temporary directory's `MyImage-demo` subfolder; it does not load or persist normal settings. Demo success does not validate real capture, monitor placement, permissions, or global shortcuts.
+
+The regular suite includes synthetic checks for disconnected and slow monitors, 50,000 Library items, long Shift selections, repeated scrolling, save failures and video edits around the project size limit. See [performance checks](docs/PERFORMANCE.md) for reproducible benchmarks.
 
 See [release validation](docs/RELEASE-VALIDATION.md) for the manual desktop checks and verification record.
 

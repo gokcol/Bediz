@@ -154,10 +154,18 @@ fn save_projects(
                         let next_id = album.next_id;
                         let entry = album.capture_slot(&title)?;
                         entry.size = Some(document.output_size());
+                        // Filling a named placeholder retains its title, so read the source stem.
+                        entry.captured_time = crate::gallery_details::time_from_stem(&title);
+                        entry.modified_at = file
+                            .metadata()
+                            .ok()
+                            .and_then(|metadata| metadata.modified().ok())
+                            .filter(valid_modified_time);
                         entry.captured_on = crate::library::capture_date(root, &source)
                             .or_else(|| {
-                                let modified = file.metadata().ok()?.modified().ok()?;
-                                Some(chrono::DateTime::<chrono::Local>::from(modified).date_naive())
+                                entry.modified_at.map(|modified| {
+                                    chrono::DateTime::<chrono::Local>::from(modified).date_naive()
+                                })
                             })
                             .map(|date| date.to_string());
                         let id = entry.id;
@@ -197,11 +205,7 @@ fn save_projects(
             Ok(())
         },
     )?;
-    if !unchanged(path, &version) {
-        return Err("The destination album changed during the move. Try again.".into());
-    }
-    file.persist(path)
-        .map_err(|error| format!("Cannot save album {}: {}", path.display(), error.error))?;
+    storage::replace(file, path, &version)?;
     Ok((reader.album, saved))
 }
 
@@ -254,6 +258,10 @@ fn stage_project(
         .map_err(|error| error.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
     io::copy(&mut source, &mut file)
+        .and_then(|_| match entry.modified_at {
+            Some(modified) => file.as_file().set_modified(modified),
+            None => Ok(()),
+        })
         .and_then(|_| file.as_file().sync_all())
         .map_err(|error| format!("Cannot save {}: {error}", entry.title))?;
     Ok(file)
@@ -342,6 +350,8 @@ pub(crate) fn undo_move(receipt: &MoveReceipt) -> Result<(Album, Vec<PathBuf>), 
                 let entry = &mut album.entries[index];
                 entry.size = None;
                 entry.captured_on = None;
+                entry.captured_time = None;
+                entry.modified_at = None;
                 album.moved_projects.remove(&id);
             }
         }
@@ -428,14 +438,8 @@ fn publish_restore(
                 "A restored project could not be verified. The album has been kept.".into(),
             );
         }
-        if !unchanged(path, version) {
-            return Err("The album changed during the move. Try again.".into());
-        }
         drop(reader);
-        staged
-            .persist(path)
-            .map_err(|error| format!("Cannot update album {}: {}", path.display(), error.error))?;
-        Ok(())
+        storage::replace(staged, path, version)
     })();
     if let Err(error) = result {
         // The album is still intact. Roll back only files that we created and
@@ -537,13 +541,25 @@ mod tests {
             annotations: Vec::new(),
             geometry: Default::default(),
         };
-        let first = root.join("first.myimage");
+        let first = root.join("090713-123456789.myimage");
         let second = root.join("second.myimage");
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for path in [&first, &second] {
             document::save_project(&doc, path).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
         }
         let original = fs::read(&first).unwrap();
-        let (_, saved) = save_projects(&album, vec![first.clone(), second.clone()], root).unwrap();
+        let (moved, saved) =
+            save_projects(&album, vec![first.clone(), second.clone()], root).unwrap();
+        assert_eq!(moved.entries[0].title, "First step");
+        assert_eq!(moved.entries[0].capture_time().as_deref(), Some("09:07:13"));
+        assert_eq!(moved.entries[0].modified_at, Some(modified));
+        assert_eq!(moved.entries[1].capture_time(), None);
         let receipt = MoveReceipt {
             album: album.clone(),
             entries: saved.into_iter().map(|(project, _)| project).collect(),
@@ -560,12 +576,15 @@ mod tests {
         document::save_project(&doc, &second).unwrap();
         let (undone, paths) = undo_move(&receipt).unwrap();
         assert_eq!(paths, [first.clone(), second.clone()]);
+        assert_eq!(fs::metadata(&first).unwrap().modified().unwrap(), modified);
         assert_eq!(fs::read(first).unwrap(), original);
         assert_eq!(fs::read(second).unwrap(), original);
         assert_eq!(undone.entries.len(), 1);
         assert_eq!(undone.entries[0].id, 1);
         assert_eq!(undone.entries[0].title, "First step");
         assert_eq!(undone.entries[0].note, "Leave this slot for later");
+        assert_eq!(undone.entries[0].captured_time, None);
+        assert_eq!(undone.entries[0].modified_at, None);
         assert_eq!(undone.captures(), 0);
         assert!(undo_move(&receipt).is_err());
     }
@@ -589,7 +608,8 @@ mod tests {
         text.text = "Keep this editable".into();
         doc.annotations.push(text);
         let date = |day| chrono::NaiveDate::from_ymd_opt(2026, 10, day).unwrap();
-        append(&path, &doc, "First", Some(date(5))).unwrap();
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        append_import(&path, &doc, "First", Some(date(5)), Some(modified)).unwrap();
         append(&path, &doc, "Second", Some(date(6))).unwrap();
         change(&path, Change::Placeholder).unwrap();
         let original = fs::read(&path).unwrap();
@@ -625,6 +645,10 @@ mod tests {
             ]
         );
         assert_eq!(fs::read(&paths[0]).unwrap(), project_bytes);
+        assert_eq!(
+            fs::metadata(&paths[0]).unwrap().modified().unwrap(),
+            modified
+        );
         assert_eq!(
             document::load_project(&paths[1]).unwrap().edit_state(),
             doc.edit_state()

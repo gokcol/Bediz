@@ -147,13 +147,13 @@ fn final_pass_verifies_each_edge_after_pixel_drift_without_hiding_real_gaps() {
         // uncovered pixels in an exported image.
         assert!(short.grid_step(&view(x - dir.sign() * 2, y)).unwrap());
         assert_eq!(short.grid_progress().unwrap().direction, Some(dir));
-        assert_eq!(short.into_scroll_image().height(), VIEW.1 + y - 36);
+        assert_eq!(short.finish(false).unwrap().height(), VIEW.1 + y - 36);
         // Simulate a tiny overestimate in the accumulated travel. The frame
         // is exactly aligned with the previous completed strip at the edge.
         stitch.grid.as_mut().unwrap().progress.origin.0 -= dir.sign() * 2;
         assert!(stitch.grid_step(&view(x, y)).unwrap());
         assert_eq!(stitch.grid_progress().unwrap().direction, None);
-        assert!(stitch.into_scroll_image() == sheet((VIEW.0 + 74, VIEW.1 + y), EDGES, (0, 0)));
+        assert!(stitch.finish(false).unwrap() == sheet((VIEW.0 + 74, VIEW.1 + y), EDGES, (0, 0)));
     }
 }
 
@@ -212,7 +212,7 @@ fn excel_scrollbars_crossing_guides_are_sampled_after_the_fade() {
                 == overlay
         );
     }
-    assert!(stitch.into_scroll_image() == sheet((580, 420), edges, (0, 0)));
+    assert!(stitch.finish(false).unwrap() == sheet((580, 420), edges, (0, 0)));
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn fixed_toolbars_appear_once_while_column_headings_continue_across_the_grid() {
             pan.observe_window(sides.crop(render(view, (*x, 0))))
                 .unwrap();
         }
-        let actual = pan.bands.unwrap().compose(pan.image).unwrap();
+        let actual = pan.finish(false).unwrap();
         let expected = render(
             (view.0 + *path.iter().max().unwrap() as u32, view.1),
             (0, 0),
@@ -493,10 +493,10 @@ fn finish_before_the_first_turn_locks_height_and_preserves_fixed_edges() {
     stitch.mark_grid_edge();
     assert_eq!(stitch.grid_progress().unwrap().direction, Some(Left));
     assert!(stitch.grid_step(&view(40, 18)).unwrap());
-    assert!(stitch.clone().into_scroll_image() == sheet((289, 160), EDGES, (0, 0)));
+    assert!(stitch.clone().finish(false).unwrap() == sheet((289, 160), EDGES, (0, 0)));
     assert!(stitch.grid_step(&view(-4, 18)).unwrap());
     assert!(stitch.grid_progress().unwrap().direction.is_none());
-    assert!(stitch.into_scroll_image() == sheet((289, 178), EDGES, (0, 0)));
+    assert!(stitch.finish(false).unwrap() == sheet((289, 178), EDGES, (0, 0)));
 }
 
 #[test]
@@ -539,7 +539,7 @@ fn panorama_can_use_the_starting_width_and_known_bottom() {
     assert!(result.unwrap());
     assert_eq!(requests, 2);
     assert_eq!(stitch.grid_progress().unwrap().direction, None);
-    assert!(stitch.into_scroll_image() == sheet((200, 416), EDGES, (0, 0)));
+    assert!(stitch.finish(false).unwrap() == sheet((200, 416), EDGES, (0, 0)));
 }
 
 #[test]
@@ -622,7 +622,7 @@ fn fixed_edges_vertical_horizontal_single_both_and_transposed() {
                 Stitcher::region(base)
             };
             assert!(stitch.observe_window(next).unwrap());
-            let body = stitch.image;
+            let body = stitch.finish(false).unwrap();
             let expected = sheet(expected, edges, (0, 0));
             let transposed = transpose(&body);
             for (x, y, c) in expected.enumerate_pixels() {
@@ -634,4 +634,25 @@ fn fixed_edges_vertical_horizontal_single_both_and_transposed() {
             assert!(bands.compose(body).unwrap() == expected);
         }
     }
+}
+
+#[test]
+fn grid_reuses_allocations_during_small_width_and_height_steps() {
+    let mut grid = Grid::new(GridConfig { edges: EDGES }, VIEW);
+    let mut image = sheet(VIEW, EDGES, (0, 0));
+    let corner = *image.get_pixel(VIEW.0 - 1, VIEW.1 - 1);
+    let mut growths = 0;
+    for step in 1_u32..=128 {
+        let dimensions = (VIEW.0 + step.min(64), VIEW.1 + step.saturating_sub(64));
+        let capacity = image.as_raw().capacity();
+        grid.grow(&mut image, dimensions).unwrap();
+        growths += usize::from(image.as_raw().capacity() > capacity);
+        assert_eq!(image.dimensions(), dimensions);
+        // Original fixed corners must follow the changing outside edge.
+        assert_eq!(*image.get_pixel(dimensions.0 - 1, dimensions.1 - 1), corner);
+    }
+    assert!(
+        growths <= 4,
+        "reallocated {growths} times for 128 small steps"
+    );
 }

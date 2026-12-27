@@ -12,6 +12,8 @@ pub(super) struct Steps {
     display: Option<u32>,
     session: Option<Session>,
 }
+type StepFrame = (image::RgbaImage, Vec2, DateTime<Local>);
+
 struct Session {
     display: DisplayInfo,
     frames: u8,
@@ -19,8 +21,8 @@ struct Session {
     down: bool,
     paused: bool,
     finishing: bool,
-    writes: Option<mpsc::SyncSender<(image::RgbaImage, Vec2)>>,
-    captured: Option<mpsc::Receiver<Result<(image::RgbaImage, Vec2), String>>>,
+    writes: Option<mpsc::SyncSender<StepFrame>>,
+    captured: Option<mpsc::Receiver<Result<StepFrame, String>>>,
     events: mpsc::Receiver<Result<PathBuf, String>>,
     count: u32,
     skipped: u32,
@@ -88,20 +90,15 @@ impl Session {
         let (tx, events) = mpsc::channel();
         std::thread::spawn(move || {
             let mut path = None;
-            for (i, (pixels, point)) in rx.into_iter().enumerate() {
+            for (i, (pixels, point, at)) in rx.into_iter().enumerate() {
                 let result = (|| {
                     let n = i as u32 + 1;
                     let doc = marked(pixels, point, n);
                     if path.is_none() {
-                        path = Some(album::create(&folder, &name, album::Layout::Walkthrough)?.0);
+                        path = Some(album::create_step_recording(&folder, &name)?);
                     }
                     let dest = path.as_ref().unwrap();
-                    album::append(
-                        dest,
-                        &doc,
-                        &format!("Step {n}"),
-                        Some(Local::now().date_naive()),
-                    )?;
+                    album::append_capture(dest, &doc, at)?;
                     Ok(dest.clone())
                 })();
                 let failed = result.is_err();
@@ -183,6 +180,7 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         self.captured = Some(rx);
         let display = self.display.clone();
+        let at = Local::now();
         std::thread::spawn(move || {
             let result = capture::displays().and_then(|screens| {
                 if !screens.iter().any(|d| {
@@ -194,7 +192,7 @@ impl Session {
                         "The selected display changed. Start a new walkthrough.".to_string()
                     );
                 }
-                capture::capture_display(display.id, false).map(|p| (p, point))
+                capture::capture_display(display.id, false).map(|p| (p, point, at))
             });
             let _ = tx.send(result);
         });
@@ -409,12 +407,13 @@ mod tests {
             is_primary: false,
         };
         let mut session = Session::start(display, dir.path().into(), "Demo".into());
+        let at = Local::now() - chrono::Duration::days(1);
         for pos in [Vec2::splat(0.5), Vec2::ZERO] {
             session
                 .writes
                 .as_ref()
                 .unwrap()
-                .send((image::RgbaImage::new(200, 160), pos))
+                .send((image::RgbaImage::new(200, 160), pos, at))
                 .unwrap();
         }
         session.finishing = true;
@@ -424,9 +423,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(session.count, 2, "{:?}", session.error);
-        let mut reader = album::Reader::open(&session.path.unwrap()).unwrap();
+        let path = session.path.unwrap();
+        assert_eq!(album::step_recording_title(&path).as_deref(), Some("Demo"));
+        let mut reader = album::Reader::open(&path).unwrap();
         for i in 0..2 {
-            let id = reader.album.entries[i].id;
+            let entry = &reader.album.entries[i];
+            assert_eq!(entry.title, format!("Step {}", i + 1));
+            assert_eq!(entry.capture_date(), Some(at.date_naive()));
+            assert_eq!(
+                entry.capture_time(),
+                Some(at.format("%H:%M:%S").to_string())
+            );
+            let id = entry.id;
             let doc = reader.document(id).unwrap();
             assert_eq!(doc.annotations[1].step_number, i as u32 + 1);
             assert_eq!(doc.annotations[0].kind, AnnotationKind::Ellipse);

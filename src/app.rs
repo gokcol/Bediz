@@ -18,6 +18,8 @@ mod capture_launcher;
 mod capture_output;
 #[path = "capture_session.rs"]
 mod capture_session;
+#[path = "capture_start.rs"]
+mod capture_start;
 #[path = "commands.rs"]
 mod commands;
 #[path = "discovery.rs"]
@@ -82,7 +84,11 @@ enum WorkEvent {
     ProjectLibraryReady(Result<crate::project_store::Migration, String>),
     LegacyCapturesRetired(Vec<String>),
     Displays(Result<Vec<DisplayInfo>, String>),
-    Captured(u64, DateTime<Local>, Result<Vec<CapturedFrame>, String>),
+    Captured(
+        u64,
+        DateTime<Local>,
+        Result<capture_start::Snapshots, String>,
+    ),
     WindowCaptured(
         u64,
         DisplayInfo,
@@ -162,6 +168,7 @@ enum PendingAction {
 }
 
 struct Selection {
+    missing_display: bool,
     display: DisplayInfo,
     image: image::RgbaImage,
     texture: egui::TextureHandle,
@@ -804,91 +811,18 @@ impl MyImageApp {
                 // Discover displays even if the startup list was empty, and
                 // use geometry from after the delay. Fixed targets only follow
                 // verified mirrors.
-                let displays = match demo_displays {
-                    Some(displays) => displays,
-                    None => capture::displays()?,
+                let (displays, skipped) = match demo_displays {
+                    Some(displays) => (displays, 0),
+                    None => capture::discover_displays()?,
                 };
                 let targets = capture::capture_targets(&displays, fixed_display);
                 let _ = tx.send(WorkEvent::Displays(Ok(displays)));
-                let targets = targets?;
-                let needs_windows = matches!(
-                    mode,
-                    capture::CaptureMode::Region
-                        | capture::CaptureMode::MultiRegion
-                        | capture::CaptureMode::Window
-                        | capture::CaptureMode::FullScreen
-                        | capture::CaptureMode::Scrolling
-                        | capture::CaptureMode::Video
-                );
-                let windows = if needs_windows && !demo {
-                    match capture::windows() {
-                        Ok(windows) => windows,
-                        Err(_)
-                            if matches!(
-                                mode,
-                                capture::CaptureMode::Region
-                                    | capture::CaptureMode::MultiRegion
-                                    | capture::CaptureMode::FullScreen
-                                    | capture::CaptureMode::Video
-                            ) =>
-                        {
-                            Vec::new()
-                        }
-                        Err(error) => return Err(error),
-                    }
-                } else {
-                    Vec::new()
-                };
-                if !demo
-                    && matches!(
-                        mode,
-                        capture::CaptureMode::Window | capture::CaptureMode::Scrolling
-                    )
-                    && windows.is_empty()
-                {
-                    return Err("No capturable window is available on this desktop.".into());
+                let mut batch =
+                    capture_start::start(targets?, mode, demo, pointer, cancel.clone())?;
+                if fixed_display.is_none() {
+                    batch.unavailable += skipped;
                 }
-                let mut frames = Vec::with_capacity(targets.len());
-                for display in targets {
-                    if cancel.load(Ordering::Acquire) {
-                        return Err("Capture canceled".into());
-                    }
-                    let image = if demo {
-                        if mode == capture::CaptureMode::Scrolling {
-                            image::RgbaImage::from_fn(
-                                1600,
-                                1000,
-                                capture_session::demo_scroll_pixel,
-                            )
-                        } else if mode == capture::CaptureMode::Text {
-                            screen_text::demo_image()
-                        } else {
-                            demo_image()
-                        }
-                    } else {
-                        capture::capture_display(display.id, pointer).map_err(|error| {
-                            format!("Could not capture {}. {error}", display.name)
-                        })?
-                    };
-                    let windows = if demo && needs_windows {
-                        vec![capture::WindowInfo {
-                            id: display.id,
-                            name: "Demo window".into(),
-                            x: display.x + (display.width / 8) as i32,
-                            y: display.y + (display.height / 8) as i32,
-                            width: display.width * 3 / 4,
-                            height: display.height * 3 / 4,
-                        }]
-                    } else {
-                        windows.clone()
-                    };
-                    frames.push(CapturedFrame {
-                        display,
-                        image,
-                        windows,
-                    });
-                }
-                Ok(frames)
+                Ok(batch)
             })();
             if cancel.load(Ordering::Acquire) {
                 return;
@@ -1488,6 +1422,12 @@ impl MyImageApp {
                         session.focus(ctx);
                         continue;
                     }
+                    if event == DesktopEvent::Reopen {
+                        // A Dock click can reactivate an already visible window.
+                        // Keep its workspace, edits and pending work in place.
+                        self.show(ctx);
+                        continue;
+                    }
                     if self.selection.is_some() {
                         self.cancel_selection(ctx);
                     }
@@ -1513,7 +1453,7 @@ impl MyImageApp {
                         && !self.editor.has_modal()
                     {
                         match event {
-                            DesktopEvent::Show | DesktopEvent::Reopen => {
+                            DesktopEvent::Show => {
                                 self.finish_edit();
                                 self.view = View::Editor;
                             }
@@ -1629,10 +1569,9 @@ impl MyImageApp {
                 WorkEvent::Displays(result) => match result {
                     Ok(displays) => {
                         self.displays = displays;
-                        if !self
-                            .displays
-                            .iter()
-                            .any(|d| Some(d.id) == self.settings.display_id)
+                        // A disconnected, explicitly chosen monitor must not
+                        // silently redirect the next shortcut to another screen.
+                        if self.settings.display_id.is_none() || self.settings.capture_all_displays
                         {
                             self.settings.display_id = self
                                 .displays
@@ -1653,20 +1592,30 @@ impl MyImageApp {
                     };
                     self.capture_cancel = None;
                     match result {
-                        Ok(mut frames) if !frames.is_empty() => {
+                        Ok(capture_start::Snapshots {
+                            mut frames,
+                            unavailable,
+                        }) if !frames.is_empty() => {
                             if self.settings.capture_mode == capture::CaptureMode::FullScreen
                                 && frames.len() == 1
+                                && unavailable == 0
                             {
                                 self.save_captured_image(ctx, frames.remove(0).image, captured_at);
                                 continue;
                             }
-                            self.selection = Some(SelectionSession::new(
+                            let mut session = SelectionSession::new(
                                 ctx,
                                 frames,
                                 captured_at,
                                 self.settings.capture_mode,
                                 return_hidden,
-                            ));
+                            );
+                            if unavailable > 0 {
+                                for screen in &mut session.screens {
+                                    screen.missing_display = true;
+                                }
+                            }
+                            self.selection = Some(session);
                         }
                         result => {
                             self.error = Some(
@@ -3304,6 +3253,39 @@ fn checked_save_path(mut path: PathBuf, extension: &str) -> Result<PathBuf, Stri
         }
     }
     Ok(path)
+}
+
+#[test]
+fn native_reopen_keeps_the_current_workspace_until_open_editor_is_requested() {
+    let ctx = egui::Context::default();
+    let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+    app.guide_open = false;
+    app.generation = 42;
+    for view in [
+        View::Library,
+        View::Albums,
+        View::Album,
+        View::Video,
+        View::Home,
+    ] {
+        app.view = view;
+        for hidden in [false, true] {
+            app.hidden.store(hidden, Ordering::Relaxed);
+            app.desktop_tx.send(DesktopEvent::Reopen).unwrap();
+            let output = ctx.run(egui::RawInput::default(), |ctx| app.handle_events(ctx));
+            assert!(app.view == view);
+            assert_eq!(app.generation, 42);
+            assert!(!app.hidden.load(Ordering::Relaxed));
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(commands.contains(&ViewportCommand::Focus));
+            assert!(commands.contains(&ViewportCommand::Visible(true)));
+        }
+    }
+
+    app.view = View::Library;
+    app.desktop_tx.send(DesktopEvent::Show).unwrap();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| app.handle_events(ctx));
+    assert!(app.view == View::Editor);
 }
 
 #[cfg(test)]

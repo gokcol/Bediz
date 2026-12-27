@@ -75,6 +75,11 @@ private final class EditClipStrip: NSView {
     }
 }
 
+// Return codes for the frame editor bridge in frame_annotation.rs.
+enum VideoFrameAcceptance: Int32 {
+    case unavailable = 0, accepted = 1, noSpace = -1
+}
+
 @MainActor
 final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
     private struct FrameSession {
@@ -115,8 +120,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
     private var media: VideoEditMedia?
     private var file: URL?
     private var saved: VideoEditProject?
-    private var undoStack: [VideoEditProject] = []
-    private var redoStack: [VideoEditProject] = []
+    private var history = VideoEditHistory()
     private var clipboard: [VideoEditClip] = []
     private var playhead: Int64 = 0
     private var displayedClip: Int?
@@ -231,8 +235,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         file = nil
         lastExport = nil
         clipboard = []
-        undoStack = []
-        redoStack = []
+        history = VideoEditHistory()
         playhead = 0
         strip.time = 0
         position.stringValue = VideoTime.format(0)
@@ -257,7 +260,8 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
                 let restored: VideoEditProject?
                 if let projectURL {
                     let size = try projectURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                    guard size > 0, size <= 128 * 1_024 * 1_024 else { throw VideoEditError.invalidProject }
+                    guard size > 0 else { throw VideoEditError.invalidProject }
+                    guard size <= VideoEditProject.maximumBytes else { throw VideoEditError.projectTooLarge }
                     restored = try JSONDecoder().decode(VideoEditProject.self, from: Data(contentsOf: projectURL))
                 } else {
                     restored = nil
@@ -273,8 +277,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
                 saved = loaded
                 file = projectURL
                 lastExport = nil
-                undoStack = []
-                redoStack = []
+                history = VideoEditHistory()
                 clipboard = []
                 setTime(time)
                 markIn.stringValue = VideoTime.format(0)
@@ -464,19 +467,19 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func receiveReference(id: UInt64, bytes: Data?, duration: Int64, usesEffects: Bool, objects: Data?) -> Bool {
-        guard let reference, reference.id == id, var next = project else { return false }
+    func receiveReference(id: UInt64, bytes: Data?, duration: Int64, usesEffects: Bool, objects: Data?) -> VideoFrameAcceptance {
+        guard let reference, reference.id == id, var next = project else { return .unavailable }
         if let bytes {
             let kind: VideoArtworkKind = usesEffects ? .frameEffects : .image
             let saved = VideoFrameReference(picture: reference.picture, objects: objects)
             let art = VideoArtwork(kind: kind, text: "Frame annotations", image: bytes, x: 0, y: 0, width: 1, frameReference: saved)
             if let layer = reference.layer {
-                guard next.replaceOverlay(layer, art: art) else { return false }
+                guard next.replaceOverlay(layer, art: art) else { return .unavailable }
             } else {
                 guard duration > 0, duration <= next.length - reference.time,
-                      next.addOverlay(art, over: reference.time..<(reference.time + duration)) else { return false }
+                      next.addOverlay(art, over: reference.time..<(reference.time + duration)) else { return .unavailable }
             }
-            commit(next, at: reference.time)
+            guard commit(next, at: reference.time) == nil else { return .noSpace }
             if let index = displayedClip,
                let layer = reference.layer ?? next.clips[index].overlays.last?.id,
                let position = next.clips[index].overlays.firstIndex(where: { $0.id == layer }) {
@@ -487,7 +490,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         updateButtons()
         show(bytes == nil ? VideoTime.format(next.length)
                           : reference.layer == nil ? "Frame annotations added." : "Frame annotations updated.")
-        return true
+        return .accepted
     }
 
     @objc private func cutRange() { removeRange(copy: true) }
@@ -495,11 +498,13 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
 
     private func removeRange(copy: Bool) {
         guard var next = project, let range else { return show("Set a range start and end first.") }
-        if copy { clipboard = next.portion(range) }
-        guard next.remove(range) else { return }
+        let copied = copy ? next.portion(range) : nil
+        guard next.remove(range), commit(next, at: range.lowerBound) == nil else { return }
+        if let copied { clipboard = copied }
         markIn.stringValue = VideoTime.format(range.lowerBound)
         markOut.stringValue = markIn.stringValue
-        commit(next, at: range.lowerBound)
+        updateRange()
+        updateButtons()
     }
 
     @objc private func copyRange() {
@@ -514,12 +519,18 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         commit(next, at: playhead)
     }
 
-    private func commit(_ next: VideoEditProject, at time: Int64) {
-        guard let project, project != next else { return }
-        undoStack.append(project)
-        if undoStack.count > 32 { undoStack.removeFirst() }
-        redoStack.removeAll()
+    @discardableResult
+    private func commit(_ next: VideoEditProject, at time: Int64) -> String? {
+        guard let project, project != next else { return nil }
+        do {
+            try history.record(from: project, to: next)
+        } catch {
+            let message = "Edit not applied. " + error.localizedDescription
+            show(message)
+            return message
+        }
         display(next, at: time)
+        return nil
     }
 
     private func display(_ next: VideoEditProject, at time: Int64) {
@@ -531,14 +542,12 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func undoEdit() {
-        guard let project, let old = undoStack.popLast() else { return }
-        redoStack.append(project)
+        guard let project, let old = history.undo(project) else { return }
         display(old, at: playhead)
     }
 
     @objc private func redoEdit() {
-        guard let project, let next = redoStack.popLast() else { return }
-        undoStack.append(project)
+        guard let project, let next = history.redo(project) else { return }
         display(next, at: playhead)
     }
 
@@ -605,8 +614,8 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
     }
 
     private func updateButtons() {
-        undoButton.isEnabled = !undoStack.isEmpty
-        redoButton.isEnabled = !redoStack.isEmpty
+        undoButton.isEnabled = history.canUndo
+        redoButton.isEnabled = history.canRedo
         pasteButton.isEnabled = !clipboard.isEmpty
         settingsButton.isEnabled = displayedClip != nil
         freezeButton.isEnabled = isPreviewCurrent && (project?.length ?? 0) > 0
@@ -634,8 +643,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         presentDesign(.page(.init(style: style), length: 3_000)) { [weak self] design in
             guard let self, var next = self.project, case .page(let page, let length) = design,
                   next.insert([.init(length: length, card: page)], at: time) else { return "This page could not be inserted." }
-            self.commit(next, at: time)
-            return nil
+            return self.commit(next, at: time)
         }
     }
 
@@ -645,8 +653,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         presentDesign(.overlay(.init(kind: .text), start: start, length: min(3_000, project.length - start))) { [weak self] design in
             guard let self, var next = self.project, case .overlay(let art, let offset, let length) = design,
                   next.addOverlay(art, over: offset..<(offset + length)) else { return "Keep the annotation within the timeline." }
-            self.commit(next, at: offset)
-            return nil
+            return self.commit(next, at: offset)
         }
     }
 
@@ -668,8 +675,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
             guard let self, var next = self.project, case .overlay(let art, let start, let length) = design,
                   next.editOverlay(item.id, art: art, over: start..<(start + length))
             else { return "Keep the annotation within the timeline." }
-            self.commit(next, at: start)
-            return nil
+            return self.commit(next, at: start)
         }
     }
 
@@ -766,8 +772,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
                     updated.card = page
                     updated.resizeStill(to: duration)
                     guard next.setClip(index, updated) else { return "This duration is too long." }
-                    self.commit(next, at: entry.offset)
-                    return nil
+                    return self.commit(next, at: entry.offset)
                 }
             default: break
             }
@@ -803,8 +808,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         }
         do {
             guard url.pathExtension.lowercased() == "bedizvideo" else { throw VideoEditError.invalidProject }
-            let data = try JSONEncoder().encode(project)
-            guard data.count <= 128 * 1_024 * 1_024 else { throw VideoEditError.invalidProject }
+            let data = try project.projectData()
             try data.write(to: url, options: .atomic)
             file = url
             saved = project

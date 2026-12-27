@@ -447,6 +447,14 @@ pub fn zoom_slider(
     slider_track(ui, value, range, "Zoom", Track::Zoom)
 }
 
+pub(crate) fn thumbnail_slider(
+    ui: &mut egui::Ui,
+    width: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+) -> egui::Response {
+    slider_track(ui, width, range, "Thumbnail width", Track::Thumbnail)
+}
+
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn playback_slider(
     ui: &mut egui::Ui,
@@ -467,6 +475,7 @@ pub(crate) fn playback_slider(
 enum Track {
     Value,
     Zoom,
+    Thumbnail,
     Playback,
 }
 
@@ -479,18 +488,19 @@ fn slider_track<N: egui::emath::Numeric>(
 ) -> egui::Response {
     let logarithmic = track == Track::Zoom;
     let playback = track == Track::Playback;
+    let thumbnail = track == Track::Thumbnail;
     let start = range.start().to_f64();
     let end = range.end().to_f64();
     let response = ui
         .scope(|ui| {
-            ui.spacing_mut().interact_size.y = 24.;
+            ui.spacing_mut().interact_size.y = if thumbnail { 28. } else { 24. };
             // Opacity affects paint only; the native slider remains interactive and
             // accessible. Our paint below deliberately does not change its hit area.
             ui.set_opacity(0.);
             ui.add(
                 egui::Slider::new(value, range)
                     .show_value(false)
-                    .smart_aim(!playback)
+                    .smart_aim(!playback && !thumbnail)
                     .logarithmic(logarithmic)
                     .handle_shape(egui::style::HandleShape::Circle),
             )
@@ -511,10 +521,10 @@ fn slider_track<N: egui::emath::Numeric>(
         let center = Pos2::new(egui::lerp(left..=right, fraction), rect.center().y);
         let painter = ui.painter();
         let p = palette(ui.ctx());
-        let (thickness, color) = if playback {
-            (5., p.muted)
-        } else {
-            (3., p.border)
+        let (thickness, color) = match track {
+            Track::Playback => (5., p.muted),
+            Track::Thumbnail => (5., p.border),
+            _ => (3., p.border),
         };
         let rail = Rect::from_center_size(
             Pos2::new((left + right) * 0.5, center.y),
@@ -529,24 +539,35 @@ fn slider_track<N: egui::emath::Numeric>(
         if response.has_focus() {
             painter.circle_stroke(center, 10., Stroke::new(1.5, palette(ui.ctx()).accent));
         }
+        let radius = if thumbnail { 7. } else { 6. };
         painter.circle_filled(
             center + Vec2::new(0., 1.),
-            6.5,
+            radius + 0.5,
             Color32::from_black_alpha(22),
         );
-        painter.circle_filled(center, 6., Color32::WHITE);
-        painter.circle_stroke(
-            center,
-            6.,
-            Stroke::new(
-                1.25,
-                if response.hovered() || response.dragged() {
-                    palette(ui.ctx()).accent
-                } else {
-                    palette(ui.ctx()).muted
-                },
-            ),
-        );
+        painter.circle_filled(center, radius, Color32::WHITE);
+        let stroke = if thumbnail {
+            Stroke::new(2., p.highlight())
+        } else if response.hovered() || response.dragged() {
+            Stroke::new(1.25, p.accent)
+        } else {
+            Stroke::new(1.25, p.muted)
+        };
+        painter.circle_stroke(center, radius, stroke);
+        if thumbnail && (response.dragged() || response.has_focus()) {
+            let tip = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(egui::Order::Tooltip, response.id));
+            let at = Pos2::new(center.x, rect.bottom() + 14.);
+            tip.rect_filled(Rect::from_center_size(at, Vec2::new(54., 21.)), 6, p.ink);
+            tip.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                format!("{} px", value.to_f64()),
+                heading(ui.ctx(), 11.),
+                p.surface,
+            );
+        }
     }
     response
 }
@@ -1951,23 +1972,28 @@ pub fn checkbox(
     text: impl Into<egui::WidgetText>,
 ) -> egui::Response {
     ui.scope(|ui| {
-        let p = palette(ui.ctx());
-        let widgets = &mut ui.visuals_mut().widgets;
-        for state in [
-            &mut widgets.inactive,
-            &mut widgets.hovered,
-            &mut widgets.active,
-        ] {
-            state.corner_radius = egui::CornerRadius::same(4);
-            if *value {
-                state.bg_fill = p.accent;
-                state.bg_stroke.color = p.accent;
-                state.fg_stroke.color = Color32::WHITE;
-            }
-        }
+        style_checkbox(ui, *value);
         ui.checkbox(value, text)
     })
     .inner
+}
+
+/// Also used for mixed-state checkboxes in the Library.
+pub(crate) fn style_checkbox(ui: &mut egui::Ui, checked: bool) {
+    let p = palette(ui.ctx());
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.corner_radius = egui::CornerRadius::same(4);
+        if checked {
+            state.bg_fill = p.accent;
+            state.bg_stroke.color = p.accent;
+            state.fg_stroke.color = Color32::WHITE;
+        }
+    }
 }
 
 /// The single most important action on a surface: a vivid capture-red satin button.

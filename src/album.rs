@@ -10,8 +10,12 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+#[path = "album_storage.rs"]
+mod storage;
 
 pub(crate) const EXTENSION: &str = "bedizalbum";
 pub(crate) const TITLE_LIMIT: usize = 120;
@@ -255,11 +259,30 @@ pub(crate) struct Entry {
     pub(crate) size: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) captured_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) captured_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) modified_at: Option<SystemTime>,
+}
+
+// SystemTime serializes as a duration since 1970. Bound untrusted timestamps to
+// the end of year 9999 before passing them to chrono or the host filesystem.
+fn valid_modified_time(time: &SystemTime) -> bool {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .is_ok_and(|elapsed| elapsed.as_secs() < 253_402_300_800)
 }
 
 impl Entry {
     pub(crate) fn capture_date(&self) -> Option<chrono::NaiveDate> {
         chrono::NaiveDate::parse_from_str(self.captured_on.as_deref()?, "%Y-%m-%d").ok()
+    }
+
+    pub(crate) fn capture_time(&self) -> Option<String> {
+        self.size?;
+        // Older albums kept the time only in the generated project title.
+        self.captured_time
+            .clone()
+            .or_else(|| crate::gallery_details::time_from_stem(&self.title))
     }
 }
 
@@ -271,6 +294,9 @@ pub(crate) struct Album {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) description: String,
     pub(crate) layout: Layout,
+    // Older manifests did not distinguish ordinary walkthroughs from sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step_recording: Option<bool>,
     pub(crate) entries: Vec<Entry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     moved_projects: BTreeMap<u64, u64>,
@@ -298,6 +324,47 @@ pub(crate) enum Change {
 pub(crate) fn is_album(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION))
+}
+
+/// Identify a Step Recorder session on the Library worker. Names and layouts
+/// are editable, and ordinary walkthroughs also label captures "Step 1".
+pub(crate) fn step_recording_title(path: &Path) -> Option<String> {
+    let Reader {
+        album, mut archive, ..
+    } = Reader::open(path).ok()?;
+    if album.captures() == 0 {
+        return None;
+    }
+    let recorded = album.step_recording.unwrap_or_else(|| {
+        // Older sessions have a numbered click marker and a separate highlight.
+        // Bound work per archive even if it contains hundreds of large projects.
+        album
+            .entries
+            .iter()
+            .filter(|e| e.captured_on.is_some() && !album.moved_projects.contains_key(&e.id))
+            .take(3)
+            .any(|entry| legacy_step(&mut archive, entry.id))
+    });
+    recorded.then_some(album.title)
+}
+
+fn legacy_step(archive: &mut ZipArchive<File>, id: u64) -> bool {
+    use document::AnnotationKind;
+    let Ok(file) = archive.by_name(&project_name(id)) else {
+        return false;
+    };
+    let size = file.size();
+    let Ok(layers) = document::read_project_annotations(file, size, 64 * 1024) else {
+        return false;
+    };
+    layers
+        .iter()
+        .any(|a| a.kind == AnnotationKind::Ellipse && a.layer.name == "Click highlight")
+        && layers.iter().any(|a| {
+            a.kind == AnnotationKind::Step
+                && u64::from(a.step_number) == id
+                && a.layer.name == format!("Click {id}")
+        })
 }
 
 fn project_name(id: u64) -> String {
@@ -349,6 +416,8 @@ impl Album {
             note: String::new(),
             size: None,
             captured_on: None,
+            captured_time: None,
+            modified_at: None,
         });
         Ok(index)
     }
@@ -380,13 +449,19 @@ impl Album {
 pub(crate) struct Reader {
     pub(crate) album: Album,
     archive: ZipArchive<File>,
+    version: Option<crate::image_loading::FileVersion>,
 }
 
 impl Reader {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let file =
             File::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
-        let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid album: {e}"))?;
+        // Identify the actual open file, even if a sync client replaces its path.
+        let version = file
+            .metadata()
+            .ok()
+            .and_then(|m| crate::image_loading::FileVersion::from_metadata(&m));
+        let mut archive = storage::open_archive(file).map_err(|e| format!("Invalid album: {e}"))?;
         if archive.len() > MAX_ENTRIES * 2 + 1 {
             return Err("This album contains too many files.".into());
         }
@@ -420,6 +495,15 @@ impl Reader {
                     || !valid_text(&entry.note, NOTE_LIMIT)
                     || (entry.captured_on.is_some()
                         && (entry.size.is_none() || entry.capture_date().is_none()))
+                    || entry.captured_time.as_deref().is_some_and(|time| {
+                        entry.size.is_none()
+                            || time.len() != 8
+                            || time.contains(char::is_whitespace)
+                            || chrono::NaiveTime::parse_from_str(time, "%H:%M:%S").is_err()
+                    })
+                    || entry
+                        .modified_at
+                        .is_some_and(|time| entry.size.is_none() || !valid_modified_time(&time))
             })
         {
             return Err("The album contains invalid entry details.".into());
@@ -427,7 +511,17 @@ impl Reader {
         if archive.len() != album.captures() * 2 + 1 {
             return Err("The album is missing entry data or contains unexpected files.".into());
         }
-        Ok(Self { album, archive })
+        Ok(Self {
+            album,
+            archive,
+            version,
+        })
+    }
+
+    /// The editable project's size from the archive index, without reading its contents.
+    pub(crate) fn project_bytes(&self, id: u64) -> Option<u64> {
+        let index = self.archive.index_for_name(&project_name(id))?;
+        Some(self.archive.by_index_data(index).ok()?.size())
     }
 
     pub(crate) fn document(&mut self, id: u64) -> Result<Document, String> {
@@ -486,32 +580,39 @@ fn temporary(
         &mut ZipWriter<&mut File>,
     ) -> Result<(), String>,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    let mut writer = ZipWriter::new(file.as_file_mut());
+    let (mut file, prefix) =
+        storage::stage(parent, album, &mut source, replacement.map(|(id, _)| id))?;
+    let mut writer = prefix.writer(file.as_file_mut())?;
     for entry in album.entries.iter().filter(|entry| entry.size.is_some()) {
-        if let Some((id, document)) = replacement.filter(|(id, _)| *id == entry.id) {
-            let mut project = tempfile::tempfile().map_err(|e| e.to_string())?;
-            let resolved = crate::connectors::resolved(document);
-            document::write_project_to(resolved.as_ref(), &mut BufWriter::new(&mut project))?;
-            project.rewind().map_err(|e| e.to_string())?;
-            writer
-                .start_file(project_name(id), STORED)
-                .map_err(|e| e.to_string())?;
-            io::copy(&mut project, &mut writer).map_err(|e| e.to_string())?;
-            write_preview(&mut writer, id, document)?;
-        } else {
-            let source = source
-                .as_mut()
-                .ok_or("The album entry has no source data.")?;
-            for name in [project_name(entry.id), preview_name(entry.id)] {
-                let entry = source
-                    .by_name(&name)
-                    .map_err(|e| format!("Missing album entry {name}: {e}"))?;
-                writer
-                    .raw_copy_file(entry)
-                    .map_err(|e| format!("Cannot copy album entry {name}: {e}"))?;
-            }
+        if replacement.is_some_and(|(id, _)| id == entry.id) {
+            continue;
         }
+        for name in [project_name(entry.id), preview_name(entry.id)] {
+            if prefix.keeps(&name) {
+                continue;
+            }
+            let entry = source
+                .as_mut()
+                .ok_or("The album entry has no source data.")?
+                .by_name(&name)
+                .map_err(|e| format!("Missing album entry {name}: {e}"))?;
+            writer
+                .raw_copy_file(entry)
+                .map_err(|e| format!("Cannot copy album entry {name}: {e}"))?;
+        }
+    }
+    // Keep the latest edit at the tail, independent of gallery order. Subsequent
+    // autosaves can replace just this pair of files and the manifest.
+    if let Some((id, document)) = replacement {
+        let mut project = tempfile::tempfile().map_err(|e| e.to_string())?;
+        let resolved = crate::connectors::resolved(document);
+        document::write_project_to(resolved.as_ref(), &mut BufWriter::new(&mut project))?;
+        project.rewind().map_err(|e| e.to_string())?;
+        writer
+            .start_file(project_name(id), STORED)
+            .map_err(|e| e.to_string())?;
+        io::copy(&mut project, &mut writer).map_err(|e| e.to_string())?;
+        write_preview(&mut writer, id, document)?;
     }
     add_projects(album, source.as_mut(), &mut writer)?;
     let json = serde_json::to_vec(album).map_err(|e| e.to_string())?;
@@ -555,6 +656,19 @@ pub(crate) fn create(
     name: &str,
     layout: Layout,
 ) -> Result<(PathBuf, Album), String> {
+    create_album(folder, name, layout, false)
+}
+
+pub(crate) fn create_step_recording(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    Ok(create_album(folder, name, Layout::Walkthrough, true)?.0)
+}
+
+fn create_album(
+    folder: &Path,
+    name: &str,
+    layout: Layout,
+    step_recording: bool,
+) -> Result<(PathBuf, Album), String> {
     fs::create_dir_all(folder).map_err(|e| format!("Cannot create the album folder: {e}"))?;
     let mut album = Album {
         version: 1,
@@ -562,6 +676,7 @@ pub(crate) fn create(
         title: title(name, "Untitled album"),
         description: String::new(),
         layout,
+        step_recording: Some(step_recording),
         entries: Vec::new(),
         moved_projects: BTreeMap::new(),
     };
@@ -612,28 +727,76 @@ fn publish(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    temporary(
+    let version = reader
+        .version
+        .ok_or("Cannot verify the open album. The file has not been changed.")?;
+    let staged = temporary(
         parent,
         &mut reader.album,
         Some(reader.archive),
         replacement,
         |_, _, _| Ok(()),
-    )?
-    .persist(path)
-    .map_err(|e| format!("Cannot save album {}: {}", path.display(), e.error))?;
+    )?;
+    storage::replace(staged, path, &version)?;
     Ok(reader.album)
 }
 
+#[cfg(test)]
 pub(crate) fn append(
     path: &Path,
     document: &Document,
     proposed_title: &str,
     captured_on: Option<chrono::NaiveDate>,
 ) -> Result<Album, String> {
+    append_entry(path, document, proposed_title, captured_on, None, None)
+}
+
+pub(crate) fn append_import(
+    path: &Path,
+    document: &Document,
+    proposed_title: &str,
+    captured_on: Option<chrono::NaiveDate>,
+    modified: Option<SystemTime>,
+) -> Result<Album, String> {
+    append_entry(
+        path,
+        document,
+        proposed_title,
+        captured_on,
+        crate::gallery_details::time_from_stem(proposed_title),
+        modified,
+    )
+}
+
+pub(crate) fn append_capture(
+    path: &Path,
+    document: &Document,
+    at: chrono::DateTime<chrono::Local>,
+) -> Result<Album, String> {
+    append_entry(
+        path,
+        document,
+        "",
+        Some(at.date_naive()),
+        Some(at.format("%H:%M:%S").to_string()),
+        Some(at.into()),
+    )
+}
+
+fn append_entry(
+    path: &Path,
+    document: &Document,
+    proposed_title: &str,
+    captured_on: Option<chrono::NaiveDate>,
+    captured_time: Option<String>,
+    modified: Option<SystemTime>,
+) -> Result<Album, String> {
     let mut reader = Reader::open(path)?;
     let entry = reader.album.capture_slot(proposed_title)?;
     entry.size = Some(document.output_size());
     entry.captured_on = captured_on.map(|date| date.to_string());
+    entry.captured_time = captured_time;
+    entry.modified_at = modified.filter(valid_modified_time);
     let id = entry.id;
     publish(path, reader, Some((id, document)))
 }
@@ -643,6 +806,7 @@ pub(crate) fn save_entry(path: &Path, id: u64, document: &Document) -> Result<Al
     reader.album.filled(id)?;
     let index = reader.album.index(id)?;
     reader.album.entries[index].size = Some(document.output_size());
+    reader.album.entries[index].modified_at = Some(SystemTime::now());
     reader.album.moved_projects.remove(&id);
     publish(path, reader, Some((id, document)))
 }
@@ -668,8 +832,14 @@ pub(crate) fn change(path: &Path, change: Change) -> Result<Album, String> {
         } => {
             let index = album.index(id)?;
             let entry = &mut album.entries[index];
-            entry.title = title(&name, &entry.title);
-            entry.note = note.trim().chars().take(NOTE_LIMIT).collect();
+            let new_title = title(&name, &entry.title);
+            let new_note = note.trim().chars().take(NOTE_LIMIT).collect::<String>();
+            if entry.size.is_some() && (new_title != entry.title || new_note != entry.note) {
+                entry.captured_time = entry.capture_time();
+                entry.modified_at = Some(SystemTime::now());
+            }
+            entry.title = new_title;
+            entry.note = new_note;
         }
         Change::Move { id, index } => {
             let from = album.index(id)?;
@@ -711,6 +881,180 @@ mod tests {
             annotations: vec![],
             geometry: Default::default(),
         }
+    }
+
+    #[test]
+    fn original_capture_times_survive_edits_and_legacy_title_changes() {
+        use chrono::TimeZone;
+        let folder = tempfile::tempdir().unwrap();
+        let (path, _) = create(folder.path(), "Times", Layout::Walkthrough).unwrap();
+        let at = chrono::Local
+            .with_ymd_and_hms(2026, 10, 5, 14, 7, 3)
+            .unwrap();
+        let doc = capture([255; 4]);
+        append_capture(&path, &doc, at).unwrap();
+        append(&path, &doc, "090713-123456789", Some(at.date_naive())).unwrap();
+        append(&path, &doc, "Unknown time", Some(at.date_naive())).unwrap();
+        let before = Reader::open(&path).unwrap().album;
+        assert_eq!(before.entries[0].modified_at, Some(at.into()));
+        assert_eq!(before.entries[1].modified_at, None);
+        assert_eq!(before.entries[1].captured_time, None);
+        assert_eq!(
+            before.entries[1].capture_time().as_deref(),
+            Some("09:07:13")
+        );
+        for entry in before.entries {
+            save_entry(&path, entry.id, &capture([50, 11, 128, 255])).unwrap();
+            change(
+                &path,
+                Change::Details {
+                    id: entry.id,
+                    title: format!("Updated {}", entry.id),
+                    note: "Edited".into(),
+                },
+            )
+            .unwrap();
+        }
+        let after = Reader::open(&path).unwrap().album;
+        for (entry, time) in after
+            .entries
+            .iter()
+            .zip([Some("14:07:03"), Some("09:07:13"), None])
+        {
+            assert_eq!(entry.capture_date(), Some(at.date_naive()));
+            assert_eq!(entry.capture_time().as_deref(), time);
+        }
+    }
+
+    #[test]
+    fn modification_times_belong_only_to_edited_entries() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, _) = create(folder.path(), "Edits", Layout::Walkthrough).unwrap();
+        let original = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let doc = capture([255; 4]);
+        for title in ["Image", "Title", "Note", "Unchanged"] {
+            append_import(&path, &doc, title, None, Some(original)).unwrap();
+        }
+        let before = Reader::open(&path).unwrap().album;
+        assert!(
+            before
+                .entries
+                .iter()
+                .all(|e| e.modified_at == Some(original))
+        );
+        save_entry(&path, 1, &capture([50, 11, 128, 255])).unwrap();
+        for (id, title, note) in [
+            (2, "Renamed", ""),
+            (3, "Note", "Edited"),
+            (4, " Unchanged ", " "),
+        ] {
+            change(
+                &path,
+                Change::Details {
+                    id,
+                    title: title.into(),
+                    note: note.into(),
+                },
+            )
+            .unwrap();
+        }
+        let edited = Reader::open(&path).unwrap().album;
+        assert!(
+            edited.entries[..3]
+                .iter()
+                .all(|e| e.modified_at.is_some_and(|t| t > original))
+        );
+        assert_eq!(edited.entries[3].modified_at, Some(original));
+        let reordered = change(&path, Change::Move { id: 4, index: 0 }).unwrap();
+        for entry in edited.entries {
+            assert_eq!(
+                reordered.filled(entry.id).unwrap().modified_at,
+                entry.modified_at
+            );
+        }
+    }
+
+    #[test]
+    fn unsafe_modified_dates_are_filtered_on_import_and_rejected_on_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, _) = create(folder.path(), "Dates", Layout::Walkthrough).unwrap();
+        let outside_range =
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_800);
+        append_import(&path, &capture([255; 4]), "", None, Some(outside_range)).unwrap();
+        let mut reader = Reader::open(&path).unwrap();
+        assert_eq!(reader.album.entries[0].modified_at, None);
+        reader.album.entries[0].modified_at = Some(outside_range);
+        publish(&path, reader, None).unwrap();
+        assert!(Reader::open(&path).is_err());
+    }
+
+    #[test]
+    fn invalid_capture_times_and_times_on_empty_slots_are_rejected() {
+        let folder = tempfile::tempdir().unwrap();
+        for (time, empty) in [("24:00:00", false), ("9:20:00", false), ("12:34:56", true)] {
+            let (path, _) = create(folder.path(), "Invalid time", Layout::Walkthrough).unwrap();
+            if empty {
+                change(&path, Change::Placeholder).unwrap();
+            } else {
+                append(&path, &capture([255; 4]), "", None).unwrap();
+            }
+            let mut reader = Reader::open(&path).unwrap();
+            reader.album.entries[0].captured_time = Some(time.into());
+            publish(&path, reader, None).unwrap();
+            assert!(Reader::open(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_step_recordings_require_the_click_layers_even_in_walkthroughs() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, _) = create(folder.path(), "Walkthrough", Layout::Walkthrough).unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 5);
+        let mut doc = capture([255; 4]);
+        let mut marker = templates::annotation(AnnotationKind::Step, [4., 2., 20., 20.]);
+        marker.step_number = 1;
+        marker.layer.name = "Click 1".into();
+        doc.annotations.push(marker);
+        append(&path, &doc, "Step 1", date).unwrap();
+        let mut reader = Reader::open(&path).unwrap();
+        reader.album.step_recording = None;
+        publish(&path, reader, None).unwrap();
+        assert_eq!(step_recording_title(&path), None);
+
+        let mut ring = templates::annotation(AnnotationKind::Ellipse, [24., 2., 20., 20.]);
+        ring.layer.name = "Click highlight".into();
+        doc.annotations.push(ring);
+        doc.annotations[0].step_number = 2;
+        doc.annotations[0].layer.name = "Click 2".into();
+        append(&path, &doc, "Renamed step", date).unwrap();
+        assert_eq!(step_recording_title(&path).as_deref(), Some("Walkthrough"));
+
+        // A manually created album stays ordinary even if a step is copied into it.
+        let mut reader = Reader::open(&path).unwrap();
+        reader.album.step_recording = Some(false);
+        publish(&path, reader, None).unwrap();
+        assert_eq!(step_recording_title(&path), None);
+    }
+
+    #[test]
+    fn step_recording_identity_survives_edits_without_listing_empty_albums() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = create_step_recording(folder.path(), "Original").unwrap();
+        assert_eq!(step_recording_title(&path), None);
+        append(&path, &capture([255; 4]), "First", None).unwrap();
+        change(&path, Change::Layout(Layout::Storyboard)).unwrap();
+        change(
+            &path,
+            Change::AlbumDetails {
+                title: "Renamed".into(),
+                description: String::new(),
+            },
+        )
+        .unwrap();
+        save_entry(&path, 1, &capture([1; 4])).unwrap();
+        assert_eq!(step_recording_title(&path).as_deref(), Some("Renamed"));
+        change(&path, Change::Remove(1)).unwrap();
+        assert_eq!(step_recording_title(&path), None);
     }
 
     #[test]
@@ -807,6 +1151,25 @@ mod tests {
         let library = crate::library::scan(temp.path()).unwrap();
         assert_eq!(library.entries.len(), 1);
         assert_eq!(library.entries[0].kind, crate::library::EntryKind::Album);
+    }
+
+    #[test]
+    fn project_bytes_matches_the_standalone_project_and_skips_empty_entries() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, _) = create(folder.path(), "Sizes", Layout::Walkthrough).unwrap();
+        let doc = capture([240, 31, 30, 255]);
+        let id = append(&path, &doc, "", None).unwrap().entries[0].id;
+        let empty = change(&path, Change::Placeholder).unwrap().entries[1].id;
+        let mut project = io::Cursor::new(Vec::new());
+        document::write_project_to(&doc, &mut project).unwrap();
+
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(
+            reader.project_bytes(id),
+            Some(project.get_ref().len() as u64)
+        );
+        assert_eq!(reader.project_bytes(empty), None);
+        assert_eq!(reader.project_bytes(u64::MAX), None);
     }
 
     #[test]

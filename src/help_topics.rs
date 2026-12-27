@@ -287,7 +287,9 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Open the album to title or reorder entries, edit a capture, or add another image. Use Export PDF to share the album. Click Pause accepting captures on the album cover when you want to stop collecting.",
             ),
         ],
-        tip: Some("Find your albums in Albums and Recents. Library shows individual projects."),
+        tip: Some(
+            "Find your albums in Albums and Recents. Step Recorder walkthroughs also appear in Library → Step Captures.",
+        ),
         show_shortcut: false,
     },
     Lesson {
@@ -305,7 +307,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Finish and review",
-                "Choose Done. Open each step in the Walkthrough album to adjust the numbered marker and highlight. Add titles, check the order and export the album as PDF.",
+                "Choose Done. To reopen the walkthrough, double-click it in Library → Step Captures. Open any step to adjust its marker and highlight. Add titles, check the order and export the album as PDF.",
             ),
         ],
         tip: Some(
@@ -663,7 +665,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Remove an unwanted section",
-                "Split on both sides of the section, select its clip, and click Remove selected clip. Use Preview Edits to check the cuts and timed annotations.",
+                "Split on both sides of the section, select its clip, and click Remove selected clip. Use Quick Preview to check ten seconds near the playhead in longer videos. Use Full Preview or Preview Edits to watch the entire edit.",
             ),
         ],
         tip: Some("Use Show Source to return from the rendered preview to the editable timeline."),
@@ -698,7 +700,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Keep the editable project",
-                "Use Save Video Project to save the timeline and frame annotations in a .bedizvideo file. Keep the original recordings or imported clips available so the project can reopen them.",
+                "Use Save Video Project to save the timeline and frame annotations in a .bedizvideo file. Keep the original recordings or imported clips available so the project can reopen them. The 128 MB project limit includes embedded images and frame annotations. Your source recording and exported video can be larger.",
             ),
             #[cfg(target_os = "macos")]
             step(
@@ -708,7 +710,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             #[cfg(target_os = "windows")]
             step(
                 "Review and export",
-                "Click Preview Edits to check your changes. Below the video, choose Export MP4 beside Annotate This Frame. Choose a folder and a new filename ending in .mp4. Bediz keeps the original file.",
+                "After checking your edits, choose Export MP4 below the video beside Annotate This Frame. Even after Quick Preview, export includes the entire edited timeline. Choose a folder and a new filename ending in .mp4. Bediz keeps the original file.",
             ),
             step(
                 "Check the final file",
@@ -736,6 +738,10 @@ pub(super) const LESSONS: &[Lesson] = &[
             step(
                 "Explore the other tabs",
                 "Use Tools for icons and the pointer, Capture for the Capture Now theme and startup, and Library for browsing layouts and Trash confirmation. Changes apply immediately. Click Done to return to your work.",
+            ),
+            step(
+                "Arrange your captures by date",
+                "In Settings → Library → Date groups, choose Framed days, Slim bands or Date rail for Gallery Cards, Classic and albums. Click a date to fold or unfold it. Use its checkbox to select the whole day. Drag the slider in the Library toolbar to resize thumbnails.",
             ),
         ],
         tip: Some(
@@ -787,6 +793,10 @@ pub(super) const LESSONS: &[Lesson] = &[
         title: "Browse Recents and undo a deletion",
         overview: "Find a capture, check it at a larger size, and recover files you just moved to Trash.",
         steps: &[
+            step(
+                "Filter the Library",
+                "Under Collections, choose All files, Images, Videos, Step Captures or Favorites. Images includes editable projects. Each Step Recorder walkthrough counts as one item. Choose a capture date or search to narrow the results.",
+            ),
             step(
                 "Filter the strip",
                 "Use the icons beside Refresh to show images, videos, albums, or favorites. Choose All to see everything again. Press Esc in the strip to clear your selection and keep the current file open. Changing filters also clears the selection.",

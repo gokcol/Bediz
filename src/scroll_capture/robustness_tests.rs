@@ -31,16 +31,16 @@ fn repeated_small_scrolls_reversals_and_overshoots_never_duplicate_content() {
         for offset in [
             1, 4, 5, 10, 10, 31, 88, 145, 62, 62, 145, 178, 508, 508, 220, 270, 341, 342,
         ] {
-            let good = s.image.clone();
+            let good = s.snapshot();
             let added = s.observe_window(orient(view(offset))).unwrap();
             if offset == 508 || offset <= extent {
                 assert!(!added);
-                assert_eq!(s.image, good);
+                assert_eq!(s.snapshot(), good);
             } else {
                 assert!(added, "no progress at {offset}, horizontal={horizontal}");
                 extent = offset;
             }
-            assert_eq!(s.image, orient(source(161 + extent, 99)));
+            assert_eq!(s.snapshot(), orient(source(161 + extent, 99)));
         }
     }
 }
@@ -67,10 +67,10 @@ fn blocked_or_removed_target_never_replaces_initial_image_or_retries() {
         );
         assert_eq!(result.is_err(), blocked);
         assert_eq!(calls, 1);
-        assert_eq!(s.image, view(0));
+        assert_eq!(s.snapshot(), view(0));
         assert_eq!(s.sections, 1);
         assert!(s.observe_window(view(33)).unwrap());
-        assert_eq!(s.image, source(194, 99));
+        assert_eq!(s.snapshot(), source(194, 99));
     }
 }
 
@@ -111,7 +111,7 @@ fn resize_capture_failure_or_pause_during_sampling_preserves_accepted_pixels() {
                 assert!(result.is_err());
             }
             assert_eq!(s.sections, 2);
-            assert_eq!(s.image, source(192, 99));
+            assert_eq!(s.snapshot(), source(192, 99));
         }
     }
 }
@@ -151,7 +151,7 @@ fn end_of_page_stops_after_one_retry_and_permits_reversing_and_continuing() {
             assert_eq!(sends, [false]);
         }
     }
-    assert_eq!(s.image, source(269, 99));
+    assert_eq!(s.snapshot(), source(269, 99));
 }
 
 #[test]
@@ -166,14 +166,14 @@ fn image_limits_stop_both_axes_without_destroying_the_last_good_result() {
         // Exercise the final append at the limit without thousands of wheel steps.
         let edge = RgbaImage::new(crate::document::MAX_IMAGE_SIDE, 99);
         s.image = if horizontal { edge } else { transpose(&edge) };
-        let good = s.image.clone();
+        let good = s.snapshot();
         let next = if horizontal {
             view(0)
         } else {
             transpose(&view(20))
         };
         assert!(s.observe_window(next).unwrap_err().contains("size limit"));
-        assert_eq!(s.image, good);
+        assert_eq!(s.snapshot(), good);
         assert_eq!(s.sections, 1);
     }
 }
@@ -203,9 +203,9 @@ fn window_edge_shadows_are_not_repeated_at_each_join() {
             assert!(s.observe_window(frame(offset)).unwrap());
         }
         let result = if vertical {
-            transpose(&s.image)
+            transpose(&s.snapshot())
         } else {
-            s.image
+            s.snapshot()
         };
         assert_eq!(result.dimensions(), (281, 99));
         let start = u32::from(!forward);
@@ -250,7 +250,7 @@ fn manual_to_automatic_to_manual_keeps_the_same_history() {
         assert_eq!(sends, 3);
         assert!(!capture.observe_window(orient(view(120))).unwrap());
         assert!(capture.observe_window(orient(view(154))).unwrap());
-        assert_eq!(capture.image, orient(source(315, 99)));
+        assert_eq!(capture.snapshot(), orient(source(315, 99)));
         assert_eq!(capture.sections, 6);
     }
 }
@@ -272,7 +272,7 @@ fn long_capture_with_irregular_steps_matches_source_at_minimum_and_odd_sizes() {
         }
         let expected =
             image::imageops::crop_imm(&reference, 0, 0, width + offset, height).to_image();
-        assert_eq!(across.image, expected);
+        assert_eq!(across.snapshot(), expected);
         assert_eq!(down.image, transpose(&expected));
     }
 }

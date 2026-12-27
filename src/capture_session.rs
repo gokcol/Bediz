@@ -695,6 +695,7 @@ impl SelectionSession {
             screens: frames
                 .into_iter()
                 .map(|frame| Selection {
+                    missing_display: false,
                     texture: crate::capture_window::track_texture(load_texture(
                         ctx,
                         "selection",
@@ -1976,6 +1977,11 @@ impl MyImageApp {
                     let regions = if mode == CaptureMode::Video { toolbar_regions } else { selection.multi.preview(&selection.drag) };
                     let essential = unfinished.is_some() || mode == CaptureMode::Video
                         || selection.active_shape().is_some_and(|shape| !shape.ready(bounds, image_size));
+                    let warning;
+                    let hint = if selection.missing_display && !has_selection {
+                        warning = format!("Some displays are unavailable. {hint}");
+                        &warning
+                    } else { hint };
                     paint_capture_hint(painter, bounds, hint, near, &occupied, &regions, essential);
                 }
                 if confirm && !multi_video && !placing_overlay && !selection.drag.active {
@@ -2412,13 +2418,13 @@ impl MyImageApp {
                 && session.one_way != Some(-1)
                 && stitcher.sections == 1
             {
-                stitcher = mode.stitcher(transpose(&stitcher.image), whole_window);
+                stitcher = mode.stitcher(transpose(stitcher.first_view()), whole_window);
                 session.vertical_auto_track = false;
             } else if session.auto_pan.is_some()
                 && !session.vertical_auto_track
                 && stitcher.sections == 1
             {
-                stitcher = Stitcher::panorama(transpose(&stitcher.image), whole_window);
+                stitcher = Stitcher::panorama(transpose(stitcher.first_view()), whole_window);
                 session.vertical_auto_track = true;
             }
         }
@@ -2493,7 +2499,7 @@ impl MyImageApp {
                             demo_scroll_pixel(x + demo_x, y + demo_y)
                         })
                     } else {
-                        capture::capture_window(id, false)?
+                        capture::capture_scroll_window(id)?
                     };
                     if image.dimensions() != capture_size {
                         return Err(
@@ -2670,27 +2676,13 @@ impl MyImageApp {
         };
         session.close(ctx);
         self.generation += 1;
-        if let Some(mut stitcher) = session.stitcher {
-            let bands = stitcher.bands.take();
-            let image = stitcher.into_scroll_image();
-            let image = if session.vertical_auto_track {
-                transpose(&image)
-            } else {
-                image
-            };
-            let image = if let Some(bands) = bands {
-                match bands.compose(image) {
-                    Ok(image) => image,
-                    Err(error) => {
-                        self.error = Some(error);
-                        self.restore_window(ctx, session.return_hidden);
-                        return;
-                    }
-                }
-            } else {
-                image
-            };
-            self.save_captured_image(ctx, image, session.captured_at);
+        if let Some(stitcher) = session.stitcher {
+            let transposed = session.vertical_auto_track;
+            // Assemble strips, restore edges and rotate back on the existing
+            // output worker so a large capture doesn't block the UI thread.
+            self.queue_capture_output(ctx, session.captured_at, move || {
+                stitcher.finish(transposed)
+            });
         }
     }
 
@@ -2841,7 +2833,7 @@ impl MyImageApp {
             let width = (preview_image_size.x * 2.) as u32;
             let height = (preview_image_size.y * 2.) as u32;
             let thumbnail = scroll_thumbnail(
-                &stitcher.image,
+                stitcher,
                 width,
                 height,
                 session.vertical_auto_track,
@@ -3144,17 +3136,14 @@ fn scroll_edges(rect: Rect) -> [Rect; 4] {
 /// Bound preview work to the size of the floating panel. Rescanning the
 /// whole document on the UI thread can make Pause and Done unresponsive.
 fn scroll_thumbnail(
-    image: &image::RgbaImage,
+    image: &Stitcher,
     width: u32,
     height: u32,
     transposed: bool,
     bands: Option<&FixedBands>,
 ) -> image::RgbaImage {
-    let body = if transposed {
-        (image.height(), image.width())
-    } else {
-        image.dimensions()
-    };
+    let (w, h) = image.dimensions();
+    let body = if transposed { (h, w) } else { (w, h) };
     let (w, h) = bands.map_or(body, |b| b.size(body));
     let scale = (width as f64 / w as f64)
         .min(height as f64 / h as f64)
@@ -3975,13 +3964,13 @@ mod tests {
     #[test]
     fn scroll_preview_keeps_aspect_and_both_ends_of_a_long_capture() {
         let page = image::RgbaImage::from_fn(96, 9600, demo_scroll_pixel);
-        let preview = scroll_thumbnail(&page, 200, 300, false, None);
+        let preview = scroll_thumbnail(&Stitcher::new(page.clone()), 200, 300, false, None);
         assert_eq!(preview.dimensions(), (3, 300));
         assert_eq!(preview.get_pixel(0, 0), page.get_pixel(0, 0));
         assert_eq!(preview.get_pixel(2, 299), page.get_pixel(95, 9599));
         assert_eq!(
             preview,
-            scroll_thumbnail(&transpose(&page), 200, 300, true, None)
+            scroll_thumbnail(&Stitcher::new(transpose(&page)), 200, 300, true, None)
         );
     }
 
@@ -4127,7 +4116,7 @@ mod tests {
             let expected =
                 image::RgbaImage::from_fn(w, h, |x, y| demo_scroll_pixel(x + rect.x, y + rect.y));
             let session = app.scroll_session.as_ref().unwrap();
-            assert_eq!(session.stitcher.as_ref().unwrap().image, expected);
+            assert_eq!(session.stitcher.as_ref().unwrap().snapshot(), expected);
             app.cancel_capture(&ctx);
         }
     }
@@ -4159,7 +4148,7 @@ mod tests {
             assert_eq!(session.window_id, None);
             assert_eq!(session.return_hidden, return_hidden);
             let stitcher = session.stitcher.as_ref().unwrap();
-            assert_eq!(stitcher.image.dimensions(), (320, 400));
+            assert_eq!(stitcher.dimensions(), (320, 400));
             assert_eq!(stitcher.sections, 2);
             assert!(!session.paused);
 
@@ -4173,9 +4162,9 @@ mod tests {
                 .stitcher
                 .as_ref()
                 .unwrap();
-            assert_eq!(stitcher.image.dimensions(), (320, 300));
+            assert_eq!(stitcher.dimensions(), (320, 300));
             assert_eq!(stitcher.sections, 1);
-            assert_eq!(*stitcher.image.get_pixel(0, 0), demo_scroll_pixel(100, 200));
+            assert_eq!(*stitcher.get_pixel(0, 0), demo_scroll_pixel(100, 200));
 
             let generation = app.generation;
             let stale = app
@@ -4437,7 +4426,7 @@ mod tests {
                     session.grid_progress.unwrap().direction,
                     Some(ScrollDirection::Right)
                 );
-                let image = &session.stitcher.as_ref().unwrap().image;
+                let image = session.stitcher.as_ref().unwrap();
                 assert_eq!(image.dimensions(), (332, 266));
                 let output = tempfile::tempdir().unwrap();
                 app.settings.output_dir = output.path().to_owned();
@@ -4571,7 +4560,7 @@ mod tests {
                 let stitch = session.stitcher.as_ref().unwrap();
                 let bands = stitch.bands.as_ref().unwrap();
                 assert_eq!(bands.edges, edges.scaled((120, 90), (240, 180)));
-                let full = bands.clone().compose(stitch.image.clone()).unwrap();
+                let full = stitch.clone().finish(false).unwrap();
                 let expected = if restart {
                     (240, 180)
                 } else if direction.horizontal() {
@@ -4580,10 +4569,10 @@ mod tests {
                     (240, 240)
                 };
                 assert_eq!(full.dimensions(), expected);
-                assert!(full == scroll_thumbnail(&stitch.image, 360, 360, false, Some(bands)));
+                assert!(full == scroll_thumbnail(stitch, 360, 360, false, Some(bands)));
                 assert!(
                     full == scroll_thumbnail(
-                        &transpose(&stitch.image),
+                        &Stitcher::new(transpose(&stitch.snapshot())),
                         360,
                         360,
                         true,
@@ -5128,7 +5117,7 @@ mod tests {
             assert!(!session.paused);
             let stitcher = session.stitcher.as_ref().unwrap();
             assert_eq!(stitcher.sections, 2);
-            assert_eq!(stitcher.image.dimensions(), dimensions);
+            assert_eq!(stitcher.dimensions(), dimensions);
             if capture_mode == Region {
                 let output = tempfile::tempdir().unwrap();
                 app.settings.output_dir = output.path().to_owned();
@@ -5207,11 +5196,14 @@ mod tests {
             .send(WorkEvent::Captured(
                 7,
                 Local::now(),
-                Ok(vec![CapturedFrame {
-                    display: screen.display,
-                    image: screen.image,
-                    windows: vec![],
-                }]),
+                Ok(capture_start::Snapshots {
+                    frames: vec![CapturedFrame {
+                        display: screen.display,
+                        image: screen.image,
+                        windows: vec![],
+                    }],
+                    unavailable: 0,
+                }),
             ))
             .unwrap();
         let output = ctx.run(egui::RawInput::default(), |ctx| app.handle_events(ctx));
@@ -6583,6 +6575,7 @@ mod tests {
         app.settings.capture_mode = CaptureMode::Text;
         let image = image::RgbaImage::new(800, 600);
         let mut screen = Selection {
+            missing_display: false,
             display: DisplayInfo {
                 id: 1,
                 name: "Test display".into(),

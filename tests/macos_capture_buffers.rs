@@ -8,6 +8,13 @@ fn real_captures_release_display_buffers() {
     let app = std::env::var_os("BEDIZ_CAPTURE_TEST_APP")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "target/bundle/debug/Bediz.app".into());
+    let count = std::env::var("BEDIZ_CAPTURE_TEST_COUNT")
+        .map(|n| n.parse::<u64>().expect("Capture count must be numeric"))
+        .unwrap_or(5);
+    assert!(
+        (1..=100).contains(&count),
+        "Capture count must be between 1 and 100"
+    );
     let scratch = tempfile::tempdir().expect("Create a temporary capture library");
     let mut child = std::process::Command::new(app.join("Contents/MacOS/Bediz"))
         .arg("--demo")
@@ -21,7 +28,7 @@ fn real_captures_release_display_buffers() {
         .env("MYIMAGE_RECOVERY_DIR", scratch.path().join("recovery"))
         .spawn()
         .expect("Launch the signed debug Bediz bundle");
-    let deadline = Instant::now() + Duration::from_secs(75);
+    let deadline = Instant::now() + Duration::from_secs(15 + count * 12);
     let status = loop {
         if let Some(status) = child.try_wait().expect("Check the capture test process") {
             break status;

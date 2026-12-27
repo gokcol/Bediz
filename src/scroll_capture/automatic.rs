@@ -278,7 +278,7 @@ mod tests {
             );
             assert_eq!(sends, [false, true]);
             assert_eq!(result.is_ok(), responds);
-            assert_eq!(stitch.image.width(), if responds { 215 } else { 180 });
+            assert_eq!(stitch.dimensions().0, if responds { 215 } else { 180 });
         }
     }
 
@@ -336,11 +336,7 @@ mod tests {
                     assert!(added);
                 }
                 assert_eq!(stitch.sections, 13);
-                let image = if horizontal {
-                    stitch.image
-                } else {
-                    transpose(&stitch.image)
-                };
+                let image = stitch.finish(!horizontal).unwrap();
                 assert_eq!(image.dimensions(), source.dimensions());
                 assert!(image == source);
             }
@@ -371,7 +367,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(result);
-            assert_eq!(s.image.width(), 180 + offset.get());
+            assert_eq!(s.dimensions().0, 180 + offset.get());
             durations.push(elapsed + speed.interval());
             let waiting = Cell::new(Duration::ZERO);
             let _ = s.auto_step(
@@ -413,7 +409,7 @@ mod tests {
                 )
                 .unwrap()
             );
-            let before = s.image.clone();
+            let before = s.snapshot();
             assert!(
                 s.auto_step(
                     opposite,
@@ -427,7 +423,7 @@ mod tests {
             for sample in [PanSample::default(), position(-f64::from(direction.sign()))] {
                 assert!(!s.observe(frame(60), sample).unwrap_or(false));
                 assert!(s.last == frame(next));
-                assert!(s.image == before);
+                assert!(s.snapshot() == before);
                 assert_eq!(s.sections, 2);
             }
         }
@@ -456,7 +452,7 @@ mod tests {
             );
             assert!(result.unwrap());
             assert_eq!(steps.get(), 1);
-            assert_eq!(stitch.image.width(), 222);
+            assert_eq!(stitch.dimensions().0, 222);
             assert_eq!(stitch.sections, 2);
             // The native scrollbar now catches up to the already accepted pixels.
             let mut samples = [42, 84, 84, 84].into_iter();
@@ -475,7 +471,7 @@ mod tests {
                     .unwrap()
             );
             assert_eq!(steps.get(), 2);
-            assert_eq!(stitch.image.width(), 264);
+            assert_eq!(stitch.dimensions().0, 264);
         }
     }
 
@@ -519,7 +515,7 @@ mod tests {
                 assert!(result.is_err());
             }
             assert_eq!(steps.get(), 1);
-            assert_eq!(stitch.image, frame(0));
+            assert_eq!(stitch.snapshot(), frame(0));
         }
     }
 
@@ -540,9 +536,9 @@ mod tests {
                 )
                 .unwrap()
         );
-        assert_eq!(stitch.image.width(), 236);
+        assert_eq!(stitch.dimensions().0, 236);
         assert_eq!(
-            image::imageops::crop_imm(&stitch.image, 56, 0, 180, 100).to_image(),
+            image::imageops::crop_imm(&stitch.snapshot(), 56, 0, 180, 100).to_image(),
             frame(56)
         );
     }

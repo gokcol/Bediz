@@ -1,6 +1,7 @@
 //! Compact Studio Contrast app controls, separate from the image workspace.
 use super::*;
 use crate::appearance::settings_choice;
+use crate::library::{DayStyle, LibraryLayout};
 use crate::storage::EditorDock;
 use egui::{Align2, FontId, RichText, Sense};
 
@@ -275,7 +276,7 @@ impl MyImageApp {
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 5.) / 2.;
                     ui.allocate_ui_with_layout(Vec2::new(width, 33.), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        if row(ui, "Background", Icon::Tray, self.desktop.is_some(), "").hover_hint("Keep running in the menu bar / tray. Reopen the editor from its app icon or Open Editor in the tray menu.").clicked() {
+                        if row(ui, "Background", Icon::Tray, self.desktop.is_some(), "").hover_hint("Keep running in the menu bar or tray. Return to your workspace from the app icon or choose Open Editor from the menu.").clicked() {
                             self.hide(ctx);
                             ui.close();
                         }
@@ -324,7 +325,7 @@ impl SettingsTab {
             Self::Library => (
                 "Library",
                 Icon::Library,
-                "Library view and Trash confirmation",
+                "Library view, date groups, Trash confirmation and search",
             ),
         };
         (self, title, Some(icon), hint)
@@ -350,6 +351,7 @@ impl MyImageApp {
         let mut pointer_style = self.settings.pointer_style;
         let mut confirm_trash = self.settings.confirm_trash;
         let mut library_layout = self.settings.library.layout;
+        let mut day_style = self.settings.library.day_style;
         let response = Dialog::new(
             "Settings",
             "Changes apply immediately",
@@ -419,6 +421,8 @@ impl MyImageApp {
                     SettingsTab::Library => {
                         library_settings(ui, &mut library_layout);
                         ui.separator();
+                        day_style_settings(ui, &mut day_style);
+                        ui.separator();
                         appearance::checkbox(
                             ui,
                             &mut confirm_trash,
@@ -467,8 +471,11 @@ impl MyImageApp {
             self.settings.confirm_trash = confirm_trash;
             self.persist_settings();
         }
-        if library_layout != self.settings.library.layout {
+        if library_layout != self.settings.library.layout
+            || day_style != self.settings.library.day_style
+        {
             self.library.set_layout(library_layout);
+            self.library.set_day_style(day_style);
             self.sync_library_references();
         }
         if response.inner || response.should_close() {
@@ -575,8 +582,7 @@ fn tool_settings(
     ui.weak("Calico adds a cat accent to drawing, text and resize pointers.");
 }
 
-fn library_settings(ui: &mut egui::Ui, layout: &mut crate::library::LibraryLayout) {
-    use crate::library::LibraryLayout;
+fn library_settings(ui: &mut egui::Ui, layout: &mut LibraryLayout) {
     setting_title(ui, "Library view");
     for choices in LibraryLayout::ALL.chunks(3) {
         let count = choices.len() as f32;
@@ -646,6 +652,79 @@ fn library_settings(ui: &mut egui::Ui, layout: &mut crate::library::LibraryLayou
                 }
             }
         });
+    }
+}
+
+fn day_style_settings(ui: &mut egui::Ui, active: &mut DayStyle) {
+    ui.horizontal_wrapped(|ui| {
+        setting_title(ui, "Date groups");
+        ui.label(
+            RichText::new("Gallery Cards, Classic and Albums")
+                .size(11.5)
+                .color(appearance::palette(ui.ctx()).muted),
+        );
+    });
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+        for style in DayStyle::ALL {
+            let hint = match style {
+                DayStyle::Framed => "Draw a border around each day and its captures",
+                DayStyle::Bands => "Separate days with compact, tinted headers",
+                DayStyle::Rail => "Show dates beside the thumbnails",
+            };
+            let response = settings_choice(
+                ui,
+                style.label(),
+                *active == style,
+                width,
+                |painter, center| day_style_preview(painter, center, style),
+            );
+            if response.hover_hint(hint).clicked() {
+                *active = style;
+            }
+        }
+    });
+}
+
+fn day_style_preview(painter: &egui::Painter, center: Pos2, style: DayStyle) {
+    let palette = appearance::palette(painter.ctx());
+    let accent = palette.highlight();
+    let rect = |x, y, w, h| Rect::from_min_size(center + Vec2::new(x, y), Vec2::new(w, h));
+    let tile = |x, y, w, h| painter.rect_filled(rect(x, y, w, h), 1, palette.muted);
+    match style {
+        DayStyle::Framed => {
+            painter.rect(
+                rect(-24., -12., 48., 24.),
+                4,
+                palette.surface,
+                Stroke::new(1.5, accent),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(rect(-20., -8., 16., 3.), 1, accent);
+            painter.rect_filled(rect(12., -8., 8., 3.), 1, accent);
+            for x in [-20., -6., 8.] {
+                tile(x, -2., 12., 10.);
+            }
+        }
+        DayStyle::Bands => {
+            for y in [-12., 1.] {
+                painter.rect_filled(rect(-24., y, 48., 4.), 1, accent.gamma_multiply(0.3));
+                painter.rect_filled(rect(-24., y, 12., 4.), 1, accent);
+                for x in [-24., -12., 0., 12.] {
+                    tile(x, y + 6., 10., 5.);
+                }
+            }
+        }
+        DayStyle::Rail => {
+            for y in [-11., 1.] {
+                painter.rect_filled(rect(-24., y, 2., 10.), 1, accent);
+                painter.rect_filled(rect(-20., y, 8., 5.), 1, accent);
+                tile(-20., y + 7., 8., 2.);
+                for x in [-9., 2., 13.] {
+                    tile(x, y, 9., 10.);
+                }
+            }
+        }
     }
 }
 
@@ -848,15 +927,9 @@ fn workspace_preview(
     painter.rect_stroke(rect, 6, Stroke::new(1., p.border), egui::StrokeKind::Inside);
 }
 
-#[test]
-fn workspace_settings_switch_all_editor_docks_without_changing_the_theme_or_pins() {
-    let ctx = egui::Context::default();
-    let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
-    app.appearance_open = true;
-    ctx.enable_accesskit();
-    ctx.set_zoom_factor(1.);
+#[cfg(test)]
+fn click_setting(ctx: &egui::Context, app: &mut MyImageApp, label: &str) {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(760., 490.));
-    let pins = app.settings.editor_toolbar.clone();
     let frame = |app: &mut MyImageApp, events| {
         ctx.run(
             egui::RawInput {
@@ -867,6 +940,49 @@ fn workspace_settings_switch_all_editor_docks_without_changing_the_theme_or_pins
             |ctx| app.appearance_ui(ctx),
         )
     };
+    frame(app, vec![]);
+    let controls = frame(app, vec![]).platform_output.accesskit_update.unwrap();
+    let bounds = controls
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            if node.label()? == label {
+                node.bounds()
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("Missing choice {label}"));
+    let pos = Pos2::new(
+        (bounds.x0 + bounds.x1) as f32 * 0.5,
+        (bounds.y0 + bounds.y1) as f32 * 0.5,
+    );
+    assert!(screen.contains(pos));
+    for pressed in [true, false] {
+        frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(app.appearance_open);
+}
+
+#[test]
+fn workspace_settings_switch_all_editor_docks_without_changing_the_theme_or_pins() {
+    let ctx = egui::Context::default();
+    let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+    app.appearance_open = true;
+    ctx.enable_accesskit();
+    ctx.set_zoom_factor(1.);
+    let pins = app.settings.editor_toolbar.clone();
     for theme in appearance::WorkspaceStyle::ALL {
         app.settings.workspace_style = theme;
         appearance::set_workspace(&ctx, theme, app.settings.gui_finish);
@@ -876,46 +992,29 @@ fn workspace_settings_switch_all_editor_docks_without_changing_the_theme_or_pins
             EditorDock::Classic,
             EditorDock::Magnetic,
         ] {
-            frame(&mut app, vec![]);
-            let controls = frame(&mut app, vec![])
-                .platform_output
-                .accesskit_update
-                .unwrap();
-            let bounds = controls
-                .nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    if node.label()? == dock.label() {
-                        node.bounds()
-                    } else {
-                        None
-                    }
-                })
-                .expect("missing dock choice");
-            let pos = Pos2::new(
-                (bounds.x0 + bounds.x1) as f32 * 0.5,
-                (bounds.y0 + bounds.y1) as f32 * 0.5,
-            );
-            assert!(screen.contains(pos));
-            for pressed in [true, false] {
-                frame(
-                    &mut app,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            pressed,
-                            button: egui::PointerButton::Primary,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-            assert!(app.appearance_open);
+            click_setting(&ctx, &mut app, dock.label());
             assert_eq!(app.settings.editor_dock, dock);
             assert_eq!(app.settings.workspace_style, theme);
             assert_eq!(app.settings.editor_toolbar, pins);
         }
+    }
+}
+
+#[test]
+fn library_settings_switch_date_groups_independently_of_view_and_size() {
+    let ctx = egui::Context::default();
+    let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+    app.appearance_open = true;
+    app.settings_tab = SettingsTab::Library;
+    ctx.enable_accesskit();
+    ctx.set_zoom_factor(1.);
+    let original = app.settings.library.clone();
+    assert_eq!(original.day_style, DayStyle::Framed);
+    for style in [DayStyle::Bands, DayStyle::Rail, DayStyle::Framed] {
+        click_setting(&ctx, &mut app, style.label());
+        assert_eq!(app.settings.library.day_style, style);
+        assert_eq!(app.settings.library.layout, original.layout);
+        assert_eq!(app.settings.library.tile_size, original.tile_size);
     }
 }
 

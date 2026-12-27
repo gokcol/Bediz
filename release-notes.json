@@ -1,45 +1,24 @@
 {
-  "version": "5.1.0",
-  "build": 271,
-  "store_version": "5.1.9.0",
+  "version": "5.2.0",
+  "build": 277,
+  "store_version": "5.2.0.0",
   "changes": [
-    "In Library or an album’s Browse by date view, click a thumbnail and hold Shift. Up and Down select by row. Left and Right select by thumbnail and also work in Recents. Pause or switch directions without losing your selection. Press Esc to clear it.",
-    "Right-click an object, a selected area or the canvas for a shorter menu. Open groups by hovering or tapping. Menus move away from window edges and scroll when space is tight.",
-    "Panorama checks the return pass against the captured sheet and waits for temporary scrollbars to fade before joining views.",
-    "In Scroll Capture, choose Mark visually and draw around the moving content. Adjust the shaded edges to keep headers, footers or pinned columns just once.",
-    "In Panorama, start at the top left. Choose Set right edge at the last column and Finish at the last row. Bediz completes the final pass without scrolling farther down.",
-    "Use Fine-tune to adjust marked headers, footers and frozen columns in pixels. Uncheck the option to temporarily ignore the marks.",
-    "The capture toolbar looks for space outside your selection on all four sides. Drag the dotted handle to move it, or double-click the handle to restore automatic placement.",
-    "Pause, resume or finish scrolling from a compact bar. The live preview stays visible on Mac and Windows. Pause to restart or switch from Auto to Manual.",
-    "Capture menus explain each choice. Check the output dimensions for a selected region before saving or copying.",
-    "Select a rectangular region or window, then open Scroll Capture. Choose Auto or Manual and press Start when ready. Watch the preview as the image grows.",
-    "Draw a rectangle, then choose Shape to make an ellipse, adjust four corners, or trace a lasso. Mix different shapes in Multi-region. Each new region starts as a rectangle.",
-    "The capture magnifier appears automatically while you aim and adjust your selection, then hides when you finish.",
-    "Dismiss dialogs with the close button or Escape. Settings show when changes take effect, and closing the path text editor cancels unfinished edits.",
-    "Choose Precise, Balanced, or Fast for vertical and horizontal auto-scroll. Balanced is the default. Fast stays in one direction. Every speed keeps the original resolution.",
-    "Scroll capture handles delayed page updates and temporary mismatches more reliably. Windows can now scroll the selected area automatically.",
-    "Find Export and a clearer playback timeline in the Windows video player. Capture shortcuts recover after a missed key release.",
-    "Rotate straight, curved, and elbow arrows from Styles or the floating toolbar. Drag the slider or type an exact angle.",
-    "Home now sits at the left edge of the toolbar, leaving more room for other controls.",
-    "Rotate individual shapes from Styles or the floating toolbar. Tilt and turn 3D shapes to see different faces with perspective and shading.",
-    "Preview gradient directions in your colors and find recent swatches inside the color picker.",
-    "Choose border and fill colors and opacity separately for each shape. Use up to four colors in a gradient or choose a two-color texture.",
-    "Arrowheads, circles and diamonds stay attached when you drag a curve into a tight bend. Elbow arrows keep their bend handle on the line.",
-    "Dock taps follow the tool you touched, even if your mouse pointer moves back to a different tool.",
-    "Open More tools → Toolbar options to switch styles and customize any toolbar. Drag the More tools button to move Magnetic Dock or Floating Dock.",
-    "Move images to an album directly from Recents. Create a new album from the picker in Recents or Library and review the move before confirming.",
-    "Create shows illustrated templates with a live preview. Double-click to start with the current settings.",
-    "Repeat searches reuse text from unchanged captures in memory. Clear it in Settings → Library.",
-    "Library and Recents reuse small previews. The Albums tab reuses its sorted list while you browse.",
-    "Bediz releases inactive previews and preloaded images when you leave the workspace.",
-    "Find in captures now uses the magnifying glass. Commands has its own keyboard icon.",
-    "Home, Capture, Recents, album badges, editor tools and dialogs have clearer controls and more consistent spacing."
+    "Library and Albums show dimensions and file size together. Hover over a thumbnail to see its original capture time and last modification when available.",
+    "Filter your Library by All files, Images, Videos, Step Captures or Favorites. Double-click a Step Recorder walkthrough to review its steps.",
+    "Thumbnail rows in Library and Albums now fill the available width. The last row stays aligned with the rows above it.",
+    "Choose Framed days, Slim bands or Date rail in Settings → Library. Click a date to fold its captures or use the checkbox to select the day. Drag the Library slider to resize thumbnails.",
+    "Bediz checks for changes to an album before replacing it. If another app updated it during a save, reopen the album to see the newer version.",
+    "Library searches reuse the current sort order and calendar. Hold Shift and use the arrow keys to extend a selection in large galleries.",
+    "Any display prepares monitors in parallel. If one becomes unavailable, you can still select a working display. A specific display choice stays fixed.",
+    "Long scroll captures reuse image data and assemble the finished picture in the background. The original resolution and fixed edges are preserved.",
+    "Bediz checks the 128 MB editable video project limit before applying an edit. If a change is too large, your previous timeline remains intact."
   ],
   "macos": [
-    "Bediz returns unused memory after large batches of thumbnail previews.",
-    "Press Command+K to search for commands and editor tools."
+    "Clicking Bediz in the Dock returns you to your current view and keeps your selection and scroll position.",
+    "Saving album details and adding captures on APFS reuse unchanged parts of the album.",
+    "If the presenter camera stops sending frames, Bediz warns you and continues recording the screen. The camera returns when frames resume."
   ],
   "windows": [
-    "Press Ctrl+K to search for commands and editor tools."
+    "Choose Quick Preview to check ten seconds around the playhead in a longer video. Full Preview and Export MP4 still include the entire edit."
   ]
 }

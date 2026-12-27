@@ -125,8 +125,8 @@ impl Stitcher {
         if self.sections == 1 {
             // The selection overlay may have frozen Excel while a cell outline
             // or the window's focus was different. Use the live first view.
-            self.last = frame.clone();
-            self.image = frame.clone();
+            self.last.clone_from(frame);
+            self.image.clone_from(frame);
             self.pending = None;
             self.missing_overlap = false;
             self.reset_pan_anchor(pan);
@@ -237,10 +237,10 @@ impl Stitcher {
                     })
             })
             .flatten();
-        let (next, shift) = if let Some((area, previous, next, shift)) = moving {
+        let (next_crop, shift) = if let Some((area, previous, next, shift)) = moving {
             track.content = Some(area);
             previous_content = Some(previous);
-            (next, shift)
+            (Some(next), shift)
         } else {
             let Some(shift) = match_rows(&self.last, next, &rows, direction) else {
                 if pan.vertical_scrollbar.is_none()
@@ -260,8 +260,9 @@ impl Stitcher {
                     Ok(false)
                 };
             }
-            (cropped.unwrap_or_else(|| frame.clone()), shift)
+            (cropped, shift)
         };
+        let next = next_crop.as_ref().unwrap_or(frame);
 
         if self.one_way.is_some_and(|sign| sign != shift.signum()) {
             return Err(JoinError::Overlap(
@@ -274,10 +275,12 @@ impl Stitcher {
             return Err(AUTO_ALIGNMENT_ERROR.into());
         }
 
-        let accepted = previous_content.as_ref().unwrap_or(&self.image);
+        let accepted_width = previous_content
+            .as_ref()
+            .map_or_else(|| self.dimensions().0, RgbaImage::width);
         let next_x = track.view_x + i64::from(shift);
         let left = next_x.min(0);
-        let right = (next_x + i64::from(next.width())).max(i64::from(accepted.width()));
+        let right = (next_x + i64::from(next.width())).max(i64::from(accepted_width));
         let width = right - left;
         let width = width as u32;
         // Automatic vertical capture is transposed here. Both kinds of
@@ -292,40 +295,12 @@ impl Stitcher {
                     .into(),
             );
         }
-        let [top, bottom] = self.bands.as_mut().map_or([0, 0], |bands| {
-            bands.observe_pan(&self.last, &next, (-left) as u32)
-        });
-        let grew = width > accepted.width();
+        let grew = width > accepted_width;
         if grew {
-            // Copy whole scanlines. Reprocessing every old pixel separately
-            // gets progressively slower on long automatic scrolls.
-            let mut joined = RgbaImage::new(width, next.height());
-            let old_x = (-left) as usize * 4;
-            let new_x = (next_x - left) as usize * 4;
-            let overlap = accepted.width() + next.width() - width;
-            let inset = super::JOIN_INSET.min(overlap / 2) as usize * 4;
-            let keep = if old_x > 0 {
-                inset..accepted.width() as usize * 4
-            } else {
-                0..accepted.width() as usize * 4 - inset
-            };
-            for (y, ((row, old), new)) in joined
-                .chunks_exact_mut(width as usize * 4)
-                .zip(accepted.chunks_exact(accepted.width() as usize * 4))
-                .zip(next.chunks_exact(next.width() as usize * 4))
-                .enumerate()
-            {
-                row[new_x..new_x + new.len()].copy_from_slice(new);
-                // Keep the complete original toolbar, including its outer
-                // pixels. Only scrolling rows need the overlap inset.
-                if y < top as usize || y >= (next.height() - bottom) as usize {
-                    row[old_x..old_x + old.len()].copy_from_slice(old);
-                } else {
-                    row[old_x + keep.start..old_x + keep.end].copy_from_slice(&old[keep.clone()]);
-                }
-            }
-            self.image = joined;
+            self.extend_pan(previous_content, next, width - accepted_width, left < 0)?;
             self.sections += 1;
+        } else if let Some(bands) = &mut self.bands {
+            bands.observe_pan(&self.last, next, 0);
         }
         // Returning over the assembled area updates our position without
         // changing the accepted pixels or adding another section.
@@ -333,7 +308,11 @@ impl Stitcher {
         track.anchor = pan;
         track.find_window_content = false;
         self.panorama = Some(track);
-        self.last = next;
+        if let Some(crop) = next_crop {
+            self.last = crop;
+        } else {
+            self.last.clone_from(frame);
+        }
         if self.speed == super::ScrollSpeed::Fast {
             self.one_way = Some(shift.signum());
         }
@@ -558,9 +537,9 @@ mod tests {
         let mut capture = Stitcher::panorama(frame(150), false);
         assert!(!capture.observe_window(frame(150)).unwrap());
         assert!(capture.observe_window(frame(240)).unwrap());
-        let accepted = capture.image.clone();
+        let accepted = capture.snapshot();
         assert!(!capture.observe_window(frame(180)).unwrap());
-        assert_eq!(capture.image, accepted);
+        assert_eq!(capture.snapshot(), accepted);
         for x in [80, 20] {
             assert!(capture.observe_window(frame(x)).unwrap());
         }
@@ -570,7 +549,7 @@ mod tests {
         assert!(capture.observe_window(frame(320)).unwrap());
         assert_eq!(capture.sections, 5);
         assert_eq!(
-            capture.image,
+            capture.snapshot(),
             RgbaImage::from_fn(540, 96, |x, y| pixel(x + 20, y))
         );
     }
@@ -590,7 +569,7 @@ mod tests {
         for x in [100, 210] {
             assert!(capture.observe_window(frame(x)).unwrap());
         }
-        assert_eq!(capture.image, RgbaImage::from_fn(462, 118, pixel));
+        assert_eq!(capture.snapshot(), RgbaImage::from_fn(462, 118, pixel));
     }
 
     #[test]
@@ -601,7 +580,7 @@ mod tests {
         assert!(!capture.observe_window(frame(7)).unwrap());
         assert!(!capture.observe_window(frame(7)).unwrap());
         assert!(capture.needs_overlap());
-        assert_eq!(capture.image, original);
+        assert_eq!(capture.snapshot(), original);
         assert_eq!(capture.sections, 1);
     }
 
@@ -640,12 +619,15 @@ mod tests {
                 auto.observe_pan_step(&next, PanSample::default(), ScrollDirection::Right)
                     .unwrap()
             );
-            assert_eq!(auto.image, RgbaImage::from_fn(1600, 768, worksheet_pixel));
+            assert_eq!(
+                auto.snapshot(),
+                RgbaImage::from_fn(1600, 768, worksheet_pixel)
+            );
         }
         let mut capture = Stitcher::panorama(first, false);
         assert!(capture.observe_window(next).unwrap());
         assert_eq!(
-            capture.image,
+            capture.snapshot(),
             RgbaImage::from_fn(1600, 768, worksheet_pixel)
         );
     }
@@ -670,7 +652,7 @@ mod tests {
         let mut capture = Stitcher::panorama(first.clone(), false);
         assert!(!capture.observe_window(frame(200)).unwrap());
         assert!(!capture.observe_window(frame(200)).unwrap());
-        assert_eq!(capture.image, first);
+        assert_eq!(capture.snapshot(), first);
     }
 
     #[test]
@@ -697,7 +679,7 @@ mod tests {
                     .unwrap()
             );
             assert_eq!(
-                capture.image,
+                capture.snapshot(),
                 RgbaImage::from_fn(172, 96, |x, y| pixel(x % 104, y))
             );
         }
@@ -715,7 +697,7 @@ mod tests {
         assert!(!capture.observe(frame.clone(), pan).unwrap());
         assert!(!capture.observe(frame.clone(), pan).unwrap());
         assert!(capture.needs_overlap());
-        assert_eq!(capture.image, frame);
+        assert_eq!(capture.snapshot(), frame);
     }
 
     #[test]
@@ -724,7 +706,7 @@ mod tests {
         for native in [false, true] {
             let mut capture = Stitcher::panorama(frame(0, 40), false);
             assert!(capture.observe_window(frame(80, 40)).unwrap());
-            let accepted = capture.image.clone();
+            let accepted = capture.snapshot();
             for (dy, delta) in [(18, -0.1), (64, 0.2)] {
                 // A native vertical position also catches mixed movement in
                 // either direction, even if frozen headings still align.
@@ -736,13 +718,13 @@ mod tests {
                 for _ in 0..2 {
                     assert!(!capture.observe(drift.clone(), pan).unwrap());
                     assert!(capture.panorama_off_axis());
-                    assert_eq!(capture.image, accepted);
+                    assert_eq!(capture.snapshot(), accepted);
                 }
             }
             assert!(capture.observe_window(frame(160, 40)).unwrap());
             assert!(!capture.panorama_off_axis());
             assert_eq!(
-                capture.image,
+                capture.snapshot(),
                 RgbaImage::from_fn(400, 120, |x, y| pixel(x, y + 40))
             );
         }
@@ -764,7 +746,7 @@ mod tests {
                     .observe_pan_step(unexpected, pan, ScrollDirection::Right)
                     .is_err()
             );
-            assert_eq!(capture.image, start);
+            assert_eq!(capture.snapshot(), start);
         }
         assert!(
             capture
@@ -784,7 +766,7 @@ mod tests {
         );
         assert_eq!(capture.sections, 3);
         assert_eq!(
-            capture.image,
+            capture.snapshot(),
             RgbaImage::from_fn(360, 120, |x, y| pixel(x + 40, y))
         );
     }
@@ -802,7 +784,7 @@ mod tests {
             ..Default::default()
         };
         capture.prepare_pan_step(&frame(50), before).unwrap();
-        assert_eq!(capture.image, frame(50));
+        assert_eq!(capture.snapshot(), frame(50));
         assert!(before.same_scroll_position(before));
         assert!(!before.same_scroll_position(after));
         assert!(
@@ -810,9 +792,9 @@ mod tests {
                 .observe_pan_step(&frame(110), after, ScrollDirection::Right)
                 .unwrap()
         );
-        let accepted = capture.image.clone();
+        let accepted = capture.snapshot();
         assert!(capture.prepare_pan_step(&frame(170), after).is_err());
-        assert_eq!(capture.image, accepted);
+        assert_eq!(capture.snapshot(), accepted);
     }
 
     #[test]
@@ -833,7 +815,7 @@ mod tests {
                 .observe_pan_step(&transpose(&frame(155)), pan(0.2, 0.), ScrollDirection::Down)
                 .unwrap()
         );
-        let accepted = capture.image.clone();
+        let accepted = capture.snapshot();
         assert!(
             capture
                 .observe_pan_step(
@@ -843,7 +825,7 @@ mod tests {
                 )
                 .is_err()
         );
-        assert_eq!(capture.image, accepted);
+        assert_eq!(capture.snapshot(), accepted);
         assert!(
             !capture
                 .observe_pan_step(&transpose(&frame(100)), pan(0., 0.), ScrollDirection::Up)
@@ -855,7 +837,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            transpose(&capture.image),
+            transpose(&capture.snapshot()),
             RgbaImage::from_fn(144, 326, |x, y| pixel(x, y + 45))
         );
     }

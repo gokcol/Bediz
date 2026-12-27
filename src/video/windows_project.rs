@@ -1,15 +1,33 @@
 use crate::document::Annotation;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{BufReader, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_CLIPS: usize = 4096;
 const MAX_LAYERS: usize = 512;
 pub(super) const MAX_DURATION_MS: i64 = 100 * 3_600_000;
+pub(super) const QUICK_PREVIEW_MS: i64 = 10_000;
+
+// Use the exact save serializer without holding a second copy of the project.
+#[derive(Default)]
+struct ByteCount(u64);
+
+impl Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Clip {
@@ -28,11 +46,37 @@ impl Clip {
     }
 }
 
+// Only the encoder and validated file input can create references. Base64
+// never needs JSON escaping, so edit checks can count its bytes in O(1).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct FrameReference(Arc<str>);
+
+impl FrameReference {
+    pub(super) fn from_png(png: &[u8]) -> Self {
+        Self(STANDARD.encode(png).into())
+    }
+}
+
+impl TryFrom<String> for FrameReference {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() || value.len() > 45 * 1024 * 1024 {
+            return Err("Invalid video frame size.");
+        }
+        let mut decoded = base64::read::DecoderReader::new(value.as_bytes(), &STANDARD);
+        io::copy(&mut decoded, &mut io::sink()).map_err(|_| "Invalid video frame encoding.")?;
+        Ok(Self(value.into()))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Layer {
     pub start: i64,
     pub duration: i64,
-    pub reference: String,
+    // Frame PNGs are immutable and shared with preview workers and pending edits.
+    pub reference: FrameReference,
     pub annotations: Vec<Annotation>,
 }
 
@@ -43,9 +87,8 @@ impl Layer {
 
     #[cfg(target_os = "windows")]
     pub(super) fn frame_document(self) -> Result<crate::document::Document, String> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
         let png = STANDARD
-            .decode(self.reference)
+            .decode(self.reference.0.as_bytes())
             .map_err(|error| error.to_string())?;
         let mut reader =
             image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
@@ -117,6 +160,68 @@ impl Project {
         self.length().saturating_sub(1)
     }
 
+    // Render only a short slice of edited time. Layer times remain in the original
+    // source coordinates, including when the preview straddles a cut.
+    pub(super) fn quick_preview(&mut self, source: i64) -> std::ops::Range<i64> {
+        let length = self.length();
+        let start = (self.output_time(source) - 2_000).clamp(0, (length - QUICK_PREVIEW_MS).max(0));
+        let end = (start + QUICK_PREVIEW_MS).min(length);
+        let mut offset = 0;
+        self.clips.retain_mut(|clip| {
+            let from = (start - offset).max(0);
+            let to = (end - offset).min(clip.duration());
+            offset += clip.duration();
+            if from >= to {
+                return false;
+            }
+            clip.end = clip.start + to;
+            clip.start += from;
+            true
+        });
+        start..end
+    }
+
+    pub(super) fn try_edit(
+        &mut self,
+        file: Option<&Path>,
+        apply: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<bool, String> {
+        self.try_edit_with_limit(file, MAX_FILE_BYTES, apply)
+    }
+
+    fn try_edit_with_limit(
+        &mut self,
+        file: Option<&Path>,
+        limit: u64,
+        apply: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<bool, String> {
+        let mut edited = self.clone();
+        if !apply(&mut edited) {
+            return Ok(false);
+        }
+        edited.validate()?;
+        // Leave the JSON string delimiters in place and measure only metadata.
+        // Unsaved projects must fit even when saved away from the source video.
+        let mut count = ByteCount::default();
+        let references = edited
+            .layers
+            .iter_mut()
+            .map(|layer| {
+                count.0 += layer.reference.0.len() as u64;
+                std::mem::take(&mut layer.reference.0)
+            })
+            .collect::<Vec<_>>();
+        edited.write_project(&mut count, file.and_then(Path::parent))?;
+        if count.0 > limit {
+            return Err(super::frame_annotation::PROJECT_TOO_LARGE.into());
+        }
+        for (layer, reference) in edited.layers.iter_mut().zip(references) {
+            layer.reference.0 = reference;
+        }
+        *self = edited;
+        Ok(true)
+    }
+
     pub(super) fn split(&mut self, index: usize, time: i64) -> bool {
         let Some(clip) = self.clips.get(index).copied() else {
             return false;
@@ -184,8 +289,8 @@ impl Project {
                 layer.start < 0
                     || layer.start >= self.duration
                     || !(1..=self.duration - layer.start).contains(&layer.duration)
-                    || layer.reference.is_empty()
-                    || layer.reference.len() > 45 * 1024 * 1024
+                    || layer.reference.0.is_empty()
+                    || layer.reference.0.len() > 45 * 1024 * 1024
             });
         if invalid {
             return Err("This Bediz video project has an invalid timeline.".into());
@@ -218,18 +323,27 @@ impl Project {
         Ok(project)
     }
 
+    fn write_project(&self, writer: impl Write, parent: Option<&Path>) -> Result<(), String> {
+        if let Some(parent) = parent
+            && let Ok(relative) = self.source.strip_prefix(parent)
+        {
+            let mut stored = self.clone();
+            stored.source = relative.to_owned();
+            serde_json::to_writer(writer, &stored)
+        } else {
+            serde_json::to_writer(writer, self)
+        }
+        .map_err(|e| e.to_string())
+    }
+
     pub(super) fn save(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
         let parent = path
             .parent()
             .ok_or("Choose a folder for this video project.")?;
         let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-        let mut stored = self.clone();
-        if let Ok(relative) = stored.source.strip_prefix(parent) {
-            stored.source = relative.to_owned();
-        }
         let mut writer = BufWriter::new(file.as_file_mut());
-        serde_json::to_writer(&mut writer, &stored).map_err(|e| e.to_string())?;
+        self.write_project(&mut writer, Some(parent))?;
         writer.flush().map_err(|e| e.to_string())?;
         drop(writer);
         if file.as_file().metadata().map_err(|e| e.to_string())?.len() > MAX_FILE_BYTES {
@@ -244,6 +358,141 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_frames_share_payloads_and_reject_malformed_file_references() {
+        for value in ["", "AQ=", "AA\\A", "A\"AA", "A\nAA", "AA@A"] {
+            assert!(serde_json::from_value::<FrameReference>(serde_json::json!(value)).is_err());
+        }
+        let reference = FrameReference::from_png(&vec![255; 768 * 1024]);
+        let layer = Layer {
+            start: 0,
+            duration: 1,
+            reference,
+            annotations: vec![],
+        };
+        let mut project = Project::new("movie.mp4".into(), 5000);
+        assert!(
+            project
+                .try_edit(None, |p| {
+                    p.layers = vec![layer.clone(); 127];
+                    true
+                })
+                .unwrap()
+        );
+        assert!(Arc::ptr_eq(
+            &project.layers[0].reference.0,
+            &layer.reference.0
+        ));
+        assert!(project.try_edit(None, |p| p.add_layer(layer)).is_err());
+        assert_eq!(project.layers.len(), 127);
+    }
+
+    #[test]
+    fn edit_limit_matches_saved_bytes_and_refuses_an_oversize_replacement_or_split() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("original.mp4");
+        fs::write(&source, b"fixture").unwrap();
+        let file = folder.path().join("project.bedizvideo");
+        let mut project = Project::new(source, 12_000);
+        let layer = Layer {
+            start: 1000,
+            duration: 2000,
+            reference: FrameReference::from_png(&[255; 3]),
+            annotations: vec![],
+        };
+        let mut expected = project.clone();
+        assert!(expected.add_layer(layer.clone()));
+        expected.save(&file).unwrap();
+        let limit = fs::metadata(&file).unwrap().len();
+        let file = Some(file.as_path());
+        let add = |p: &mut Project| p.add_layer(layer.clone());
+        assert!(project.try_edit_with_limit(file, limit - 1, add).is_err());
+        assert!(project.layers.is_empty());
+        assert!(project.try_edit_with_limit(file, limit, add).unwrap());
+        assert!(
+            project
+                .try_edit_with_limit(file, limit, |p| {
+                    p.layers[0].reference = FrameReference::from_png(&[255; 6]);
+                    true
+                })
+                .is_err()
+        );
+        assert_eq!(project.layers[0].reference.0.as_ref(), "////");
+        assert!(
+            project
+                .try_edit_with_limit(file, limit, |p| p.split(0, 700))
+                .is_err()
+        );
+        assert_eq!(project.clips.len(), 1);
+        assert!(project.try_edit(file, |p| p.split(0, 700)).unwrap());
+    }
+
+    #[test]
+    fn preview_work_stays_bounded_across_thirty_minutes_of_edits() {
+        let mut project = Project::new("long.mp4".into(), 30 * 60 * 1000);
+        for i in 1..180 {
+            assert!(project.split(i - 1, i as i64 * 10_000));
+        }
+        let full = project.length();
+        for playhead in (0..full).step_by(10231) {
+            let mut preview = project.clone();
+            let span = preview.quick_preview(playhead);
+            assert!(span.contains(&playhead));
+            assert_eq!(preview.length(), QUICK_PREVIEW_MS);
+            assert_eq!(preview.source_time(playhead - span.start), playhead);
+            assert!(preview.clips.len() <= 2);
+        }
+        assert_eq!(project.length(), full);
+        assert_eq!(project.clips.len(), 180);
+    }
+
+    #[test]
+    fn quick_preview_spans_cuts_preserves_source_times_and_leaves_export_intact() {
+        let mut project = Project::new("source.mp4".into(), 50_000);
+        assert!(project.split(0, 12_000));
+        assert!(project.trim(
+            1,
+            Clip {
+                start: 30_000,
+                end: 50_000
+            }
+        ));
+        assert!(project.add_layer(Layer {
+            start: 30_000,
+            duration: 100,
+            reference: FrameReference::from_png(&[1]),
+            annotations: vec![],
+        }));
+        for (playhead, expected) in [
+            (0, 0..10_000),
+            (11_999, 9_999..19_999),
+            (20_000, 10_000..20_000),
+            (30_000, 10_000..20_000),
+            (49_999, 22_000..32_000),
+        ] {
+            let mut preview = project.clone();
+            let span = preview.quick_preview(playhead);
+            assert_eq!(span, expected);
+            assert_eq!(preview.length(), QUICK_PREVIEW_MS);
+            assert_eq!(
+                preview.output_time(playhead) + span.start,
+                project.output_time(playhead)
+            );
+            for offset in [0, 1999, 2000, 9999] {
+                let source = project.source_time(offset + span.start);
+                assert_eq!(preview.source_time(offset), source);
+                assert_eq!(
+                    preview.layers[0].contains(source),
+                    (30_000..30_100).contains(&source)
+                );
+            }
+            preview.validate().unwrap();
+        }
+        assert_eq!(project.length(), 32_000);
+        let mut short = Project::new("source.mp4".into(), 4000);
+        assert_eq!(short.quick_preview(1_000), 0..4000);
+    }
 
     #[test]
     fn trim_and_split_keep_source_times_and_round_trip_the_editable_project() {
@@ -277,7 +526,7 @@ mod tests {
         assert!(project.add_layer(Layer {
             start: 2_500,
             duration: 3_000,
-            reference: "AQ==".into(),
+            reference: FrameReference::from_png(&[1]),
             annotations: vec![],
         }));
         project.save(&file).unwrap();

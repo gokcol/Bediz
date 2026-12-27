@@ -1,35 +1,70 @@
 //! Compact native library browser. The parent owns the bounded scan/preview worker.
 use super::*;
+use crate::gallery_details::{self, ImageSize, date_text, size_text};
 use crate::library::{BrowserPreferences, GalleryView, SortBy, TileSize};
+
+#[path = "library_toolbar.rs"]
+mod toolbar;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Collection {
     #[default]
     All,
-    #[cfg(test)]
-    Projects,
+    Images,
+    Videos,
+    Steps,
     Favorites,
 }
 
+pub(super) type CollectionCounts = [usize; Collection::ROWS.len()];
+
 impl Collection {
+    const ROWS: [Self; 5] = [
+        Self::All,
+        Self::Images,
+        Self::Videos,
+        Self::Steps,
+        Self::Favorites,
+    ];
+
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All projects",
-            #[cfg(test)]
-            Self::Projects => "Projects",
+            Self::All => "All files",
+            Self::Images => "Images",
+            Self::Videos => "Videos",
+            Self::Steps => "Step Captures",
             Self::Favorites => "Favorites",
         }
     }
 
-    pub(super) fn includes(self, entry: &LibraryEntry, preferences: &BrowserPreferences) -> bool {
-        if entry.kind == EntryKind::Album {
-            return false;
+    fn icon(self) -> appearance::Icon {
+        use appearance::Icon;
+        match self {
+            Self::All => Icon::Open,
+            Self::Images => Icon::View,
+            Self::Videos => Icon::Film,
+            Self::Steps => Icon::List,
+            Self::Favorites => Icon::Favorite,
         }
+    }
+
+    fn category(kind: EntryKind) -> Option<Self> {
+        match kind {
+            EntryKind::Project | EntryKind::Image => Some(Self::Images),
+            EntryKind::Recording => Some(Self::Videos),
+            EntryKind::StepRecording => Some(Self::Steps),
+            EntryKind::Album => None,
+        }
+    }
+
+    pub(super) fn includes(self, entry: &LibraryEntry, preferences: &BrowserPreferences) -> bool {
+        let Some(category) = Self::category(entry.kind) else {
+            return false;
+        };
         match self {
             Self::All => true,
-            #[cfg(test)]
-            Self::Projects => entry.kind == EntryKind::Project,
             Self::Favorites => preferences.favorites.contains(&entry.path),
+            _ => self == category,
         }
     }
 }
@@ -59,6 +94,9 @@ impl LibraryPanel {
     }
 
     fn apply_location(&mut self, location: Location) {
+        if let DateFilter::Day(day) = location.date {
+            self.collapsed_days.remove(&day);
+        }
         self.collection = location.collection;
         self.filter = location.date;
         self.filter_dirty = true;
@@ -99,6 +137,7 @@ impl LibraryPanel {
     }
 
     pub(super) fn reset_location(&mut self) {
+        self.collapsed_days.clear();
         self.filter = DateFilter::All;
         self.collection = Collection::All;
         self.back.clear();
@@ -182,6 +221,7 @@ impl LibraryPanel {
                                 .desired_width(width)
                                 .margin(egui::vec2(9., 6.));
                             if ui.add(search).hover_hint("Filter file names or capture times. Use the toolbar magnifier to search inside images.").changed() {
+                                self.collapsed_days.clear();
                                 self.filter_dirty = true;
                                 self.update_filter();
                             }
@@ -260,12 +300,8 @@ impl LibraryPanel {
                     .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
             })
         {
-            let order: Vec<_> = self
-                .filtered
-                .iter()
-                .map(|&i| self.entries[i].path.clone())
-                .collect();
-            if let Some(paths) = self.selection.keyboard(ui, &order) {
+            let order = self.filtered.iter().map(|&i| &self.entries[i].path);
+            if let Some(paths) = self.selection.keyboard(ui, order) {
                 action = Some(LibraryAction::Trash(paths));
             }
         }
@@ -317,17 +353,18 @@ impl LibraryPanel {
         }
     }
 
-    fn collection_counts(&mut self) -> (usize, usize) {
+    fn collection_counts(&mut self) -> CollectionCounts {
         *self.collection_counts.get_or_insert_with(|| {
-            let mut all = 0;
-            let mut favorites = 0;
+            let mut counts = CollectionCounts::default();
             for entry in &self.entries {
-                if Collection::All.includes(entry, &self.preferences) {
-                    all += 1;
-                    favorites += usize::from(self.preferences.favorites.contains(&entry.path));
+                if let Some(category) = Collection::category(entry.kind) {
+                    counts[Collection::All as usize] += 1;
+                    counts[category as usize] += 1;
+                    counts[Collection::Favorites as usize] +=
+                        usize::from(self.preferences.favorites.contains(&entry.path));
                 }
             }
-            (all, favorites)
+            counts
         })
     }
 
@@ -355,19 +392,23 @@ impl LibraryPanel {
             .max_height((height - 26.).max(50.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let (all, favorites) = self.collection_counts();
-                for (collection, icon, count) in [
-                    (Collection::All, appearance::Icon::Open, all),
-                    (Collection::Favorites, appearance::Icon::Favorite, favorites),
-                ] {
+                let counts = self.collection_counts();
+                for collection in Collection::ROWS {
                     if navigation_row(
                         ui,
                         collection.label(),
-                        count,
+                        counts[collection as usize],
                         self.collection == collection,
-                        Some(icon),
+                        Some(collection.icon()),
                         classic,
                     )
+                    .hover_hint(match collection {
+                        Collection::All => "All images, videos and Step Recorder walkthroughs",
+                        Collection::Images => "Screenshots, editable Bediz projects and image files",
+                        Collection::Videos => "MP4 and MOV videos in your Library folder",
+                        Collection::Steps => "One item per Step Recorder walkthrough. Double-click to review its steps.",
+                        Collection::Favorites => "Files you’ve starred in this Library",
+                    })
                     .clicked()
                     {
                         self.navigate(Location {
@@ -403,159 +444,12 @@ impl LibraryPanel {
 
     fn gallery_ui(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
         let layout = self.preferences.layout;
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
-            if layout == LibraryLayout::Classic {
-                for sort in SortBy::ALL {
-                    if sort_tab(ui, sort.label(), self.preferences.sort == sort).clicked() {
-                        if self.preferences.sort == sort {
-                            self.preferences.descending = !self.preferences.descending;
-                        } else {
-                            self.preferences.sort = sort;
-                            self.preferences.descending = sort != SortBy::Name;
-                        }
-                        changed = true;
-                    }
-                }
-            } else {
-                let previous = self.preferences.sort;
-                egui::ComboBox::from_id_salt("library-sort")
-                    .selected_text(previous.label())
-                    .width(114.)
-                    .show_ui(ui, |ui| {
-                        for sort in SortBy::ALL {
-                            ui.selectable_value(&mut self.preferences.sort, sort, sort.label());
-                        }
-                    });
-                if self.preferences.sort != previous {
-                    self.preferences.descending = self.preferences.sort != SortBy::Name;
-                    changed = true;
-                }
-            }
-            let label = if self.preferences.descending {
-                "Descending"
-            } else {
-                "Ascending"
-            };
-            if icon_button(
-                ui,
-                label,
-                if self.preferences.descending {
-                    appearance::Icon::Down
-                } else {
-                    appearance::Icon::Up
-                },
-                true,
-                false,
-            )
-            .clicked()
-            {
-                self.preferences.descending = !self.preferences.descending;
-                changed = true;
-            }
-            if layout == LibraryLayout::Classic {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (view, name, icon) in [
-                        (GalleryView::List, "List view", appearance::Icon::List),
-                        (GalleryView::Grid, "Grid view", appearance::Icon::Library),
-                    ] {
-                        if icon_button(ui, name, icon, true, self.preferences.view == view)
-                            .clicked()
-                        {
-                            self.preferences.view = view;
-                            changed = true;
-                        }
-                    }
-                });
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} item{}",
-                    self.filtered.len(),
-                    if self.filtered.len() == 1 { "" } else { "s" }
-                ))
-                .small()
-                .color(appearance::palette(ui.ctx()).muted),
-            );
-            let select_all = ui
-                .add_enabled(
-                    !self.filtered.is_empty(),
-                    egui::Button::new("Select all").small(),
-                )
-                .hover_hint(
-                    "Select every project in the displayed date interval and current filter",
-                );
-            if select_all.clicked() {
-                self.cancel_marquee();
-                let order = self
-                    .filtered
-                    .iter()
-                    .map(|&i| self.entries[i].path.clone())
-                    .collect::<Vec<_>>();
-                self.selection.select_all(&order);
-                self.selection.focus = Some(select_all.id);
-                select_all.request_focus();
-            }
-            let deselect = ui.add_enabled(
-                !self.selection.paths.is_empty(),
-                egui::Button::new("Deselect").small(),
-            );
-            if deselect.clicked() {
-                self.cancel_marquee();
-                self.selection.clear();
-                self.selection.focus = Some(deselect.id);
-                deselect.request_focus();
-            }
-            if !self.warnings.is_empty() {
-                ui.label(
-                    RichText::new(format!("{} notices", self.warnings.len()))
-                        .small()
-                        .color(Color32::from_rgb(147, 99, 20)),
-                )
-                .hover_hint(self.warnings.join("\n"));
-            }
-            if layout == LibraryLayout::GalleryCards
-                || (layout == LibraryLayout::Classic && self.preferences.view == GalleryView::Grid)
-            {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (size, label) in [
-                        (TileSize::Large, "L"),
-                        (TileSize::Medium, "M"),
-                        (TileSize::Small, "S"),
-                    ] {
-                        if ui
-                            .selectable_label(
-                                self.preferences.tile_size == size,
-                                RichText::new(label).size(11.),
-                            )
-                            .hover_hint("Thumbnail size")
-                            .clicked()
-                        {
-                            self.preferences.tile_size = size;
-                            changed = true;
-                        }
-                    }
-                    ui.label(
-                        RichText::new("Thumbnails")
-                            .size(11.)
-                            .color(appearance::palette(ui.ctx()).muted),
-                    );
-                });
-            }
-        });
-        if changed {
-            self.preferences_dirty = true;
-            self.filter_dirty = true;
-            self.update_filter();
-        }
+        self.gallery_toolbar(ui);
         if (self.scanning || self.needs_scan) && self.entries.is_empty() {
             empty_state(
                 ui,
                 "Opening your library",
-                "Preparing your images and projects.",
+                "Preparing your images, videos and step captures.",
             );
             return None;
         }
@@ -565,20 +459,36 @@ impl LibraryPanel {
         }
         if self.filtered.is_empty() {
             self.clear_desk_preview();
-            let has_projects = self.collection_counts().0 > 0;
-            empty_state(
-                ui,
-                if !has_projects {
-                    "A home for your ideas"
-                } else {
-                    "No matching images"
-                },
-                if !has_projects {
-                    "Capture your screen or choose a folder with images and projects."
-                } else {
-                    "Try another collection, date or search. Star an image to keep it in Favorites."
-                },
-            );
+            let (title, hint) = if self.collection_counts()[self.collection as usize] > 0 {
+                (
+                    "No matching files",
+                    "Try another date or change your search.",
+                )
+            } else {
+                match self.collection {
+                    Collection::All => (
+                        "A home for your ideas",
+                        "Capture your screen or choose a folder with images or videos.",
+                    ),
+                    Collection::Images => (
+                        "No images yet",
+                        "Take a screenshot or save an image in your Library folder.",
+                    ),
+                    Collection::Videos => (
+                        "No videos yet",
+                        "Record your screen or save an MP4 or MOV in your Library folder.",
+                    ),
+                    Collection::Steps => (
+                        "No step captures yet",
+                        "Choose Step Recorder in Home or Capture. Each walkthrough appears here as one item.",
+                    ),
+                    Collection::Favorites => (
+                        "No favorites yet",
+                        "Click the star on a thumbnail to keep it here.",
+                    ),
+                }
+            };
+            empty_state(ui, title, hint);
             return None;
         }
         if layout != LibraryLayout::PreviewDesk {
@@ -628,54 +538,71 @@ impl LibraryPanel {
         let mode = self.preferences.layout;
         let list = mode == LibraryLayout::PreviewDesk
             || (mode == LibraryLayout::Classic && self.preferences.view == GalleryView::List);
-        let (minimum, card_height) = self.preferences.tile_size.card_size();
-        let gap = ui.spacing().item_spacing.x;
-        let (minimum, card_height, dates) = match mode {
-            LibraryLayout::GalleryCards => {
-                (minimum, card_height * 0.86, gallery::DatePlacement::Header)
-            }
-            LibraryLayout::DateTimeline => (142., 115., gallery::DatePlacement::Lane(105.)),
-            LibraryLayout::PreviewDesk => (0., 56., gallery::DatePlacement::Hidden),
-            LibraryLayout::ContactSheet => (110., 105., gallery::DatePlacement::Hidden),
+        let card_height = self.preferences.tile_size.card_height();
+        let gap = ui.spacing().item_spacing;
+        let available = (ui.available_width() - 14.).max(40.);
+        let (row_height, style) = match mode {
+            LibraryLayout::GalleryCards => (card_height * 0.86, Some(self.preferences.day_style)),
+            LibraryLayout::DateTimeline => (card_height * 0.86, Some(library::DayStyle::Rail)),
+            LibraryLayout::PreviewDesk => (56., None),
+            LibraryLayout::ContactSheet => (card_height * 0.80, None),
             LibraryLayout::Classic => (
-                minimum,
                 if list { 72. } else { card_height },
-                gallery::DatePlacement::Header,
+                Some(self.preferences.day_style),
             ),
         };
-        let gutter = if let gallery::DatePlacement::Lane(width) = dates {
-            width + gap
+        let dates = style.map(|style| {
+            if mode == LibraryLayout::DateTimeline {
+                crate::gallery_date::DayLayout::timeline(available)
+            } else {
+                crate::gallery_date::DayLayout::new(style, available)
+            }
+        });
+        let grid_width = dates.map_or(available, |date| date.grid_width());
+        let (columns, width) = if list {
+            (1, grid_width)
         } else {
-            0.
+            self.preferences.tile_size.fit_columns(grid_width, gap.x)
         };
-        let available = (ui.available_width() - 14. - gutter).max(40.);
-        let columns = if list {
-            1
-        } else {
-            ((available + gap) / (minimum + gap)).floor().max(1.) as usize
-        };
-        let width = (available - gap * (columns - 1) as f32) / columns as f32;
-        let row_height = card_height;
+        let capacity =
+            columns * ((ui.available_height() / (row_height + gap.y)).ceil() as usize + 1);
+        self.prepare_gallery_cache(capacity.min(self.filtered.len()));
         let mut action = None;
         let geometry = gallery::Geometry {
             columns,
             card: Vec2::new(width, row_height),
-            gap: ui.spacing().item_spacing,
+            gap,
             dates,
         };
-        let gallery = self
-            .gallery
-            .take()
-            .filter(|(cached, _)| *cached == geometry)
-            .map(|(_, gallery)| gallery)
-            .unwrap_or_else(|| gallery::Gallery::new(&self.entries, &self.filtered, geometry));
+        let mut reflow = None;
+        let mut gallery = match self.gallery.take() {
+            Some((cached, gallery)) if cached == geometry => gallery,
+            previous => {
+                let mut gallery = gallery::Gallery::new(
+                    &self.entries,
+                    &self.filtered,
+                    geometry,
+                    &self.collapsed_days,
+                );
+                if let Some((cached, old)) = previous
+                    && let Some((index, y)) = old.anchor
+                    && gallery.cards[index].is_positive()
+                {
+                    let y = y * row_height / cached.card.y;
+                    gallery.anchor = Some((index, y));
+                    reflow = Some((gallery.cards[index].top() - y).max(0.));
+                }
+                gallery
+            }
+        };
         let target = if self.marquee.is_none()
             && crate::thumbnail_range::can_select(ui, self.selection.focus)
         {
             self.selection
-                .extend_range(ui.ctx(), self.filtered.len(), &gallery.row_starts, |i| {
-                    &self.entries[self.filtered[i]].path
+                .extend_range(ui.ctx(), gallery.expanded.len(), &gallery.row_starts, |i| {
+                    &self.entries[self.filtered[gallery.expanded[i]]].path
                 })
+                .map(|i| gallery.expanded[i])
         } else {
             None
         };
@@ -689,22 +616,33 @@ impl LibraryPanel {
             drag: false,
             ..Default::default()
         });
-        if std::mem::take(&mut self.reset_scroll) && target.is_none() {
-            scroll = scroll.vertical_scroll_offset(0.);
+        let reset = std::mem::take(&mut self.reset_scroll);
+        if target.is_none() {
+            if reset {
+                scroll = scroll.vertical_scroll_offset(0.);
+            } else if let Some(offset) = reflow {
+                scroll = scroll.vertical_scroll_offset(offset);
+            }
         }
+        let mut toggled = None;
         scroll.show_viewport(ui, |ui, visible| {
             ui.set_height(gallery.height);
+            gallery.remember_anchor(visible);
             let origin = ui.max_rect().min;
+            let checkboxes: Vec<_> = gallery
+                .visible_days(visible)
+                .map(|day| day.block.checkbox(visible.top()))
+                .collect();
             let layout = selection::GalleryLayout {
                 origin,
                 viewport: visible
                     .translate(origin.to_vec2())
                     .intersect(ui.clip_rect()),
                 columns,
-                card: Vec2::new(width, row_height),
-                gap: ui.spacing().item_spacing,
+                card: geometry.card,
+                gap,
                 cards: &gallery.cards,
-                day_checkboxes: &gallery.day_checkboxes,
+                day_checkboxes: &checkboxes,
             };
             let background = ui.interact(
                 layout.viewport,
@@ -715,140 +653,69 @@ impl LibraryPanel {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Button,
                     ui.is_enabled(),
-                    "Drag to select projects",
+                    "Drag to select files",
                 )
             });
             let marquee = self.marquee_selection(ui, &background, &layout);
-            for (row_index, row) in gallery.visible_rows(visible) {
-                ui.scope_builder(
+            let today = chrono::Local::now().date_naive();
+            for day in gallery.visible_days(visible) {
+                let selected = if self.selection.paths.is_empty()
+                    || !day.block.header(visible.top()).intersects(visible)
+                {
+                    0
+                } else {
+                    day.range
+                        .clone()
+                        .filter(|&position| {
+                            self.selection
+                                .paths
+                                .contains(&self.entries[self.filtered[position]].path)
+                        })
+                        .count()
+                };
+                let response =
+                    day.block
+                        .show(ui, visible, day.date, today, day.range.len(), selected);
+                if response.toggle && self.marquee.is_none() {
+                    toggled = Some(day.date);
+                }
+                if let Some(checkbox) = response.selection {
+                    self.selection.set_group(
+                        day.range
+                            .clone()
+                            .map(|position| self.entries[self.filtered[position]].path.clone()),
+                        selected != day.range.len(),
+                    );
+                    self.selection.focus = Some(checkbox.id);
+                    checkbox.request_focus();
+                    ui.ctx().request_repaint();
+                }
+            }
+            for row in gallery.visible_rows(visible) {
+                let mut row_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .id_salt(("gallery-row", row_index))
+                        .id_salt(("gallery-row", row.range.start))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center))
                         .max_rect(row.rect.translate(origin.to_vec2())),
-                    |ui| {
-                        ui.horizontal(|ui| match &row.content {
-                            gallery::RowContent::Date(date, range) => {
-                                ui.style_mut().interaction.selectable_labels = false;
-                                let palette = appearance::palette(ui.ctx());
-                                let lane = matches!(dates, gallery::DatePlacement::Lane(_));
-                                if lane {
-                                    let rect = ui.max_rect();
-                                    ui.painter().rect_filled(
-                                        Rect::from_min_size(rect.left_top(), Vec2::new(2., 45.)),
-                                        1.,
-                                        palette.highlight(),
-                                    );
-                                } else {
-                                    ui.painter().rect_filled(ui.max_rect(), 5., palette.base);
-                                }
-                                let count = range.len();
-                                let selected = range
-                                    .clone()
-                                    .filter(|&position| {
-                                        self.selection
-                                            .paths
-                                            .contains(&self.entries[self.filtered[position]].path)
-                                    })
-                                    .count();
-                                let partial = selected > 0 && selected < count;
-                                let mut checked = selected == count;
-                                let checkbox = ui.add_sized(
-                                    Vec2::splat(28.),
-                                    egui::Checkbox::without_text(&mut checked)
-                                        .indeterminate(partial),
-                                );
-                                let label =
-                                    format!("Select projects for {}", date.format("%Y-%m-%d"));
-                                checkbox.widget_info(|| {
-                                    if partial {
-                                        egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Checkbox,
-                                            ui.is_enabled(),
-                                            &label,
-                                        )
-                                    } else {
-                                        egui::WidgetInfo::selected(
-                                            egui::WidgetType::Checkbox,
-                                            ui.is_enabled(),
-                                            checked,
-                                            &label,
-                                        )
-                                    }
-                                });
-                                if checkbox.changed() {
-                                    self.selection.set_group(
-                                        range.clone().map(|position| {
-                                            self.entries[self.filtered[position]].path.clone()
-                                        }),
-                                        checked,
-                                    );
-                                    self.selection.focus = Some(checkbox.id);
-                                    checkbox.request_focus();
-                                    ui.ctx().request_repaint();
-                                }
-                                checkbox.hover_hint(if selected == count {
-                                    "Deselect this day's displayed projects"
-                                } else {
-                                    "Select this day's displayed projects"
-                                });
-                                if lane {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(date.format("%b %-d").to_string())
-                                                .size(16.)
-                                                .strong()
-                                                .color(palette.highlight()),
-                                        );
-                                        ui.label(
-                                            RichText::new(date.format("%a").to_string())
-                                                .small()
-                                                .color(palette.muted),
-                                        );
-                                    });
-                                    return;
-                                }
-                                let (icon, _) =
-                                    ui.allocate_exact_size(Vec2::splat(24.), egui::Sense::hover());
-                                appearance::icon(
-                                    ui.painter(),
-                                    icon.center(),
-                                    appearance::Icon::CalendarDay,
-                                    palette.highlight(),
-                                    16.,
-                                );
-                                ui.strong(date.format("%Y / %B / %d · %A").to_string());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.small(format!(
-                                            "{count} project{}",
-                                            if count == 1 { "" } else { "s" }
-                                        ));
-                                    },
-                                );
-                            }
-                            gallery::RowContent::Projects(range) => {
-                                for position in range.clone() {
-                                    let entry = self.entries[self.filtered[position]].clone();
-                                    if let Some(next) = ui
-                                        .push_id(&entry.path, |ui| {
-                                            self.card(
-                                                ui,
-                                                &entry,
-                                                width,
-                                                row_height,
-                                                list,
-                                                target == Some(position),
-                                            )
-                                        })
-                                        .inner
-                                    {
-                                        action = Some(next);
-                                    }
-                                }
-                            }
-                        });
-                    },
                 );
+                for position in row.range.clone() {
+                    let entry = self.entries[self.filtered[position]].clone();
+                    if let Some(next) = row_ui
+                        .push_id(&entry.path, |ui| {
+                            self.card(
+                                ui,
+                                &entry,
+                                geometry.card,
+                                list,
+                                target == Some(position),
+                                &gallery.expanded,
+                            )
+                        })
+                        .inner
+                    {
+                        action = Some(next);
+                    }
+                }
             }
             if let Some(rect) = marquee {
                 let accent = appearance::palette(ui.ctx()).highlight();
@@ -864,7 +731,15 @@ impl LibraryPanel {
                 self.marquee = None;
             }
         });
-        self.gallery = Some((geometry, gallery));
+        if let Some(date) = toggled {
+            if !self.collapsed_days.remove(&date) {
+                self.collapsed_days.insert(date);
+            }
+            self.selection.order_changed();
+            ui.ctx().request_repaint();
+        } else {
+            self.gallery = Some((geometry, gallery));
+        }
         action
     }
 
@@ -872,13 +747,13 @@ impl LibraryPanel {
         &mut self,
         ui: &mut egui::Ui,
         entry: &LibraryEntry,
-        width: f32,
-        height: f32,
+        size: Vec2,
         list: bool,
         focus: bool,
+        expanded: &[usize],
     ) -> Option<LibraryAction> {
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+        let (width, height) = (size.x, size.y);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
         if !ui.is_rect_visible(rect) {
             return None;
         }
@@ -889,9 +764,9 @@ impl LibraryPanel {
         self.request_preview(entry);
         let peeking = self.peek_at(&response, &entry.path);
         let order: Vec<_> = if response.clicked() && ui.input(|i| i.modifiers.shift) {
-            self.filtered
+            expanded
                 .iter()
-                .map(|&i| self.entries[i].path.clone())
+                .map(|&i| self.entries[self.filtered[i]].path.clone())
                 .collect()
         } else {
             Vec::new()
@@ -934,10 +809,21 @@ impl LibraryPanel {
             border,
             egui::StrokeKind::Inside,
         );
-        let preview = if list && classic {
+        let compact = !list && TileSize::compact_card(width, height);
+        let is_image = matches!(entry.kind, EntryKind::Image | EntryKind::Project);
+        let time = capture_time(&entry.name);
+        let preview = if compact {
+            rect.shrink(3.)
+        } else if list && classic {
             Rect::from_min_size(rect.min + Vec2::splat(7.), Vec2::new(78., 58.))
         } else if list {
             Rect::from_min_size(rect.min + Vec2::splat(6.), Vec2::new(58., height - 12.))
+        } else if is_image {
+            let inset = if classic { 5. } else { 4. };
+            Rect::from_min_max(
+                rect.min + Vec2::splat(inset),
+                rect.max - Vec2::new(inset, gallery_details::caption_height(time.is_none())),
+            )
         } else if classic {
             Rect::from_min_max(rect.min + Vec2::splat(5.), rect.max - Vec2::new(5., 50.))
         } else {
@@ -956,6 +842,17 @@ impl LibraryPanel {
             cached.used = self.frame;
             &cached.preview
         });
+        let image_size = is_image.then(|| ImageSize {
+            pixels: match image {
+                Some(Preview::Ready { original_size, .. })
+                    if !self.outdated_previews.contains(&entry.path) =>
+                {
+                    Some(*original_size)
+                }
+                _ => None,
+            },
+            bytes: Some(entry.bytes),
+        });
         if classic && image.is_none() {
             appearance::icon(
                 ui.painter(),
@@ -971,142 +868,165 @@ impl LibraryPanel {
                 image,
             );
         }
-        let checkbox_rect = Rect::from_min_size(rect.min + Vec2::splat(6.), Vec2::splat(24.));
-        ui.painter().rect_filled(
-            checkbox_rect,
-            if classic { 4. } else { 8. },
-            palette.surface,
-        );
-        let mut checked = self.selection.paths.contains(&entry.path);
-        let checkbox = ui.put(checkbox_rect, egui::Checkbox::without_text(&mut checked));
-        checkbox.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
-                ui.is_enabled(),
-                checked,
-                format!("Select {}", self.display_name(entry)),
-            )
-        });
-        let checkbox_clicked = checkbox.changed();
-        if checkbox_clicked {
-            self.selection.click(&entry.path, &[], true, false);
-            self.selection.focus = Some(checkbox.id);
-            checkbox.request_focus();
-            ui.ctx().request_repaint();
+        // The first frame of a movie and a walkthrough cover can both look
+        // like an ordinary screenshot in a mixed collection.
+        if let Some(icon) = match entry.kind {
+            EntryKind::Recording => Some(appearance::Icon::Play),
+            EntryKind::StepRecording => Some(appearance::Icon::List),
+            _ => None,
+        } {
+            let side = if compact { 15. } else { 20. };
+            if preview.width() >= side + 6. && preview.height() >= side + 6. {
+                let badge = Rect::from_min_size(
+                    preview.right_bottom() - Vec2::splat(side + 3.),
+                    Vec2::splat(side),
+                );
+                ui.painter()
+                    .rect_filled(badge, 5, Color32::from_black_alpha(185));
+                appearance::icon(
+                    ui.painter(),
+                    badge.center(),
+                    icon,
+                    Color32::WHITE,
+                    side * 0.56,
+                );
+            }
         }
+        let controls = !compact || selected || response.contains_pointer() || response.has_focus();
+        let checkbox_clicked = if controls {
+            let checkbox_rect = Rect::from_min_size(rect.min + Vec2::splat(4.), Vec2::splat(22.));
+            ui.painter().rect_filled(
+                checkbox_rect,
+                if classic { 4. } else { 8. },
+                palette.surface,
+            );
+            let mut checked = self.selection.paths.contains(&entry.path);
+            let checkbox = ui.place(checkbox_rect, egui::Checkbox::without_text(&mut checked));
+            checkbox.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    ui.is_enabled(),
+                    checked,
+                    format!("Select {}", self.display_name(entry)),
+                )
+            });
+            let checkbox_clicked = checkbox.changed();
+            if checkbox_clicked {
+                self.selection.click(&entry.path, &[], true, false);
+                self.selection.focus = Some(checkbox.id);
+                checkbox.request_focus();
+                ui.ctx().request_repaint();
+            }
+            checkbox_clicked
+        } else {
+            false
+        };
         let favorite = self.preferences.favorites.contains(&entry.path);
-        let star_rect =
-            Rect::from_min_size(rect.right_top() + Vec2::new(-32., 6.), Vec2::splat(24.));
-        let star = ui.interact(star_rect, ui.id().with("favorite"), egui::Sense::click());
-        star.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                favorite,
-                if favorite {
+        let star_clicked = if controls || favorite {
+            let star_rect =
+                Rect::from_min_size(rect.right_top() + Vec2::new(-26., 4.), Vec2::splat(22.));
+            let star = ui.interact(star_rect, ui.id().with("favorite"), egui::Sense::click());
+            star.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    ui.is_enabled(),
+                    favorite,
+                    if favorite {
+                        "Remove favorite"
+                    } else {
+                        "Add favorite"
+                    },
+                )
+            });
+            if favorite || response.hovered() || star.hovered() || (selected && !compact) {
+                ui.painter().rect_filled(
+                    star_rect,
+                    6.,
+                    if classic {
+                        Color32::WHITE.gamma_multiply(0.94)
+                    } else {
+                        palette.surface
+                    },
+                );
+                appearance::icon(
+                    ui.painter(),
+                    star_rect.center(),
+                    appearance::Icon::Favorite,
+                    if favorite {
+                        if classic {
+                            palette.accent
+                        } else {
+                            appearance::satin_ink(ui.ctx(), appearance::TileTone::Clay)
+                        }
+                    } else {
+                        appearance::palette(ui.ctx()).muted
+                    },
+                    14.,
+                );
+            }
+            let star_clicked = star
+                .hover_hint(if favorite {
                     "Remove favorite"
                 } else {
                     "Add favorite"
-                },
-            )
-        });
-        if favorite || response.hovered() || star.hovered() || selected {
-            ui.painter().rect_filled(
-                star_rect,
-                6.,
-                if classic {
-                    Color32::WHITE.gamma_multiply(0.94)
-                } else {
-                    palette.surface
-                },
-            );
-            appearance::icon(
-                ui.painter(),
-                star_rect.center(),
-                appearance::Icon::Favorite,
-                if favorite {
-                    if classic {
-                        palette.accent
-                    } else {
-                        appearance::satin_ink(ui.ctx(), appearance::TileTone::Clay)
-                    }
-                } else {
-                    appearance::palette(ui.ctx()).muted
-                },
-                14.,
-            );
-        }
-        let star_clicked = star
-            .hover_hint(if favorite {
-                "Remove favorite"
-            } else {
-                "Add favorite"
-            })
-            .clicked();
-        if star_clicked {
-            self.toggle_favorite(&entry.path);
-        }
-        let text_pos = if list && classic {
-            rect.min + Vec2::new(96., 12.)
-        } else if list {
-            rect.min + Vec2::new(71., 9.)
-        } else if contact_sheet {
-            rect.min + Vec2::new(8., height - 20.)
-        } else if !classic {
-            rect.min + Vec2::new(9., height - 35.)
+                })
+                .clicked();
+            if star_clicked {
+                self.toggle_favorite(&entry.path);
+            }
+            star_clicked
         } else {
-            rect.min + Vec2::new(11., height - 40.)
+            false
         };
-        let text_width = if classic {
-            if list { width - 134. } else { width - 24. }
-        } else {
-            rect.right() - text_pos.x - if list { 36. } else { 9. }
-        }
-        .max(1.);
-        let name = self.display_name(entry);
-        let caption = capture_time(name);
-        clipped_label(
-            ui,
-            text_pos,
-            text_width,
-            caption.as_deref().unwrap_or(name),
-            if contact_sheet { 12. } else { 13. },
-            palette.ink,
-        );
-        if !contact_sheet {
-            let details = if list && classic {
-                format!(
-                    "{}   ·   {}   ·   {}",
-                    match entry.kind {
-                        EntryKind::Project => "Editable project",
-                        EntryKind::Image => "Image",
-                        EntryKind::Recording => "Video",
-                        EntryKind::Album => "Capture album",
-                    },
-                    if self.preferences.sort == SortBy::Created {
-                        format!("Created {}", date_text(entry.created))
-                    } else {
-                        format!("Modified {}", date_text(entry.modified))
-                    },
-                    size_text(entry.bytes)
-                )
-            } else if list {
-                entry.date.format("%b %d, %Y").to_string()
+        if !compact {
+            let name = self.display_name(entry);
+            if let Some(size) = image_size.filter(|_| !list) {
+                gallery_details::paint_caption(ui, rect, time.is_none().then_some(name), size);
             } else {
-                self.entry_detail(entry)
-            };
-            clipped_label(
-                ui,
-                text_pos + Vec2::new(0., if classic { 20. } else { 16. }),
-                if classic && list {
-                    width - 112.
+                let title = time.as_deref().unwrap_or(name);
+                let text_pos = if list && classic {
+                    rect.min + Vec2::new(96., 12.)
+                } else if list {
+                    rect.min + Vec2::new(71., 9.)
+                } else if contact_sheet {
+                    rect.min + Vec2::new(8., height - 20.)
+                } else if !classic {
+                    rect.min + Vec2::new(9., height - 35.)
                 } else {
-                    text_width
-                },
-                &details,
-                11.,
-                palette.muted,
-            );
+                    rect.min + Vec2::new(11., height - 40.)
+                };
+                let text_width = (rect.right() - text_pos.x - if list { 38. } else { 9. }).max(1.);
+                clipped_label(
+                    ui,
+                    text_pos,
+                    text_width,
+                    title,
+                    if contact_sheet { 12. } else { 13. },
+                    palette.ink,
+                );
+                if !contact_sheet {
+                    let width = if classic && list {
+                        (width - 112.).max(1.)
+                    } else {
+                        text_width
+                    };
+                    let details = if list {
+                        self.list_details(ui, width, entry, image_size)
+                    } else if self.preferences.sort == SortBy::Size {
+                        size_text(entry.bytes)
+                    } else {
+                        self.card_date(entry)
+                    };
+                    clipped_label(
+                        ui,
+                        text_pos + Vec2::new(0., if classic { 20. } else { 16. }),
+                        width,
+                        &details,
+                        11.,
+                        palette.muted,
+                    );
+                }
+            }
         }
         let mut action = None;
         if !ui.input(|i| i.modifiers.ctrl) {
@@ -1125,7 +1045,8 @@ impl LibraryPanel {
                     .get(&entry.path)
                     .filter(|_| !self.outdated_previews.contains(&entry.path))
                     .map(|cached| &cached.preview);
-                file_hover(ui, entry, self.preferences.sort, preview);
+                file_hover(ui, entry, self.root.as_deref(), preview);
+                ui.small("Hold Space for Quick Peek");
             })
         }
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1140,13 +1061,52 @@ impl LibraryPanel {
         action
     }
 
-    fn entry_detail(&self, entry: &LibraryEntry) -> String {
-        match self.preferences.sort {
-            SortBy::Modified => format!("Modified {}", date_text(entry.modified)),
-            SortBy::Created => format!("Created {}", date_text(entry.created)),
-            SortBy::Name => entry.date.format("%d %b %Y").to_string(),
-            SortBy::Size => size_text(entry.bytes),
+    fn card_date(&self, entry: &LibraryEntry) -> String {
+        let date = match self.preferences.sort {
+            SortBy::Modified => entry.modified.map(|t| ("Modified", t)),
+            SortBy::Created => entry.created.map(|t| ("Created", t)),
+            _ => None,
+        };
+        match date {
+            Some((label, time)) => {
+                let date = chrono::DateTime::<chrono::Local>::from(time);
+                format!("{label} {}", date.format("%d %b %Y"))
+            }
+            None => entry.date.format("%d %b %Y").to_string(),
         }
+    }
+
+    fn list_details(
+        &self,
+        ui: &egui::Ui,
+        width: f32,
+        entry: &LibraryEntry,
+        image: Option<ImageSize>,
+    ) -> String {
+        let classic = self.preferences.layout == LibraryLayout::Classic;
+        let details = if let Some(size) = image {
+            size.line(ui, width)
+        } else if classic {
+            let (label, date) = file_date(entry, self.preferences.sort);
+            format!("{} · {label} {date}", size_text(entry.bytes))
+        } else {
+            format!(
+                "{} · {}",
+                size_text(entry.bytes),
+                entry.date.format("%d %b %Y")
+            )
+        };
+        if !classic {
+            return details;
+        }
+        let kind = match entry.kind {
+            EntryKind::Project => "Editable project",
+            EntryKind::Image => "Image",
+            EntryKind::Recording => "Video",
+            EntryKind::Album => "Capture album",
+            EntryKind::StepRecording => "Step recording",
+        };
+        format!("{details} · {kind}")
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
@@ -1169,6 +1129,7 @@ impl LibraryPanel {
                 let (label, icon) = match entry.map(|entry| entry.kind) {
                     Some(EntryKind::Recording) => ("Play video", appearance::Icon::Play),
                     Some(EntryKind::Album) => ("Open album", appearance::Icon::Library),
+                    Some(EntryKind::StepRecording) => ("Open steps", appearance::Icon::List),
                     _ => ("Open in Editor", appearance::Icon::Edit),
                 };
                 let open = if ui.available_width() >= 140. {
@@ -1199,20 +1160,23 @@ impl LibraryPanel {
     }
 }
 
-fn file_hover(ui: &mut egui::Ui, entry: &LibraryEntry, sort: SortBy, preview: Option<&Preview>) {
-    let palette = appearance::palette(ui.ctx());
-    ui.set_max_width(ui.available_width().min(292.));
-    ui.spacing_mut().item_spacing.y = 4.;
-    ui.add(egui::Label::new(RichText::new(&entry.name).strong()).wrap());
-    ui.separator();
-
-    let (date_label, date) = match (sort, entry.modified, entry.created) {
+fn file_date(entry: &LibraryEntry, sort: SortBy) -> (&'static str, String) {
+    match (sort, entry.modified, entry.created) {
         (SortBy::Created, _, Some(created)) | (_, None, Some(created)) => {
             ("Created", date_text(Some(created)))
         }
         (_, Some(modified), _) => ("Modified", date_text(Some(modified))),
         (_, None, None) => ("Date", entry.date.format("%d %b %Y").to_string()),
-    };
+    }
+}
+
+pub(super) fn file_hover(
+    ui: &mut egui::Ui,
+    entry: &LibraryEntry,
+    root: Option<&Path>,
+    preview: Option<&Preview>,
+) {
+    let palette = appearance::palette(ui.ctx());
     let dimensions = match preview {
         Some(Preview::Ready {
             original_size: [width, height],
@@ -1221,24 +1185,37 @@ fn file_hover(ui: &mut egui::Ui, entry: &LibraryEntry, sort: SortBy, preview: Op
         Some(Preview::Failed(_)) => "Unavailable".into(),
         None => "Loading…".into(),
     };
-    let format = if entry.kind == EntryKind::Album {
+    let format = if entry.kind == EntryKind::StepRecording {
+        ("Type", "Step Recorder walkthrough".to_owned())
+    } else if entry.kind == EntryKind::Album {
         ("Type", "Capture album".to_owned())
     } else {
         ("Dimensions", dimensions)
     };
-    egui::Grid::new("file-hover-metadata")
-        .spacing(Vec2::new(14., 3.))
-        .show(ui, |ui| {
-            for (label, value) in [("Size", size_text(entry.bytes)), (date_label, date), format] {
-                ui.weak(label);
-                ui.label(value);
-                ui.end_row();
-            }
-        });
+    // A project's date folder and generated name survive edits. Filesystem
+    // creation and modification timestamps can both change on an atomic save.
+    let day = root.and_then(|root| library::capture_date(root, &entry.path));
+    let time = capture_time(&entry.name);
+    let original = if day.is_some() || time.is_some() {
+        ("Original", gallery_details::original_text(day, time))
+    } else if entry.created.is_some() {
+        ("Created", date_text(entry.created))
+    } else if entry.modified.is_some() {
+        ("Original", "Unavailable".into())
+    } else {
+        ("Date", entry.date.format("%d %b %Y").to_string())
+    };
+    gallery_details::file_details(
+        ui,
+        &entry.name,
+        size_text(entry.bytes),
+        original,
+        entry.modified,
+        format,
+    );
     if let Some(Preview::Failed(error)) = preview {
         ui.add(egui::Label::new(RichText::new(error).small().color(palette.muted)).truncate());
     }
-    ui.small("Hold Space for Quick Peek");
 }
 
 pub(super) fn navigation_row(
@@ -1409,70 +1386,6 @@ fn icon_button(
     .inner
 }
 
-fn sort_tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let text = ui.painter().layout_no_wrap(
-        label.into(),
-        FontId::proportional(12.),
-        appearance::palette(ui.ctx()).ink,
-    );
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(text.size().x + 20., 30.), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
-    });
-    if selected || response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            6.,
-            if selected {
-                appearance::palette(ui.ctx()).navy
-            } else {
-                crate::appearance::surface(ui.ctx())
-            },
-        );
-    }
-    if selected {
-        appearance::calico_tabs(ui.painter(), rect.min + Vec2::new(8., 0.));
-    }
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(12.),
-        if selected {
-            Color32::WHITE
-        } else {
-            appearance::palette(ui.ctx()).muted
-        },
-    );
-    response.hover_hint("Sort by this field · Click again to reverse")
-}
-
-pub(super) fn date_text(value: Option<std::time::SystemTime>) -> String {
-    value
-        .map(|time| {
-            chrono::DateTime::<chrono::Local>::from(time)
-                .format("%d %b %Y, %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| "Unavailable".into())
-}
-
-pub(super) fn size_text(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1537,6 +1450,62 @@ mod tests {
     }
 
     #[test]
+    fn image_times_are_in_hover_details_only_regardless_of_sort() {
+        let ctx = egui::Context::default();
+        let mut panel = LibraryPanel::default();
+        let mut entry = fixture("090713-123456789.myimage", EntryKind::Project, 18);
+        entry.path = Path::new("/library/2026/10/18").join(&entry.name);
+        entry.created = Some(std::time::UNIX_EPOCH);
+        entry.modified = Some(std::time::SystemTime::now());
+        entry.bytes = 4096;
+        for sort in [
+            SortBy::Modified,
+            SortBy::Created,
+            SortBy::Size,
+            SortBy::Name,
+        ] {
+            panel.preferences.sort = sort;
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panel.card(ui, &entry, Vec2::new(240., 160.), false, false, &[]);
+                });
+            });
+            let text: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(text.contains(&"4.0 KB"));
+            assert!(
+                !text
+                    .iter()
+                    .any(|s| s.contains("09:07") || s.contains("2026"))
+            );
+            let hover = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    file_hover(ui, &entry, Some(Path::new("/library")), None)
+                });
+            });
+            for label in [
+                "Original",
+                "18 Oct 2026 · 09:07:13",
+                "Modified",
+                &date_text(entry.modified),
+            ] {
+                assert!(
+                    hover.shapes.iter().any(
+                        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label)
+                    ),
+                    "Missing {label}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn grid_and_list_hover_show_file_metadata_and_wait_for_fresh_dimensions() {
         for list in [false, true] {
             let ctx = egui::Context::default();
@@ -1552,6 +1521,7 @@ mod tests {
             panel.previews.insert(
                 entry.path.clone(),
                 CachedPreview {
+                    budget: Default::default(),
                     preview: Preview::Ready {
                         texture,
                         original_size: [1200, 600],
@@ -1575,10 +1545,10 @@ mod tests {
                                     .card(
                                         ui,
                                         &entry,
-                                        240.,
-                                        if list { 72. } else { 160. },
+                                        Vec2::new(240., if list { 72. } else { 160. }),
                                         list,
-                                        false
+                                        false,
+                                        &[]
                                     )
                                     .is_none()
                             );
@@ -1593,10 +1563,12 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
             };
+            let card = frame(&mut panel, 0., vec![]);
+            assert!(!card.iter().any(|text| text == "Dimensions"));
             assert!(
-                !frame(&mut panel, 0., vec![])
-                    .iter()
-                    .any(|text| text == "Dimensions")
+                card.iter()
+                    .any(|text| text.contains("1200 × 600 px · 4.0 KB")),
+                "missing inline image size: {card:?}"
             );
             frame(
                 &mut panel,
@@ -1622,7 +1594,7 @@ mod tests {
             panel.outdated_previews.insert(entry.path.clone());
             let refreshing = frame(&mut panel, 1.2, vec![]);
             assert!(refreshing.iter().any(|value| value == "Loading…"));
-            assert!(!refreshing.iter().any(|value| value == "1200 × 600 px"));
+            assert!(!refreshing.iter().any(|value| value.contains("1200 × 600")));
         }
     }
 
@@ -1635,19 +1607,19 @@ mod tests {
             fixture("album.bedizalbum", EntryKind::Album, 19),
         ];
         panel.restore_favorites(vec!["album.bedizalbum".into(), "outside.myimage".into()]);
-        assert_eq!(panel.collection_counts(), (2, 0));
+        assert_eq!(panel.collection_counts(), [2, 2, 0, 0, 0]);
         panel.toggle_favorite(Path::new("a.myimage"));
-        assert_eq!(panel.collection_counts(), (2, 1));
+        assert_eq!(panel.collection_counts(), [2, 2, 0, 0, 1]);
         panel.search = "b".into();
         panel.update_filter();
         assert_eq!(panel.filtered, [1]);
-        assert_eq!(panel.collection_counts, Some((2, 1)));
+        assert_eq!(panel.collection_counts, Some([2, 2, 0, 0, 1]));
         panel.restore_favorites(vec!["b.myimage".into()]);
-        assert_eq!(panel.collection_counts(), (2, 2));
+        assert_eq!(panel.collection_counts(), [2, 2, 0, 0, 2]);
         panel.files_removed(&["b.myimage".into()]);
-        assert_eq!(panel.collection_counts(), (1, 1));
+        assert_eq!(panel.collection_counts(), [1, 1, 0, 0, 1]);
         panel.note_missing(&["a.myimage".into()]);
-        assert_eq!(panel.collection_counts(), (0, 0));
+        assert_eq!(panel.collection_counts(), [0; 5]);
         panel.refresh();
         assert_eq!(panel.collection_counts, None);
     }
@@ -1686,7 +1658,7 @@ mod tests {
         };
         frame(&mut panel);
         frame(&mut panel);
-        assert_eq!(panel.collection_counts(), (10_000, 100));
+        assert_eq!(panel.collection_counts(), [10_000, 10_000, 0, 0, 100]);
         for recount in [true, false] {
             let start = std::time::Instant::now();
             for _ in 0..20 {
@@ -1735,10 +1707,10 @@ mod tests {
         panel.go_forward();
         assert_eq!(panel.filtered.len(), 2);
         panel.navigate(Location {
-            collection: Collection::Projects,
+            collection: Collection::Images,
             date: DateFilter::All,
         });
-        assert_eq!(panel.filtered, [1]);
+        assert_eq!(panel.filtered.len(), 3);
         assert!(panel.forward.is_empty());
         let prefs = panel.take_preferences_change().unwrap();
         assert!(panel.take_preferences_change().is_none());

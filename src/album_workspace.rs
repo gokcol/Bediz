@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     album::{self, Album, Change, Layout},
     appearance::TileTone,
+    gallery_details::{self, ImageSize},
     library_panel::AlbumAction,
 };
 use std::{
@@ -28,10 +29,50 @@ pub(super) struct EditTarget {
     pub id: u64,
 }
 
+// Keep the editable project's size with its preview so both are refreshed on edit.
+pub(super) struct EntryPreview<T = egui::TextureHandle> {
+    image: Option<T>,
+    bytes: Option<u64>,
+}
+
+fn image_size(entry: &album::Entry, preview: Option<&EntryPreview>) -> ImageSize {
+    ImageSize {
+        pixels: entry.size,
+        bytes: preview.and_then(|p| p.bytes),
+    }
+}
+
+fn capture_hover(ui: &mut egui::Ui, entry: &album::Entry, preview: Option<&EntryPreview>) {
+    let size = image_size(entry, preview);
+    if let Some(dimensions) = size.dimensions() {
+        let bytes = match preview {
+            None => "Loading…".into(),
+            Some(_) => size
+                .bytes
+                .map_or_else(|| "Unavailable".into(), gallery_details::size_text),
+        };
+        let stamp = gallery_details::original_text(entry.capture_date(), entry.capture_time());
+        gallery_details::file_details(
+            ui,
+            &entry.title,
+            bytes,
+            ("Original", stamp),
+            entry.modified_at,
+            ("Dimensions", dimensions),
+        );
+    } else {
+        ui.strong(&entry.title);
+        ui.weak("Waiting for capture");
+    }
+    if !entry.note.is_empty() {
+        ui.add(egui::Label::new(&entry.note).wrap());
+    }
+}
+
 struct Opened {
     path: PathBuf,
     album: Album,
-    previews: HashMap<u64, Option<egui::TextureHandle>>,
+    previews: HashMap<u64, EntryPreview>,
     gallery: gallery::Gallery,
     arranging: bool,
 }
@@ -64,7 +105,7 @@ pub(super) enum Event {
     EntryOpened(EditTarget, Result<(Document, String), String>),
     EntrySaved(EditTarget, document::EditState, Result<Album, String>),
     Exported(PathBuf, Result<(), String>),
-    Previews(u64, Vec<(u64, Option<egui::ColorImage>)>),
+    Previews(u64, Vec<(u64, EntryPreview<egui::ColorImage>)>),
     Captured(Target, CaptureResult),
     Moved(PathBuf, Result<album::MoveOutcome, String>),
     MoveUndone(PathBuf, Result<(Album, Vec<PathBuf>), String>),
@@ -143,7 +184,9 @@ impl State {
                 for entry in selected.clone().take(3) {
                     ui.horizontal(|ui| {
                         let size = Vec2::new(48., 28.);
-                        if let Some(Some(texture)) = open.previews.get(&entry.id) {
+                        if let Some(texture) =
+                            open.previews.get(&entry.id).and_then(|p| p.image.as_ref())
+                        {
                             ui.add(
                                 egui::Image::new(texture)
                                     .fit_to_exact_size(size)
@@ -346,11 +389,10 @@ impl MyImageApp {
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .unwrap_or_default();
-                let date = crate::library::capture_date(&root, &source).or_else(|| {
-                    let modified = std::fs::metadata(&source).ok()?.modified().ok()?;
-                    Some(DateTime::<Local>::from(modified).date_naive())
-                });
-                album::append(&path, &prepared.document, title, date)
+                let modified = std::fs::metadata(&source).and_then(|m| m.modified()).ok();
+                let date = crate::library::capture_date(&root, &source)
+                    .or_else(|| modified.map(|t| DateTime::<Local>::from(t).date_naive()));
+                album::append_import(&path, &prepared.document, title, date, modified)
             })();
             Event::Changed(path, result)
         });
@@ -561,7 +603,7 @@ impl MyImageApp {
                         annotations: Vec::new(),
                         geometry: Default::default(),
                     };
-                    match album::append(&target.path, &document, "", Some(at.date_naive())) {
+                    match album::append_capture(&target.path, &document, at) {
                         Ok(album) => CaptureResult::Collected(album),
                         Err(error) => {
                             let path = crate::project_store::capture(image.clone(), &folder, at);
@@ -621,16 +663,20 @@ impl MyImageApp {
             if revision == self.albums.revision
                 && let Some(open) = &mut self.albums.open
             {
-                for (id, pixels) in previews {
+                for (id, preview) in previews {
+                    let image = preview.image.map(|pixels| {
+                        ctx.load_texture(
+                            format!("album-preview-{id}"),
+                            pixels,
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
                     open.previews.insert(
                         id,
-                        pixels.map(|image| {
-                            ctx.load_texture(
-                                format!("album-preview-{id}"),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            )
-                        }),
+                        EntryPreview {
+                            image,
+                            bytes: preview.bytes,
+                        },
                     );
                 }
             }
@@ -1108,7 +1154,7 @@ impl MyImageApp {
                                     let card = album_card(
                                         ui,
                                         entry,
-                                        open.previews.get(&entry.id).and_then(Option::as_ref),
+                                        open.previews.get(&entry.id),
                                         index,
                                         open.album.entries.len(),
                                         width,
@@ -1142,6 +1188,7 @@ impl MyImageApp {
                 &open.album.entries,
                 &open.previews,
                 self.settings.library.tile_size,
+                self.settings.library.day_style,
             );
             visible_ids = ids;
             match action {
@@ -1179,7 +1226,8 @@ impl MyImageApp {
                             .as_mut()
                             .and_then(|reader| reader.preview(id).ok())
                             .map(|image| crate::image_loading::color_image(&image));
-                        (id, image)
+                        let bytes = reader.as_ref().and_then(|r| r.project_bytes(id));
+                        (id, EntryPreview { image, bytes })
                     })
                     .collect();
                 let _ = tx.send(WorkEvent::Album(Event::Previews(revision, previews)));
@@ -1214,7 +1262,7 @@ struct CardAction {
 fn album_card(
     ui: &mut egui::Ui,
     entry: &album::Entry,
-    preview: Option<&egui::TextureHandle>,
+    preview: Option<&EntryPreview>,
     index: usize,
     count: usize,
     width: f32,
@@ -1260,11 +1308,11 @@ fn album_card(
                     .hover_hint(&entry.title);
             });
             let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(content_width, height - 108.),
+                Vec2::new(content_width, height - 126.),
                 egui::Sense::click(),
             );
             ui.painter().rect_filled(rect, 6, palette.paper);
-            if let Some(texture) = preview {
+            if let Some(texture) = preview.and_then(|p| p.image.as_ref()) {
                 let size = texture.size_vec2();
                 let fit = (rect.width() / size.x).min(rect.height() / size.y);
                 ui.painter().image(
@@ -1294,6 +1342,22 @@ fn album_card(
                 );
             }
             action.edit_image = response.double_clicked() && entry.size.is_some();
+            response.pointer_hint_ui(|ui| capture_hover(ui, entry, preview));
+            let (meta, _) = ui.allocate_exact_size(
+                Vec2::new(content_width, 18. - ui.spacing().item_spacing.y),
+                egui::Sense::hover(),
+            );
+            if entry.size.is_some() {
+                let details = image_size(entry, preview).line(ui, content_width);
+                gallery_details::clipped_label(
+                    ui,
+                    meta.min,
+                    content_width,
+                    &details,
+                    11.,
+                    palette.muted,
+                );
+            }
             ui.add(
                 egui::Label::new(if entry.note.is_empty() {
                     " "
@@ -1352,11 +1416,22 @@ mod tests {
 
     fn finish(app: &mut MyImageApp, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while app.busy && std::time::Instant::now() < deadline {
+        while (app.busy || app.albums.preview_loading) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
             app.handle_events(ctx);
         }
         assert!(!app.busy);
+        assert!(!app.albums.preview_loading);
+    }
+
+    fn visible_project_bytes(app: &mut MyImageApp, ctx: &egui::Context, id: u64) -> u64 {
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.album_workspace_ui(ui, ctx));
+        });
+        finish(app, ctx);
+        let preview = &app.albums.open.as_ref().unwrap().previews[&id];
+        assert!(preview.image.is_some());
+        preview.bytes.unwrap()
     }
 
     fn staged_move(ctx: &egui::Context, root: &Path) -> (MyImageApp, PathBuf, PathBuf) {
@@ -1497,7 +1572,8 @@ mod tests {
         assert!(app.settings.album_capture.selected().is_none());
         app.settings.album_capture.choose(Some(&path));
         app.view = View::Home;
-        app.save_captured_image(&ctx, image::RgbaImage::new(64, 48), Local::now());
+        let at = Local::now();
+        app.save_captured_image(&ctx, image::RgbaImage::new(64, 48), at);
         finish(&mut app, &ctx);
         assert!(app.view == View::Home);
         assert!(app.document.is_none());
@@ -1517,9 +1593,25 @@ mod tests {
         let reader = album::Reader::open(&path).unwrap();
         let entry = reader.album.entries[0].clone();
         assert_eq!(entry.size, Some([32, 24]));
+        assert_eq!(
+            entry.capture_time(),
+            Some(at.format("%H:%M:%S").to_string())
+        );
         app.open_path(&ctx, path.clone(), true);
         finish(&mut app, &ctx);
         assert!(app.view == View::Album);
+        let initial_bytes = visible_project_bytes(&mut app, &ctx, entry.id);
+        assert_eq!(Some(initial_bytes), reader.project_bytes(entry.id));
+        drop(reader);
+        let open = app.albums.open.as_mut().unwrap();
+        open.gallery.selected.insert(entry.id);
+        app.desktop_tx.send(DesktopEvent::Reopen).unwrap();
+        let _ = ctx.run(Default::default(), |ctx| app.handle_events(ctx));
+        assert!(app.view == View::Album);
+        let open = app.albums.open.as_ref().unwrap();
+        assert_eq!(open.path, path);
+        assert!(open.gallery.selected.contains(&entry.id));
+        assert_eq!(open.previews[&entry.id].bytes, Some(initial_bytes));
         app.open_album_entry(&ctx, path.clone(), entry.id);
         finish(&mut app, &ctx);
         let doc = app.document.as_mut().unwrap();
@@ -1535,10 +1627,11 @@ mod tests {
         finish(&mut app, &ctx);
         assert!(app.view == View::Album);
         assert!(!app.has_unsaved_edits());
-        let saved = album::Reader::open(&path)
-            .unwrap()
-            .document(entry.id)
-            .unwrap();
+        let mut reader = album::Reader::open(&path).unwrap();
+        let updated_bytes = visible_project_bytes(&mut app, &ctx, entry.id);
+        assert_eq!(Some(updated_bytes), reader.project_bytes(entry.id));
+        assert_ne!(updated_bytes, initial_bytes);
+        let saved = reader.document(entry.id).unwrap();
         assert_eq!(saved.annotations[0].text, "Local edit");
         assert_eq!(
             crate::library::scan(storage.path()).unwrap().entries.len(),
@@ -1607,6 +1700,8 @@ mod tests {
             note: String::new(),
             size: None,
             captured_on: None,
+            captured_time: None,
+            modified_at: None,
         };
         let pointer = egui::pos2(100., 110.);
         let button = |pressed| egui::Event::PointerButton {

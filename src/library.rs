@@ -24,6 +24,15 @@ pub enum EntryKind {
     Project,
     Recording,
     Album,
+    // A recorder session is also an album, identified from its contents
+    // during the background Library scan, never from its file name.
+    StepRecording,
+}
+
+impl EntryKind {
+    pub(crate) fn is_album(self) -> bool {
+        matches!(self, Self::Album | Self::StepRecording)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,19 +107,81 @@ impl LibraryLayout {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DayStyle {
+    #[default]
+    Framed,
+    Bands,
+    Rail,
+}
+
+impl DayStyle {
+    pub const ALL: [Self; 3] = [Self::Framed, Self::Bands, Self::Rail];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Framed => "Framed days",
+            Self::Bands => "Slim bands",
+            Self::Rail => "Date rail",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TileSize {
+    // Existing settings store these three names. Keep their original widths.
     Small,
     #[default]
     Medium,
     Large,
+    Width(u16),
 }
 
 impl TileSize {
-    pub(crate) fn card_size(self) -> (f32, f32) {
+    pub(crate) const MIN: u16 = 56;
+    pub(crate) const MAX: u16 = 288;
+
+    pub(crate) fn from_width(width: u16) -> Self {
+        Self::Width(width.clamp(Self::MIN, Self::MAX))
+    }
+
+    pub(crate) fn width(self) -> u16 {
         match self {
-            Self::Small => (148., 150.),
-            Self::Medium => (200., 194.),
-            Self::Large => (270., 248.),
+            Self::Small => 148,
+            Self::Medium => 200,
+            Self::Large => 270,
+            Self::Width(width) => width.clamp(Self::MIN, Self::MAX),
+        }
+    }
+
+    /// The slider sets the preferred width. Share the remainder across all
+    /// columns, including the empty slots in a day's last row.
+    pub(crate) fn fit_columns(self, available: f32, gap: f32) -> (usize, f32) {
+        let preferred = f32::from(self.width());
+        let columns = ((available + gap) / (preferred + gap)).floor().max(1.) as usize;
+        let width = (available - (columns - 1) as f32 * gap) / columns as f32;
+        (columns, width)
+    }
+
+    // A miniature can grow wider than 100 when the row is fitted. Keep
+    // its image-only layout until there is room for the caption as well.
+    pub(crate) fn compact_card(width: f32, height: f32) -> bool {
+        width < 100. || height < 80.
+    }
+
+    pub(crate) fn card_height(self) -> f32 {
+        let w = f32::from(self.width());
+        // A tile's preview and caption shrink together. Preserve the three
+        // familiar heights and interpolate at every intermediate width.
+        if w < 100. {
+            // Compact cards give the full surface to the image. When captions
+            // first appear, add their space without shrinking the preview.
+            0.6 * w + 9.
+        } else if w <= 148. {
+            120. + (w - 100.) * 30. / 48.
+        } else if w <= 200. {
+            150. + (w - 148.) * 44. / 52.
+        } else {
+            194. + (w - 200.) * 54. / 70.
         }
     }
 }
@@ -122,6 +193,7 @@ pub struct BrowserPreferences {
     pub descending: bool,
     pub view: GalleryView,
     pub layout: LibraryLayout,
+    pub day_style: DayStyle,
     pub tile_size: TileSize,
     pub favorites: std::collections::BTreeSet<PathBuf>,
     pub hidden_recents: std::collections::BTreeSet<PathBuf>,
@@ -134,6 +206,7 @@ impl Default for BrowserPreferences {
             descending: true,
             view: GalleryView::Grid,
             layout: LibraryLayout::default(),
+            day_style: DayStyle::default(),
             tile_size: TileSize::Medium,
             favorites: Default::default(),
             hidden_recents: Default::default(),
@@ -493,7 +566,7 @@ pub(crate) fn thumbnail_at(
                 album: None,
             })
         }
-        EntryKind::Album => {
+        EntryKind::Album | EntryKind::StepRecording => {
             let mut reader = crate::album::Reader::open(&entry.path)?;
             let album = Some(AlbumSummary {
                 title: reader.album.title.clone(),
@@ -593,6 +666,23 @@ mod tests {
     use crate::document::{Annotation, AnnotationKind, Document, Point};
     use image::Rgba;
     use std::sync::Arc;
+
+    #[test]
+    fn fitted_tiles_use_every_column_that_fits_and_leave_no_remainder() {
+        for available in [42., 182.5, 409.75, 410., 752.25, 1080., 2389.5] {
+            for gap in [8., 10.] {
+                for preferred in TileSize::MIN..=TileSize::MAX {
+                    let size = TileSize::from_width(preferred);
+                    let (columns, width) = size.fit_columns(available, gap);
+                    let preferred = f32::from(preferred);
+                    assert!(width >= preferred.min(available));
+                    assert!(columns as f32 * (preferred + gap) + preferred > available);
+                    let right = (columns - 1) as f32 * (width + gap) + width;
+                    assert!((right - available).abs() < 0.001);
+                }
+            }
+        }
+    }
 
     fn write_file(root: &Path, relative: &str) -> PathBuf {
         let path = root.join(relative);

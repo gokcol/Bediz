@@ -1,3 +1,4 @@
+use crate::gallery_details::clipped_label;
 use crate::tooltip::TooltipExt as _;
 use crate::{
     appearance,
@@ -79,12 +80,47 @@ impl DateFilter {
 
 type Calendar = BTreeMap<i32, BTreeMap<u32, BTreeMap<NaiveDate, usize>>>;
 
+// A dense viewport can show hundreds of projects. Keep enough texture slots
+// for the visible cards and a batch of in-flight requests, within the same
+// byte budget. Use discrete resolutions so the slider can move smoothly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewBudget(u32);
+
+impl Default for PreviewBudget {
+    fn default() -> Self {
+        Self(384)
+    }
+}
+
+impl PreviewBudget {
+    fn for_visible(count: usize) -> Self {
+        let pixels = (MAX_TEXTURE_BYTES / 4) / count.saturating_add(MAX_PENDING);
+        // The source thumbnails fit a 3:2 box. Round down to a multiple of
+        // 24 so both dimensions remain integral and resizing is infrequent.
+        let width = (pixels * 3 / 2).isqrt() / 24 * 24;
+        Self((width as u32).clamp(24, Self::default().0))
+    }
+
+    fn slots(self) -> usize {
+        let bytes = (self.0 * (self.0 * 2 / 3) * 4) as usize;
+        (MAX_TEXTURE_BYTES / bytes).max(MAX_TEXTURES)
+    }
+
+    fn prepare(self, mut thumbnail: library::Thumbnail) -> PreparedThumbnail {
+        let (width, height) = (self.0, self.0 * 2 / 3);
+        if thumbnail.image.width() > width || thumbnail.image.height() > height {
+            thumbnail.image = library::fit_image(&thumbnail.image, width, height);
+        }
+        thumbnail.into()
+    }
+}
+
 enum Request {
     Scan(u64, PathBuf),
     CheckPaths(u64, availability::WatchSet, Vec<PathBuf>),
     Recheck(u64),
     AlbumTitles(u64, Vec<PathBuf>),
-    Thumbnail(u64, LibraryEntry),
+    Thumbnail(u64, LibraryEntry, PreviewBudget),
     DeskPreview(u64, LibraryEntry),
 }
 
@@ -92,7 +128,12 @@ enum Reply {
     Scan(u64, Result<LibraryIndex, String>),
     Missing(u64, Vec<PathBuf>),
     AlbumTitles(u64, Vec<(PathBuf, Option<String>)>),
-    Thumbnail(u64, PathBuf, Result<PreparedThumbnail, String>),
+    Thumbnail(
+        u64,
+        PathBuf,
+        PreviewBudget,
+        Result<PreparedThumbnail, String>,
+    ),
     DeskPreview(u64, PathBuf, Result<PreparedThumbnail, String>),
 }
 
@@ -117,6 +158,33 @@ struct Worker {
     replies: Receiver<Reply>,
 }
 
+// A save triggers a rescan. Reuse both positive and negative results for
+// unchanged albums so we don't reopen every archive for each new screenshot.
+type StepTitles = crate::session_cache::Cache<Option<String>, 1024, { 512 * 1024 }>;
+
+fn identify_walkthroughs(
+    entries: &mut [LibraryEntry],
+    cache: &std::sync::Mutex<StepTitles>,
+    cancelled: impl Fn() -> bool,
+) {
+    for entry in entries.iter_mut().filter(|e| e.kind == EntryKind::Album) {
+        if cancelled() {
+            break;
+        }
+        let title = StepTitles::get_or_build(cache, &entry.path, None, || {
+            let title = crate::album::step_recording_title(&entry.path);
+            let cost = title.as_ref().map_or(0, String::capacity);
+            Ok((title, cost))
+        });
+        if let Ok(title) = title
+            && let Some(title) = title.as_ref()
+        {
+            entry.kind = EntryKind::StepRecording;
+            entry.name.clone_from(title);
+        }
+    }
+}
+
 impl Worker {
     fn start(
         ctx: egui::Context,
@@ -129,12 +197,13 @@ impl Worker {
             .name("myimage-library".into())
             .spawn(move || {
                 let mut watch = availability::Watched::default();
+                let step_titles = std::sync::Mutex::new(StepTitles::default());
                 let mut decoded = 0u64;
                 while let Some(request) = watch.next(&receive) {
                     let version = match &request {
                         Request::Scan(version, _)
                         | Request::AlbumTitles(version, _)
-                        | Request::Thumbnail(version, _)
+                        | Request::Thumbnail(version, _, _)
                         | Request::DeskPreview(version, _)
                         | Request::Recheck(version)
                         | Request::CheckPaths(version, _, _) => *version,
@@ -170,23 +239,23 @@ impl Worker {
                         Request::Scan(version, root) => Reply::Scan(
                             version,
                             library::scan(&root).map(|mut index| {
-                                index.entries.retain(|e| {
-                                    matches!(e.kind, EntryKind::Project | EntryKind::Album)
+                                identify_walkthroughs(&mut index.entries, &step_titles, || {
+                                    version != generation.load(Ordering::Relaxed)
                                 });
                                 index
                             }),
                         ),
-                        Request::Thumbnail(version, entry) => {
+                        Request::Thumbnail(version, entry, budget) => {
                             let result = if entry.kind == EntryKind::Project {
                                 thumbnails.project_counted(&entry.path, &mut decoded)
                             } else {
                                 library::thumbnail(&entry)
                             }
-                            .map(PreparedThumbnail::from);
+                            .map(|thumbnail| budget.prepare(thumbnail));
                             if result.is_err() && crate::library_files::is_missing(&entry.path) {
                                 Reply::Missing(version, vec![entry.path])
                             } else {
-                                Reply::Thumbnail(version, entry.path, result)
+                                Reply::Thumbnail(version, entry.path, budget, result)
                             }
                         }
                         Request::DeskPreview(version, entry) => Reply::DeskPreview(
@@ -222,12 +291,97 @@ enum Preview {
 }
 
 struct CachedPreview {
+    budget: PreviewBudget,
     preview: Preview,
     bytes: usize,
     used: u64,
 }
 
 pub(crate) struct RecentDrag(pub PathBuf);
+
+// Membership and sort order are independent of the current search or day.
+// Only store a second copy of names which need case folding or a time alias.
+struct BrowseIndex {
+    collection: Collection,
+    sort: library::SortBy,
+    descending: bool,
+    order: Vec<usize>,
+    names: Vec<Option<Box<str>>>,
+}
+
+impl BrowseIndex {
+    fn new(
+        entries: &[LibraryEntry],
+        collection: Collection,
+        prefs: &library::BrowserPreferences,
+    ) -> Self {
+        let mut order: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| collection.includes(e, prefs).then_some(i))
+            .collect();
+        library::sort_entries(entries, &mut order, prefs.sort, prefs.descending);
+        // Stable grouping keeps the requested order inside each day.
+        order.sort_by(|&a, &b| {
+            let dates = entries[a].date.cmp(&entries[b].date);
+            if prefs.descending {
+                dates.reverse()
+            } else {
+                dates
+            }
+        });
+        Self {
+            collection,
+            sort: prefs.sort,
+            descending: prefs.descending,
+            order,
+            names: Vec::new(),
+        }
+    }
+
+    fn filter(
+        &mut self,
+        entries: &[LibraryEntry],
+        date: DateFilter,
+        search: &str,
+        out: &mut Vec<usize>,
+    ) {
+        let query = search.trim().to_lowercase();
+        if !query.is_empty() && self.names.is_empty() {
+            self.names = self
+                .order
+                .iter()
+                .map(|&i| {
+                    let entry = &entries[i];
+                    let name = &entry.name;
+                    if entry.kind == EntryKind::StepRecording {
+                        // A walkthrough can be renamed independently of its file.
+                        let file = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                        Some(format!("{name}\0{file}").to_lowercase().into_boxed_str())
+                    } else if let Some(time) = capture_time(name) {
+                        // NUL cannot occur in a filename. Don't join matches across aliases.
+                        Some(format!("{}\0{time}", name.to_lowercase()).into_boxed_str())
+                    } else if name.is_ascii() && !name.bytes().any(|c| c.is_ascii_uppercase()) {
+                        None
+                    } else {
+                        Some(name.to_lowercase().into_boxed_str())
+                    }
+                })
+                .collect();
+        }
+        out.clear();
+        out.extend(self.order.iter().enumerate().filter_map(|(pos, &i)| {
+            let entry = &entries[i];
+            (date.includes(entry.date)
+                && (query.is_empty()
+                    || self.names[pos]
+                        .as_deref()
+                        .unwrap_or(&entry.name)
+                        .contains(&query)))
+            .then_some(i)
+        }));
+    }
+}
 
 pub struct LibraryPanel {
     pub(crate) thumbnails: library::Thumbnails,
@@ -244,11 +398,13 @@ pub struct LibraryPanel {
     scanning: bool,
     entries: Vec<LibraryEntry>,
     calendar: Calendar,
-    collection_counts: Option<(usize, usize)>,
+    browse_index: Option<BrowseIndex>,
+    collection_counts: Option<browser::CollectionCounts>,
     filter: DateFilter,
     search: String,
     filtered: Vec<usize>,
     gallery: Option<(gallery::Geometry, gallery::Gallery)>,
+    collapsed_days: HashSet<NaiveDate>,
     filter_dirty: bool,
     reset_scroll: bool,
     selection: FileSelection,
@@ -269,6 +425,7 @@ pub struct LibraryPanel {
     album_titles: HashMap<PathBuf, Option<String>>,
     reading_album_titles: bool,
     previews: HashMap<PathBuf, CachedPreview>,
+    preview_budget: PreviewBudget,
     desk: desk::DeskPreview,
     preview_bytes: usize,
     frame: u64,
@@ -293,11 +450,13 @@ impl Default for LibraryPanel {
             scanning: false,
             entries: Vec::new(),
             calendar: Calendar::new(),
+            browse_index: None,
             collection_counts: None,
             filter: DateFilter::All,
             search: String::new(),
             filtered: Vec::new(),
             gallery: None,
+            collapsed_days: HashSet::new(),
             filter_dirty: true,
             reset_scroll: true,
             selection: FileSelection::default(),
@@ -316,6 +475,7 @@ impl Default for LibraryPanel {
             album_titles: HashMap::new(),
             reading_album_titles: false,
             previews: HashMap::new(),
+            preview_budget: PreviewBudget::default(),
             desk: Default::default(),
             preview_bytes: 0,
             frame: 0,
@@ -333,10 +493,19 @@ impl Drop for LibraryPanel {
 }
 
 impl LibraryPanel {
+    pub(crate) fn set_day_style(&mut self, style: library::DayStyle) {
+        if self.preferences.day_style != style {
+            self.cancel_marquee();
+            self.preferences.day_style = style;
+            self.preferences_dirty = true;
+        }
+    }
+
     pub(crate) fn set_layout(&mut self, layout: LibraryLayout) {
         if self.preferences.layout != layout {
             self.cancel_marquee();
             self.preferences.layout = layout;
+            self.selection.order_changed();
             self.preferences_dirty = true;
             self.desk.clear();
         }
@@ -344,6 +513,7 @@ impl LibraryPanel {
 
     pub(crate) fn clear_desk_preview(&mut self) {
         self.desk.clear();
+        self.preview_budget = PreviewBudget::default();
     }
 
     pub fn recents_have_focus(&self, ctx: &egui::Context) -> bool {
@@ -735,7 +905,7 @@ impl LibraryPanel {
         let mut waiting_for_cover = false;
         for entry in entries {
             let path = &entry.path;
-            if entry.kind != EntryKind::Album
+            if !entry.kind.is_album()
                 || self.album_titles.contains_key(path)
                 || self.missing_paths.contains(path)
             {
@@ -778,11 +948,12 @@ impl LibraryPanel {
             .map_or(entry.name.as_str(), |album| album.title.as_str())
     }
 
-    // Only membership and favorite edits affect the two sidebar totals.
+    // Only membership and favorite edits affect the sidebar totals.
     // Searching, sorting and scrolling all reuse them.
     fn collections_changed(&mut self) {
         self.album_index = None;
         self.collection_counts = None;
+        self.browse_index = None;
         self.filter_dirty = true;
     }
 
@@ -805,6 +976,7 @@ impl LibraryPanel {
         self.outdated_previews.clear();
         self.preserve_scan_scroll = false;
         self.previews.clear();
+        self.preview_budget = PreviewBudget::default();
         self.preview_bytes = 0;
         self.error = None;
         self.warnings.clear();
@@ -928,7 +1100,7 @@ impl LibraryPanel {
                         Err(error) => self.error = Some(error),
                     }
                 }
-                Reply::Thumbnail(version, path, result)
+                Reply::Thumbnail(version, path, budget, result)
                     if version == generation && !self.missing_paths.contains(&path) =>
                 {
                     self.pending.remove(&path);
@@ -936,11 +1108,11 @@ impl LibraryPanel {
                     // A temporary decode failure should not blank an existing
                     // thumbnail while the saved project itself remains intact.
                     if result.is_err()
-                        && self
-                            .previews
-                            .get(&path)
-                            .is_some_and(|cached| matches!(cached.preview, Preview::Ready { .. }))
+                        && let Some(cached) = self.previews.get_mut(&path)
+                        && matches!(cached.preview, Preview::Ready { .. })
                     {
+                        // Do not keep retrying a failed size change every frame.
+                        cached.budget = budget;
                         continue;
                     }
                     let (preview, bytes) = match result {
@@ -969,6 +1141,7 @@ impl LibraryPanel {
                     if let Some(old) = self.previews.insert(
                         path,
                         CachedPreview {
+                            budget,
                             preview,
                             bytes,
                             used: self.frame,
@@ -995,16 +1168,29 @@ impl LibraryPanel {
         }
     }
 
+    fn prepare_gallery_cache(&mut self, visible_card_estimate: usize) {
+        self.preview_budget = PreviewBudget::for_visible(visible_card_estimate);
+    }
+
     fn trim_previews(&mut self) {
-        while self.previews.len() > MAX_TEXTURES || self.preview_bytes > MAX_TEXTURE_BYTES {
-            let Some(path) = self
-                .previews
-                .iter()
-                .min_by_key(|(_, preview)| preview.used)
-                .map(|(path, _)| path.clone())
-            else {
+        let slots = self.preview_budget.slots();
+        if self.previews.len() <= slots && self.preview_bytes <= MAX_TEXTURE_BYTES {
+            return;
+        }
+        // Enlarging the cards may retire hundreds of small textures in one
+        // pass. Order them once rather than rescanning the map per eviction.
+        let mut by_age: Vec<_> = self.previews.iter().collect();
+        by_age.sort_unstable_by_key(|(_, preview)| preview.used);
+        let mut bytes = self.preview_bytes;
+        let mut evict = Vec::new();
+        for (path, preview) in by_age {
+            if self.previews.len() - evict.len() <= slots && bytes <= MAX_TEXTURE_BYTES {
                 break;
-            };
+            }
+            bytes -= preview.bytes;
+            evict.push(path.clone());
+        }
+        for path in evict {
             if let Some(preview) = self.previews.remove(&path) {
                 self.preview_bytes -= preview.bytes;
                 self.outdated_previews.remove(&path);
@@ -1059,14 +1245,20 @@ impl LibraryPanel {
         if self.scanning
             || self.pending.len() >= MAX_PENDING
             || self.pending.contains(path)
-            || (self.previews.contains_key(path) && !self.outdated_previews.contains(path))
+            || (self.previews.get(path).is_some_and(|cached| {
+                cached.budget == self.preview_budget || matches!(cached.preview, Preview::Failed(_))
+            }) && !self.outdated_previews.contains(path))
         {
             return;
         }
         let Some(worker) = &self.worker else {
             return;
         };
-        let request = Request::Thumbnail(self.generation.load(Ordering::Relaxed), entry());
+        let request = Request::Thumbnail(
+            self.generation.load(Ordering::Relaxed),
+            entry(),
+            self.preview_budget,
+        );
         if worker.requests.try_send(request).is_ok() {
             self.pending.insert(path.to_owned());
         }
@@ -1078,30 +1270,20 @@ impl LibraryPanel {
         }
         self.cancel_marquee();
         self.gallery = None;
-        self.filtered = filter_entries(&self.entries, self.filter, &self.search);
-        self.filtered.retain(|&i| {
-            self.collection
-                .includes(&self.entries[i], &self.preferences)
-        });
-        library::sort_entries(
+        if self.browse_index.as_ref().is_none_or(|index| {
+            index.collection != self.collection
+                || index.sort != self.preferences.sort
+                || index.descending != self.preferences.descending
+        }) {
+            let index = BrowseIndex::new(&self.entries, self.collection, &self.preferences);
+            self.calendar = build_calendar(index.order.iter().map(|&i| &self.entries[i]));
+            self.browse_index = Some(index);
+        }
+        self.browse_index.as_mut().unwrap().filter(
             &self.entries,
+            self.filter,
+            &self.search,
             &mut self.filtered,
-            self.preferences.sort,
-            self.preferences.descending,
-        );
-        // Keep the requested sort within each day, with date separators in order.
-        self.filtered.sort_by(|&a, &b| {
-            let dates = self.entries[a].date.cmp(&self.entries[b].date);
-            if self.preferences.descending {
-                dates.reverse()
-            } else {
-                dates
-            }
-        });
-        self.calendar = build_calendar(
-            self.entries
-                .iter()
-                .filter(|entry| self.collection.includes(entry, &self.preferences)),
         );
 
         self.selection
@@ -1211,36 +1393,16 @@ fn capture_time(filename: &str) -> Option<String> {
     if !ext.eq_ignore_ascii_case("myimage") {
         return None;
     }
-    let (time, suffix) = stem.split_once('-')?;
-    if time.len() != 6
-        || suffix.len() != 9
-        || !time
-            .bytes()
-            .chain(suffix.bytes())
-            .all(|v| v.is_ascii_digit())
-        || &time[..2] > "23"
-        || &time[2..4] > "59"
-        || &time[4..] > "59"
-    {
-        return None;
-    }
-    Some(format!("{}:{}:{}", &time[..2], &time[2..4], &time[4..]))
+    crate::gallery_details::time_from_stem(stem)
 }
 
+#[cfg(test)]
 fn filter_entries(entries: &[LibraryEntry], filter: DateFilter, search: &str) -> Vec<usize> {
-    let search = search.trim().to_lowercase();
-    entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            (filter.includes(entry.date)
-                && (search.is_empty()
-                    || entry.name.to_lowercase().contains(&search)
-                    || (search.contains(':')
-                        && capture_time(&entry.name).is_some_and(|time| time.contains(&search)))))
-            .then_some(index)
-        })
-        .collect()
+    let mut index = BrowseIndex::new(entries, Collection::All, &Default::default());
+    let mut results = Vec::new();
+    index.filter(entries, filter, search, &mut results);
+    results.sort_unstable();
+    results
 }
 
 fn date_button(
@@ -1259,19 +1421,6 @@ fn date_button(
     if browser::navigation_row(ui, name, count, *filter == value, Some(icon), classic).clicked() {
         *filter = value;
     }
-}
-
-fn clipped_label(ui: &egui::Ui, position: Pos2, width: f32, text: &str, size: f32, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        text.to_owned(),
-        FontId::proportional(size),
-        color,
-    );
-    job.wrap.max_width = width;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(position, galley, color);
 }
 
 fn empty_state(ui: &mut egui::Ui, title: &str, description: &str) {
@@ -1309,6 +1458,82 @@ mod tests {
     }
 
     #[test]
+    fn library_scan_keeps_media_and_recorder_sessions_separate_from_regular_albums() {
+        use crate::album;
+        use std::time::Duration;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        for file in [
+            "capture.myimage",
+            "image.PNG",
+            "demo.mp4",
+            "clip.MOV",
+            "other.txt",
+        ] {
+            std::fs::write(root.join(file), b"index test").unwrap();
+        }
+        let steps = album::create_step_recording(root, "First take").unwrap();
+        let (ordinary, _) = album::create(root, "Walkthrough", album::Layout::Walkthrough).unwrap();
+        let capture = crate::document::Document {
+            image: Arc::new(image::RgbaImage::new(24, 16)),
+            geometry: Default::default(),
+            annotations: Vec::new(),
+        };
+        let worker = Worker::start(
+            egui::Context::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let scan = || {
+            worker.requests.send(Request::Scan(0, root.into())).unwrap();
+            let Reply::Scan(0, Ok(index)) =
+                worker.replies.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("Expected the Library index")
+            };
+            let mut panel = LibraryPanel::default();
+            panel.entries = index.entries;
+            panel.update_filter();
+            panel
+        };
+        assert_eq!(scan().filtered.len(), 4);
+        for path in [&steps, &ordinary] {
+            album::append(path, &capture, "Step 1", None).unwrap();
+            album::append(path, &capture, "Step 2", None).unwrap();
+        }
+        let mut panel = scan();
+        assert_eq!(panel.filtered.len(), 5);
+        assert_eq!(panel.album_entries(std::iter::empty()).len(), 2);
+        panel.collection = Collection::Steps;
+        panel.filter_dirty = true;
+        panel.update_filter();
+        assert_eq!(panel.filtered.len(), 1);
+        let entry = &panel.entries[panel.filtered[0]];
+        assert_eq!(entry.path, steps);
+        assert_eq!(
+            library::thumbnail(entry).unwrap().album.unwrap().captures,
+            2
+        );
+        album::change(
+            &steps,
+            album::Change::AlbumDetails {
+                title: "Revised walkthrough".into(),
+                description: String::new(),
+            },
+        )
+        .unwrap();
+        let mut panel = scan();
+        panel.collection = Collection::Steps;
+        for search in ["revised", "first take", "absent"] {
+            panel.search = search.into();
+            panel.filter_dirty = true;
+            panel.update_filter();
+            assert_eq!(panel.filtered.len(), usize::from(search != "absent"));
+        }
+    }
+
+    #[test]
     fn recents_interleave_media_then_fill_from_the_index_without_duplicate_paths() {
         let mut panel = LibraryPanel::default();
         panel.entries = (0..30)
@@ -1341,9 +1566,74 @@ mod tests {
     }
 
     #[test]
+    fn large_library_reuses_order_calendar_and_names_across_searches() {
+        let mut panel = LibraryPanel::default();
+        panel.entries = (0..50_000)
+            .map(|i| entry(&format!("Project-{i:05}.png"), 2026, 10, 1 + i % 28))
+            .collect();
+        panel.entries[42] = entry("090713-123456789.myimage", 2026, 10, 1);
+        panel.entries[43] = entry("Überblick.png", 2026, 10, 2);
+        panel.search = "project".into();
+        panel.update_filter();
+        assert_eq!(panel.filtered.len(), 49_998);
+        let index = panel.browse_index.as_ref().unwrap();
+        let order = index.order.as_ptr();
+        let names = index.names.as_ptr();
+        let calendar = &panel.calendar[&2026] as *const _;
+        let mut elapsed = std::time::Duration::ZERO;
+        for query in [
+            "",
+            "proj",
+            "project-1",
+            "Project-130",
+            "üBeR",
+            "09:07",
+            "090713",
+        ] {
+            panel.search = query.into();
+            panel.filter_dirty = true;
+            let timer = std::time::Instant::now();
+            panel.update_filter();
+            elapsed += timer.elapsed();
+            let index = panel.browse_index.as_ref().unwrap();
+            assert_eq!(order, index.order.as_ptr());
+            assert_eq!(names, index.names.as_ptr());
+            assert_eq!(calendar, &panel.calendar[&2026] as *const _);
+            assert!(
+                panel
+                    .filtered
+                    .iter()
+                    .all(|&i| panel.entries[i].kind != EntryKind::Album)
+            );
+            match query {
+                "üBeR" => assert_eq!(panel.filtered, [43]),
+                "09:07" | "090713" => assert_eq!(panel.filtered, [42]),
+                "Project-130" => assert_eq!(panel.filtered.len(), 100),
+                _ => {}
+            }
+        }
+        eprintln!("50k library, 7 cached filters: {elapsed:?}");
+        panel.collection = Collection::Favorites;
+        panel
+            .preferences
+            .favorites
+            .insert(panel.entries[42].path.clone());
+        panel.filter_dirty = true;
+        panel.update_filter();
+        assert_eq!(panel.filtered, [42]);
+        assert_eq!(panel.calendar[&2026][&10].len(), 1);
+        panel.files_removed(&["090713-123456789.myimage".into()]);
+        assert!(panel.filtered.is_empty() && panel.calendar.is_empty());
+    }
+
+    #[test]
     fn generated_names_are_readable_and_searchable_without_rewriting_titles() {
         let entry = entry("090713-123456789.myimage", 2026, 10, 17);
         assert_eq!(capture_time(&entry.name).as_deref(), Some("09:07:13"));
+        assert_eq!(
+            capture_time("090713-123456789 (2).myimage").as_deref(),
+            Some("09:07:13")
+        );
         for name in [
             "310713-123456789.myimage",
             "design-notes.myimage",
@@ -1479,6 +1769,7 @@ mod tests {
             .send(Reply::Thumbnail(
                 current - 1,
                 path.clone(),
+                PreviewBudget::default(),
                 Err("old failure".into()),
             ))
             .unwrap();
@@ -1493,6 +1784,7 @@ mod tests {
             .send(Reply::Thumbnail(
                 current,
                 path.clone(),
+                PreviewBudget::default(),
                 Err("current failure".into()),
             ))
             .unwrap();
@@ -1517,6 +1809,7 @@ mod tests {
         panel.previews.insert(
             path.to_owned(),
             CachedPreview {
+                budget: PreviewBudget::default(),
                 preview: Preview::Ready {
                     texture,
                     original_size: [64, 64],
@@ -1607,6 +1900,7 @@ mod tests {
                 .send(Reply::Thumbnail(
                     old_generation,
                     removed.path.clone(),
+                    PreviewBudget::default(),
                     Ok(PreparedThumbnail {
                         image: egui::ColorImage::filled([4, 4], Color32::RED),
                         original_size: [64, 64],
@@ -1668,6 +1962,7 @@ mod tests {
             .send(Reply::Thumbnail(
                 old_generation,
                 saved.path.clone(),
+                PreviewBudget::default(),
                 Ok(PreparedThumbnail {
                     image: egui::ColorImage::filled([8, 8], Color32::RED),
                     original_size: [80, 80],
@@ -1693,13 +1988,14 @@ mod tests {
         panel.request_preview(&other);
         let jobs: Vec<_> = receiver.try_iter().collect();
         assert_eq!(jobs.len(), 1);
-        assert!(matches!(&jobs[0], Request::Thumbnail(version, entry)
+        assert!(matches!(&jobs[0], Request::Thumbnail(version, entry, _)
             if *version == generation && entry.path == saved.path));
 
         sender
             .send(Reply::Thumbnail(
                 generation,
                 saved.path.clone(),
+                PreviewBudget::default(),
                 Ok(PreparedThumbnail {
                     image: egui::ColorImage::filled([8, 8], Color32::GREEN),
                     original_size: [80, 80],
@@ -1739,6 +2035,7 @@ mod tests {
             .send(Reply::Thumbnail(
                 old_generation,
                 first.path.clone(),
+                PreviewBudget::default(),
                 Err("pre-save result".into()),
             ))
             .unwrap();
@@ -1760,6 +2057,7 @@ mod tests {
                 .send(Reply::Thumbnail(
                     0,
                     PathBuf::from(format!("{index}.png")),
+                    PreviewBudget::default(),
                     Ok(PreparedThumbnail {
                         image: egui::ColorImage::filled([16, 16], Color32::RED),
                         original_size: [64, 64],
@@ -1778,6 +2076,76 @@ mod tests {
     }
 
     #[test]
+    fn dense_gallery_keeps_visible_previews_and_upgrades_on_zoom() {
+        let ctx = egui::Context::default();
+        let mut panel = LibraryPanel::default();
+        let (requests, jobs) = mpsc::sync_channel(MAX_PENDING + 1);
+        let (sender, replies) = mpsc::channel();
+        panel.worker = Some(Worker { requests, replies });
+        let entries: Vec<_> = (0..320)
+            .map(|i| entry(&format!("{i}.png"), 2026, 10, 17))
+            .collect();
+        panel.prepare_gallery_cache(entries.len());
+        let source = || library::Thumbnail {
+            image: image::RgbaImage::new(384, 256),
+            original_size: [1920, 1280],
+            album: None,
+        };
+        let dense = panel.preview_budget;
+        let small = dense.prepare(source());
+        assert_eq!(small.original_size, [1920, 1280]);
+        assert!(small.image.width() < 384);
+        for item in &entries {
+            sender
+                .send(Reply::Thumbnail(
+                    0,
+                    item.path.clone(),
+                    dense,
+                    Ok(PreparedThumbnail {
+                        image: small.image.clone(),
+                        original_size: small.original_size,
+                        album: None,
+                    }),
+                ))
+                .unwrap();
+            panel.receive(&ctx);
+        }
+        assert!(panel.preview_bytes <= MAX_TEXTURE_BYTES);
+        assert_eq!(panel.previews.len(), entries.len());
+        for item in &entries {
+            panel.request_preview(item);
+        }
+        assert!(
+            jobs.try_recv().is_err(),
+            "visible textures should be reused"
+        );
+
+        panel.prepare_gallery_cache(12);
+        let item = &entries[0];
+        let old = texture_id(&panel, &item.path);
+        panel.request_preview(item);
+        let Request::Thumbnail(generation, _, budget) = jobs.try_recv().unwrap() else {
+            panic!("expected a higher-resolution thumbnail");
+        };
+        assert_eq!(budget, PreviewBudget::default());
+        assert_eq!(texture_id(&panel, &item.path), old);
+        panel.frame += 1;
+        sender
+            .send(Reply::Thumbnail(
+                generation,
+                item.path.clone(),
+                budget,
+                Ok(budget.prepare(source())),
+            ))
+            .unwrap();
+        panel.receive(&ctx);
+        assert_ne!(texture_id(&panel, &item.path), old);
+        assert_eq!(panel.previews[&item.path].bytes, 384 * 256 * 4);
+        assert!(panel.previews.len() <= MAX_TEXTURES);
+        assert!(panel.preview_bytes <= MAX_TEXTURE_BYTES);
+    }
+
+    #[test]
     fn thumbnail_work_and_cache_stay_bounded() {
         let mut panel = LibraryPanel::default();
         let (requests, receiver) = mpsc::sync_channel(MAX_PENDING + 1);
@@ -1792,6 +2160,7 @@ mod tests {
             panel.previews.insert(
                 PathBuf::from(format!("{index}.png")),
                 CachedPreview {
+                    budget: PreviewBudget::default(),
                     preview: Preview::Failed("unavailable".into()),
                     bytes: 0,
                     used: index,
@@ -1881,7 +2250,7 @@ mod tests {
         assert!(
             request_receiver
                 .try_iter()
-                .any(|request| matches!(request, Request::Thumbnail(_, _)))
+                .any(|request| matches!(request, Request::Thumbnail(_, _, _)))
         );
     }
 }

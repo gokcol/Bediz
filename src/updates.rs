@@ -26,7 +26,8 @@ const DAY: u64 = 24 * 60 * 60;
 pub struct ReleaseNotes {
     pub version: String,
     pub build: u32,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    // Package metadata is checked against the MSIX manifest by the release tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub store_version: String,
     pub changes: Vec<String>,
     pub macos: Vec<String>,

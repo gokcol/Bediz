@@ -9,7 +9,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CAPTURES: usize = 5;
 const MIB: u64 = 1024 * 1024;
 
 pub(super) fn output_dir() -> Option<&'static PathBuf> {
@@ -38,6 +37,8 @@ struct Check {
     since: Instant,
     editor: Drawables,
     completed: usize,
+    previous: Option<PathBuf>,
+    captures: usize,
 }
 
 pub(super) fn advance(app: &mut MyImageApp, ctx: &egui::Context) {
@@ -47,6 +48,9 @@ pub(super) fn advance(app: &mut MyImageApp, ctx: &egui::Context) {
             since: Instant::now(),
             editor: Drawables::default(),
             completed: 0,
+            previous: None,
+            captures: std::env::var("BEDIZ_CAPTURE_TEST_COUNT")
+                .ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(5).clamp(1, 100),
         });
     }
     let result = CHECK.with_borrow_mut(|check| check.tick(app, ctx));
@@ -120,7 +124,10 @@ impl Check {
             Phase::Settling {
                 next_measurement,
                 samples,
-            } if app.settings.recent_files.len() > self.completed
+                // Recents stops growing after 24 items. Long runs must wait
+                // for the newly saved file at the front of the strip instead.
+            } if !app.settings.recent_files.is_empty()
+                && app.settings.recent_files.first() != self.previous.as_ref()
                 && Instant::now() >= *next_measurement =>
             {
                 let after = display_buffers()?;
@@ -144,7 +151,7 @@ impl Check {
                     return Ok(false);
                 }
                 self.completed += 1;
-                if self.completed == CAPTURES {
+                if self.completed == self.captures {
                     return Ok(true);
                 }
                 self.start_capture(app, ctx)?;
@@ -155,6 +162,7 @@ impl Check {
     }
 
     fn start_capture(&mut self, app: &mut MyImageApp, ctx: &egui::Context) -> Result<(), String> {
+        self.previous = app.settings.recent_files.first().cloned();
         self.since = Instant::now();
         app.desktop_tx
             .send(DesktopEvent::Capture)

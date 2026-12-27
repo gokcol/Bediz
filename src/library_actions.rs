@@ -194,7 +194,9 @@ impl LibraryPanel {
         }
         let recording = library::is_recording(path);
         let album = crate::album::is_album(path);
-        let (open_label, open_icon) = if album {
+        let (open_label, open_icon) = if album && !recent {
+            ("Open steps", Icon::List)
+        } else if album {
             ("Open album", Icon::Library)
         } else if recording {
             ("Play video", Icon::Play)
@@ -320,6 +322,7 @@ impl LibraryPanel {
         false
     }
     pub fn reveal_in_library(&mut self, path: PathBuf) {
+        self.collapsed_days.clear();
         self.collection = Collection::All;
         self.filter = DateFilter::All;
         self.search = path
@@ -391,17 +394,18 @@ mod tests {
         (out, action)
     }
     fn find(out: &egui::FullOutput, label: &str) -> Pos2 {
-        out.shapes
-            .iter()
-            .find_map(|s| {
-                if let egui::Shape::Text(t) = &s.shape {
-                    (t.galley.job.text == label)
-                        .then(|| Rect::from_min_size(t.pos, t.galley.size()).center())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| panic!("Missing {label}"))
+        find_text(out, |s| s == label).unwrap_or_else(|| panic!("Missing {label}"))
+    }
+
+    fn find_text(out: &egui::FullOutput, matches: impl Fn(&str) -> bool) -> Option<Pos2> {
+        out.shapes.iter().find_map(|s| {
+            if let egui::Shape::Text(t) = &s.shape {
+                matches(&t.galley.job.text)
+                    .then(|| Rect::from_min_size(t.pos, t.galley.size()).center())
+            } else {
+                None
+            }
+        })
     }
     #[test]
     fn recents_move_to_album_only_offers_eligible_selections() {
@@ -631,6 +635,41 @@ mod tests {
     }
 
     #[test]
+    fn collection_rows_filter_media_and_keep_favorites_and_calendar_in_sync() {
+        let (ctx, mut panel, paths) = selection_fixture(library::GalleryView::Grid, 6);
+        panel.set_layout(LibraryLayout::GalleryCards);
+        for (entry, kind) in panel.entries.iter_mut().zip([
+            EntryKind::Image,
+            EntryKind::Project,
+            EntryKind::Recording,
+            EntryKind::Recording,
+            EntryKind::StepRecording,
+            EntryKind::Album,
+        ]) {
+            entry.kind = kind;
+        }
+        panel
+            .preferences
+            .favorites
+            .extend([paths[2].clone(), paths[4].clone(), paths[5].clone()]);
+        panel.collections_changed();
+        for (label, expected) in [
+            ("Images (2)", vec![0, 1]),
+            ("Videos (2)", vec![2, 3]),
+            ("Step Captures (1)", vec![4]),
+            ("Favorites (2)", vec![2, 4]),
+            ("All files (5)", vec![0, 1, 2, 3, 4]),
+        ] {
+            click_control(&ctx, &mut panel, &paths, label);
+            assert_eq!(panel.filtered, expected, "{label}");
+            assert_eq!(
+                panel.calendar[&2026][&10][&panel.entries[0].date],
+                expected.len()
+            );
+        }
+    }
+
+    #[test]
     fn five_library_views_preserve_search_date_selection_and_thumbnail_cache() {
         let (ctx, mut panel, paths) = selection_fixture(crate::library::GalleryView::Grid, 10);
         let old: library::BrowserPreferences = serde_json::from_str(r#"{"view":"List"}"#).unwrap();
@@ -650,6 +689,7 @@ mod tests {
         panel.previews.insert(
             paths[0].clone(),
             CachedPreview {
+                budget: Default::default(),
                 preview: Preview::Ready {
                     texture,
                     original_size: [640, 480],
@@ -679,9 +719,7 @@ mod tests {
             assert!(
                 matches!(&panel.previews[&paths[0]].preview, Preview::Ready { texture, .. } if texture.id() == texture_id)
             );
-            if layout == LibraryLayout::PreviewDesk {
-                find(&out, "Oct 28, 2026  ·  640 × 480 px");
-            }
+            find(&out, "640 × 480 px · 1 B");
             if layout == LibraryLayout::DateTimeline {
                 let (_, gallery) = panel.gallery.as_ref().unwrap();
                 assert!(gallery.cards[0].left() > 90.);
@@ -798,7 +836,7 @@ mod tests {
                 (cards.partition_point(|card| card.top() < last_row) + column).min(cards.len() - 1);
             assert_eq!(panel.selection.paths.len(), last + 1, "{layout:?}");
             assert!(
-                bounds(&out, "Drag to select projects")
+                bounds(&out, "Drag to select files")
                     .contains(bounds(&out, &format!("Project{:02}.myimage", last + 1)).center())
             );
             press(&mut panel, Key::ArrowUp, 50);
@@ -808,7 +846,7 @@ mod tests {
             let out = press(&mut panel, Key::ArrowRight, 50);
             assert_eq!(panel.selection.paths.len(), 47, "{layout:?}");
             assert!(
-                bounds(&out, "Drag to select projects")
+                bounds(&out, "Drag to select files")
                     .contains(bounds(&out, "Project47.myimage").center())
             );
             press(&mut panel, Key::ArrowLeft, 1);
@@ -890,7 +928,7 @@ mod tests {
             p.set_layout(layout);
             p.recent_selection.click(&paths[3], &[], false, false);
             let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
-            let viewport = bounds(&out, "Drag to select projects");
+            let viewport = bounds(&out, "Drag to select files");
             assert!(
                 !out.platform_output
                     .accesskit_update
@@ -906,7 +944,7 @@ mod tests {
             ));
             click_control(&ctx, &mut p, &paths, "Select Project01.myimage");
             let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
-            assert_eq!(viewport, bounds(&out, "Drag to select projects"));
+            assert_eq!(viewport, bounds(&out, "Drag to select files"));
             let mut right = 0.;
             for name in [
                 "Move to Album…",
@@ -1030,7 +1068,7 @@ mod tests {
         p.selection.paths.insert(paths[1].clone());
         let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
         let start = bounds(&out, "Project00.myimage").min + egui::vec2(12., 45.);
-        let viewport = bounds(&out, "Drag to select projects");
+        let viewport = bounds(&out, "Drag to select files");
         let end = egui::pos2(start.x + 60., viewport.bottom() - 2.);
         frame(
             &ctx,
@@ -1085,6 +1123,211 @@ mod tests {
         assert_eq!(p.selection.list(), vec![paths[1].clone()]);
     }
     #[test]
+    fn library_toolbar_changes_order_and_density_without_losing_selection() {
+        use library::{GalleryView, SortBy, TileSize};
+        let (ctx, mut panel, paths) = selection_fixture(GalleryView::Grid, 6);
+        panel.set_layout(LibraryLayout::GalleryCards);
+        panel.selection.click(&paths[1], &paths, false, false);
+        for (sort, label, reversed) in [
+            (SortBy::Modified, "Newest first", "Oldest first"),
+            (SortBy::Created, "Newest first", "Oldest first"),
+            (SortBy::Name, "Z to A", "A to Z"),
+            (SortBy::Size, "Largest first", "Smallest first"),
+        ] {
+            panel.preferences.sort = sort;
+            panel.preferences.descending = true;
+            panel.filter_dirty = true;
+            frame(
+                &ctx,
+                &mut panel,
+                false,
+                &paths,
+                vec![],
+                egui::Modifiers::NONE,
+            );
+            click_control(&ctx, &mut panel, &paths, label);
+            assert!(!panel.take_preferences_change().unwrap().descending);
+            let (out, _) = frame(
+                &ctx,
+                &mut panel,
+                false,
+                &paths,
+                vec![],
+                egui::Modifiers::NONE,
+            );
+            find(&out, reversed);
+            find(&out, "1 of 6 selected");
+        }
+        click_control(&ctx, &mut panel, &paths, "Larger thumbnails");
+        assert_eq!(
+            panel.take_preferences_change().unwrap().tile_size.width(),
+            TileSize::Medium.width() + 16
+        );
+        click_control(&ctx, &mut panel, &paths, "Smaller thumbnails");
+        assert_eq!(
+            panel.take_preferences_change().unwrap().tile_size.width(),
+            TileSize::Medium.width()
+        );
+        let (output, _) = frame(
+            &ctx,
+            &mut panel,
+            false,
+            &paths,
+            vec![],
+            egui::Modifiers::NONE,
+        );
+        let track = bounds(&output, "Thumbnail width");
+        let start = track.left_center() + Vec2::X;
+        let end = track.right_center() - Vec2::X;
+        let none = egui::Modifiers::NONE;
+        for (at, width) in [
+            (start, TileSize::MIN),
+            (track.center(), 172),
+            (end, TileSize::MAX),
+        ] {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            if at == start {
+                events.push(primary(at, true, none));
+            }
+            let (_, action) = frame(&ctx, &mut panel, false, &paths, events, none);
+            assert!(action.is_none());
+            assert_eq!(panel.preferences.tile_size.width(), width);
+            assert!(panel.take_preferences_change().is_none(), "saved mid-drag");
+        }
+        frame(
+            &ctx,
+            &mut panel,
+            false,
+            &paths,
+            vec![primary(end, false, none)],
+            none,
+        );
+        assert_eq!(
+            panel.take_preferences_change().unwrap().tile_size.width(),
+            TileSize::MAX
+        );
+        for (key, width) in [
+            (egui::Key::ArrowLeft, TileSize::MAX - 1),
+            (egui::Key::ArrowRight, TileSize::MAX),
+        ] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: none,
+            };
+            frame(&ctx, &mut panel, false, &paths, vec![event], none);
+            assert_eq!(
+                panel.take_preferences_change().unwrap().tile_size.width(),
+                width
+            );
+        }
+        assert_eq!(panel.selection.list(), paths[1..2]);
+        click_control(&ctx, &mut panel, &paths, "Select all");
+        assert_eq!(panel.selection.list(), paths);
+        click_control(&ctx, &mut panel, &paths, "Deselect");
+        assert!(panel.selection.paths.is_empty());
+    }
+
+    #[test]
+    fn thumbnail_rows_fill_the_grid_and_match_selection_bounds() {
+        use library::{DayStyle, GalleryView, TileSize};
+        let (ctx, mut panel, paths) = selection_fixture(GalleryView::Grid, 18);
+        for (layout, style) in [
+            (LibraryLayout::GalleryCards, DayStyle::Framed),
+            (LibraryLayout::GalleryCards, DayStyle::Bands),
+            (LibraryLayout::GalleryCards, DayStyle::Rail),
+            (LibraryLayout::Classic, DayStyle::Framed),
+            (LibraryLayout::DateTimeline, DayStyle::Rail),
+            (LibraryLayout::ContactSheet, DayStyle::Bands),
+        ] {
+            panel.set_layout(layout);
+            panel.set_day_style(style);
+            for width in [56, 99, 100, 161, 200, 288] {
+                panel.preferences.tile_size = TileSize::from_width(width);
+                let (out, _) = frame(
+                    &ctx,
+                    &mut panel,
+                    false,
+                    &paths,
+                    vec![],
+                    egui::Modifiers::NONE,
+                );
+                let (geometry, gallery) = panel.gallery.as_ref().unwrap();
+                let last = geometry.columns - 1;
+                let first_rect = bounds(&out, "Project00.myimage");
+                let last_rect = bounds(&out, &format!("Project{last:02}.myimage"));
+                let grid = gallery
+                    .days
+                    .first()
+                    .map_or(gallery.rows[0].rect, |day| day.block.grid);
+                let span = last_rect.right() - first_rect.left();
+                assert!(
+                    (span - grid.width()).abs() < 0.5,
+                    "{layout:?} {style:?} {width}: {span} vs {grid:?}"
+                );
+                assert!((gallery.cards[last].right() - grid.right()).abs() < 0.01);
+                assert_eq!(gallery.cards[geometry.columns].left(), grid.left());
+                assert!((gallery.cards.last().unwrap().width() - geometry.card.x).abs() < 0.01);
+                assert_eq!(
+                    TileSize::compact_card(geometry.card.x, geometry.card.y),
+                    width < 100
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn day_styles_fold_without_selecting_and_skip_hidden_ranges() {
+        use egui::{Event, Key, Modifiers};
+        use library::{DayStyle, GalleryView, TileSize};
+        for style in DayStyle::ALL {
+            let (ctx, mut panel, paths) = selection_fixture(GalleryView::Grid, 6);
+            panel.set_layout(LibraryLayout::GalleryCards);
+            panel.set_day_style(style);
+            panel.preferences.tile_size = TileSize::from_width(120);
+            let date = panel.entries[0].date;
+            // This fixture sorts dates oldest first.
+            for e in &mut panel.entries[..2] {
+                e.date = date.pred_opt().unwrap();
+            }
+            for e in &mut panel.entries[4..] {
+                e.date = date.succ_opt().unwrap();
+            }
+            panel.collections_changed();
+            let idle = |panel: &mut LibraryPanel| {
+                frame(&ctx, panel, false, &paths, vec![], Modifiers::NONE)
+            };
+            idle(&mut panel);
+            click_control(&ctx, &mut panel, &paths, "Collapse 2026-10-28");
+            idle(&mut panel);
+            assert!(panel.selection.paths.is_empty());
+            assert_eq!(panel.gallery.as_ref().unwrap().1.expanded, [0, 1, 4, 5]);
+            assert_eq!(panel.gallery.as_ref().unwrap().1.row_starts, [0, 2]);
+            click_control(&ctx, &mut panel, &paths, "Select projects for 2026-10-28");
+            assert_eq!(panel.selection.list(), paths[2..4]);
+            click_control(&ctx, &mut panel, &paths, "Project01.myimage");
+            let key = Event::Key {
+                key: Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::SHIFT,
+            };
+            frame(&ctx, &mut panel, false, &paths, vec![key], Modifiers::SHIFT);
+            assert_eq!(
+                panel.selection.list(),
+                [paths[1].clone(), paths[4].clone(), paths[5].clone()]
+            );
+            click_control(&ctx, &mut panel, &paths, "Expand 2026-10-28");
+            idle(&mut panel);
+            assert_eq!(panel.gallery.as_ref().unwrap().1.expanded.len(), 6);
+            assert_eq!(panel.selection.paths.len(), 3);
+        }
+    }
+
+    #[test]
     fn dated_library_bulk_and_checkbox_selection_respects_day_month_year_and_search() {
         let (ctx, mut p, paths) = selection_fixture(crate::library::GalleryView::Grid, 6);
         for (entry, date) in p.entries.iter_mut().zip([
@@ -1126,7 +1369,7 @@ mod tests {
         click_control(&ctx, &mut p, &paths, "Select Project00.myimage");
         assert_eq!(p.selection.list(), vec![paths[1].clone()]);
         let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
-        find(&out, "2026 / October / 28 · Wednesday");
+        assert!(find_text(&out, |s| s.ends_with("Oct 28, 2026")).is_some());
         p.filter = DateFilter::Year(2026);
         p.search = "Project02".into();
         p.filter_dirty = true;
@@ -1163,7 +1406,7 @@ mod tests {
         assert_eq!(p.selection.list(), paths[..2]);
         // A second drag begins in a date separator, which is genuine background.
         let (out, _) = frame(&ctx, &mut p, false, &paths, vec![], egui::Modifiers::NONE);
-        let start = find(&out, "2026 / October / 27 · Tuesday");
+        let start = find_text(&out, |s| s.ends_with("Oct 27, 2026")).unwrap();
         frame(
             &ctx,
             &mut p,

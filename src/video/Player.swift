@@ -575,7 +575,7 @@ private final class MoviePlayer: NSObject {
         view.player = nil
     }
 
-    func receiveReference(id: UInt64, data: Data?, duration: Int64, effects: Bool, objects: Data?) -> Bool {
+    func receiveReference(id: UInt64, data: Data?, duration: Int64, effects: Bool, objects: Data?) -> VideoFrameAcceptance {
         editor.receiveReference(id: id, bytes: data, duration: duration, usesEffects: effects, objects: objects)
     }
 
@@ -611,15 +611,15 @@ public func bediz_video_frame_bridge(
 public func bediz_video_frame_result(
     _ id: UInt64, _ bytes: UnsafePointer<UInt8>?, _ length: Int, _ duration: Int64, _ kind: Int32,
     _ objects: UnsafePointer<UInt8>?, _ objectLength: Int
-) -> Bool {
-    guard let player = MoviePlayer.active else { return false }
-    if kind == 0 { return player.receiveReference(id: id, data: nil, duration: 0, effects: false, objects: nil) }
+) -> Int32 {
+    guard let player = MoviePlayer.active else { return VideoFrameAcceptance.unavailable.rawValue }
+    if kind == 0 { return player.receiveReference(id: id, data: nil, duration: 0, effects: false, objects: nil).rawValue }
     let limit = 32 * 1_024 * 1_024
     guard (kind == 1 || kind == 2), let bytes, (1...limit).contains(length), (0...limit).contains(objectLength),
-          kind == 1 ? (objects != nil && objectLength > 0) : objectLength == 0 else { return false }
+          kind == 1 ? (objects != nil && objectLength > 0) : objectLength == 0 else { return VideoFrameAcceptance.unavailable.rawValue }
     let editable = objects.map { Data(bytes: $0, count: objectLength) }
     return player.receiveReference(id: id, data: Data(bytes: bytes, count: length),
-                                   duration: duration, effects: kind == 2, objects: editable)
+                                   duration: duration, effects: kind == 2, objects: editable).rawValue
 }
 
 @_cdecl("bediz_play_video")

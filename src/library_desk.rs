@@ -98,11 +98,19 @@ impl LibraryPanel {
             .preview
             .as_ref()
             .filter(|preview| matches!(preview, Preview::Ready { .. }))
-            .or_else(|| self.previews.get(&entry.path).map(|cached| &cached.preview));
+            .or_else(|| {
+                self.previews
+                    .get(&entry.path)
+                    .filter(|_| !self.outdated_previews.contains(&entry.path))
+                    .map(|cached| &cached.preview)
+            });
         let palette = appearance::palette(ui.ctx());
         let width = ui.available_width().max(1.);
         let height = (ui.available_height() - 49.).max(45.);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+        response
+            .pointer_hint_ui(|ui| browser::file_hover(ui, &entry, self.root.as_deref(), preview));
         ui.painter().rect(
             rect,
             10.,
@@ -119,14 +127,23 @@ impl LibraryPanel {
                 ..
             }) => {
                 format!(
-                    "{}  ·  {width} × {height} px",
-                    entry.date.format("%b %d, %Y")
+                    "{width} × {height} px · {}",
+                    crate::gallery_details::size_text(entry.bytes)
+                )
+            }
+            Some(Preview::Ready {
+                album: Some(album), ..
+            }) if entry.kind == EntryKind::StepRecording => {
+                format!(
+                    "Step Recorder · {} {}",
+                    album.captures,
+                    if album.captures == 1 { "step" } else { "steps" }
                 )
             }
             Some(Preview::Ready {
                 album: Some(album), ..
             }) => format!("Capture album · {} captures", album.captures),
-            _ => entry.date.format("%b %d, %Y").to_string(),
+            _ => crate::gallery_details::size_text(entry.bytes),
         };
         ui.add(egui::Label::new(RichText::new(detail).small().color(palette.muted)).truncate());
     }

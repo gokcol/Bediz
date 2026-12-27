@@ -909,15 +909,26 @@ impl MyImageApp {
                                 ui.horizontal(|ui| {
                                     let live = status == Status::Recording && !recording.stopping;
                                     let red = Color32::from_rgb(231, 56, 59);
-                                    let (dot, _) = ui.allocate_exact_size(
+                                    let (dot, response) = ui.allocate_exact_size(
                                         Vec2::splat(12.),
                                         egui::Sense::hover(),
                                     );
-                                    ui.painter().circle_filled(
-                                        dot.center(),
-                                        4.,
-                                        if live { red } else { look.palette.muted },
-                                    );
+                                    if live && !message.is_empty() {
+                                        appearance::icon(
+                                            ui.painter(),
+                                            dot.center(),
+                                            Icon::Info,
+                                            red,
+                                            15.,
+                                        );
+                                        response.hover_hint(&message);
+                                    } else {
+                                        ui.painter().circle_filled(
+                                            dot.center(),
+                                            4.,
+                                            if live { red } else { look.palette.muted },
+                                        );
+                                    }
                                     let message = if recording.stopping || status == Status::Saving
                                     {
                                         "Saving…".into()
@@ -1195,6 +1206,44 @@ pub(crate) fn thumbnail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(mac_app_store))]
+    #[test]
+    fn mac_video_project_storage_and_presenter_freshness() {
+        let folder = tempfile::tempdir().unwrap();
+        let executable = folder.path().join("video-checks");
+        let sources = std::fs::read_dir("src/video")
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "swift"));
+        let build = std::process::Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-swift-version",
+                "5",
+                "-parse-as-library",
+                "-whole-module-optimization",
+                "src/video/tests/StorageAndPresenter.swift",
+                "-module-cache-path",
+            ])
+            .arg(Path::new(env!("OUT_DIR")).join("swift-module-cache"))
+            .args(sources)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert!(
+            std::process::Command::new(executable)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
 
     #[test]
     fn webcam_corner_presets_and_custom_position_stay_inside_the_capture() {

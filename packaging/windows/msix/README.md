@@ -43,12 +43,12 @@ The registered MyImage identity supplied from Partner Center is:
 - Publisher: `CN=A9F0208B-CC43-472D-AE82-9FE4556DC935`
 - Publisher display name: `Orhan Gökçöl`
 
-These public values are configured as GitHub Actions variables. For 5.1,
+These public values are configured as GitHub Actions variables. For 5.2,
 the packager sets the package display name to **Bediz – Screenshot & Screen Recorder**.
 Verify this exact title in the English Store listing after uploading the package.
 The Start menu and startup settings continue to use **Bediz**.
 
-The current app version is **5.1.0**, build **271**, with MSIX version **5.1.9.0**.
+The current app version is **5.2.0**, build **277**, with MSIX version **5.2.0.0**.
 Windows display branding is Bediz; the registered package identity remains MyImage. See [rename compatibility](../../../docs/SKYIMAGE-STORE.md).
 Set the GitHub Actions variable `MSIX_DISPLAY_NAME` to `Bediz` before packaging
 the Store release; an older variable value overrides the script's new default.

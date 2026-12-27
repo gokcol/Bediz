@@ -175,6 +175,15 @@ pub fn capture_window(id: u32, pointer: bool) -> Result<RgbaImage, String> {
     }
 }
 
+/// Window scroll samples already have a reference frame and permission.
+/// Apply the same short deadline as a region scroll on macOS.
+pub(crate) fn capture_scroll_window(id: u32) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "macos")]
+    return macos::capture_with_region(id, true, false, None, None, true);
+    #[cfg(target_os = "windows")]
+    capture_window(id, false)
+}
+
 pub fn window_thumbnail(id: u32, max_side: u32) -> Result<RgbaImage, String> {
     #[cfg(target_os = "macos")]
     return macos::capture(id, true, false, Some(max_side));
@@ -261,14 +270,16 @@ fn resolve_display_id(
 
 /// Enumerate displays without capturing pixels or requesting permission.
 pub fn displays() -> Result<Vec<DisplayInfo>, String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let monitors = Monitor::all().map_err(|error| {
-            format!("Could not list displays. Check that a display is connected, then try again. {error}")
-        })?;
-        let mut result = Vec::with_capacity(monitors.len());
+    discover_displays().map(|(displays, _)| displays)
+}
 
-        for monitor in monitors {
+pub(crate) fn discover_displays() -> Result<(Vec<DisplayInfo>, usize), String> {
+    let monitors = Monitor::all().map_err(|error| {
+        format!(
+            "Could not list displays. Check that a display is connected, then try again. {error}"
+        )
+    })?;
+    collect_displays(monitors.into_iter().map(|monitor| {
             let id = monitor.id().map_err(|error| error.to_string())?;
             let field_error = |error: xcap::XCapError| {
                 format!(
@@ -287,7 +298,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>, String> {
                     "Display {id} has no valid screen geometry. Refresh the display list after the display finishes connecting."
                 ));
             }
-            result.push(DisplayInfo {
+            Ok(DisplayInfo {
                 id,
                 name: if name.trim().is_empty() {
                     format!("Display {id}")
@@ -300,21 +311,36 @@ pub fn displays() -> Result<Vec<DisplayInfo>, String> {
                 height,
                 scale_factor,
                 is_primary: monitor.is_primary().map_err(field_error)?,
-            });
-        }
 
-        if result.is_empty() {
-            return Err(
-                "No active displays were found. Connect or wake a display and try again.".into(),
-            );
+        })
+    }))
+}
+
+// A display may disconnect between enumeration and reading its geometry.
+// Never discard a healthy display because a different device vanished.
+fn collect_displays(
+    devices: impl Iterator<Item = Result<DisplayInfo, String>>,
+) -> Result<(Vec<DisplayInfo>, usize), String> {
+    let mut result = Vec::new();
+    let mut skipped = 0;
+    let mut first_error = None;
+    for device in devices {
+        match device {
+            Ok(display) => result.push(display),
+            Err(e) => {
+                log::warn!("Skipping display: {e}");
+                first_error.get_or_insert(e);
+                skipped += 1;
+            }
         }
-        result.sort_by_key(|display| (!display.is_primary, display.x, display.y, display.id));
-        Ok(result)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        Err("Screen capture is supported on macOS and Windows.".into())
+    if result.is_empty() {
+        return Err(first_error.unwrap_or_else(|| {
+            "No active displays were found. Connect or wake a display and try again.".into()
+        }));
     }
+    result.sort_by_key(|display| (!display.is_primary, display.x, display.y, display.id));
+    Ok((result, skipped))
 }
 
 /// Select from freshly enumerated desktop geometry. Mirrored displays that
@@ -433,7 +459,7 @@ pub(crate) fn capture_scroll_region(
             .map_err(capture_error)?
     };
     #[cfg(target_os = "macos")]
-    let image = macos::capture_with_region(id, false, false, None, Some(region))?;
+    let image = macos::capture_with_region(id, false, false, None, Some(region), true)?;
     if image.dimensions() != (rect.width, rect.height) {
         return Err(
             "The captured region changed size. Finish this capture and select it again.".into(),
@@ -590,7 +616,7 @@ mod macos {
         pointer: bool,
         max_side: Option<u32>,
     ) -> CaptureResult {
-        capture_with_region(target_id, window, pointer, max_side, None)
+        capture_with_region(target_id, window, pointer, max_side, None, false)
     }
 
     pub(super) fn capture_with_region(
@@ -599,6 +625,7 @@ mod macos {
         pointer: bool,
         max_side: Option<u32>,
         region: Option<super::ScrollRegion>,
+        scroll_sample: bool,
     ) -> CaptureResult {
         if !objc2::available!(macos = 14.0) {
             return Err("Native screenshots require macOS 14 or later.".into());
@@ -612,7 +639,7 @@ mod macos {
         let (sender, receiver) = mpsc::channel::<CaptureResult>();
         // A scroll already has permission and a reference frame. Do not
         // leave the controller waiting a full permission-dialog timeout.
-        let deadline = Instant::now() + Duration::from_secs(if region.is_some() { 4 } else { 60 });
+        let deadline = Instant::now() + Duration::from_secs(if scroll_sample { 4 } else { 60 });
         autoreleasepool(|_| {
             let completion = RcBlock::new(
                 move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -658,7 +685,11 @@ mod macos {
             }
         });
         receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|error| {
-            format!("ScreenCaptureKit did not finish the capture: {error}. Complete any macOS permission dialog, then try Capture again.")
+            if scroll_sample {
+                "The scroll target did not respond. Check the window and try again.".to_owned()
+            } else {
+                format!("ScreenCaptureKit did not finish the capture: {error}. Complete any macOS permission dialog, then try Capture again.")
+            }
         })?
     }
 
@@ -1050,7 +1081,15 @@ mod display_tests {
         left.is_primary = false;
         let mut mirror = display.clone();
         mirror.id = 3;
-        let displays = vec![display, left, mirror];
+        let (displays, skipped) = super::collect_displays(
+            [Ok(left), Err("Unplugged".into()), Ok(display), Ok(mirror)].into_iter(),
+        )
+        .unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(
+            super::collect_displays([Err("Unplugged".into())].into_iter()).unwrap_err(),
+            "Unplugged"
+        );
         let targets = super::capture_targets(&displays, None).unwrap();
         assert_eq!(targets.iter().map(|d| d.id).collect::<Vec<_>>(), vec![1, 2]);
         assert_eq!(

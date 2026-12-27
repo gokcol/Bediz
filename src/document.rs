@@ -889,12 +889,21 @@ pub(crate) fn load_project_with_budget(path: &Path, budget: u64) -> Result<Docum
     read_project_from(BufReader::new(file), file_bytes, budget)
 }
 
-pub(crate) fn read_project_from(
-    mut reader: impl std::io::BufRead + Seek,
+// Browsing can inspect a bounded annotation header without reading the PNG.
+pub(crate) fn read_project_annotations(
+    mut reader: impl std::io::Read,
     file_bytes: u64,
-    budget: u64,
-) -> Result<Document, String> {
-    let budget = budget.min(MAX_PROJECT_BYTES);
+    metadata_limit: usize,
+) -> Result<Vec<Annotation>, String> {
+    let (_, metadata) = read_project_metadata(&mut reader, file_bytes, metadata_limit)?;
+    Ok(metadata.annotations)
+}
+
+fn read_project_metadata(
+    reader: &mut impl std::io::Read,
+    file_bytes: u64,
+    metadata_limit: usize,
+) -> Result<(u32, Metadata), String> {
     if !(HEADER_BYTES..=MAX_PROJECT_BYTES).contains(&file_bytes) {
         return Err("The project is truncated or exceeds the 512 MiB size limit.".into());
     }
@@ -913,7 +922,7 @@ pub(crate) fn read_project_from(
     }
     let json_bytes = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
     let png_bytes = u64::from_le_bytes(header[16..24].try_into().unwrap());
-    if json_bytes > MAX_METADATA_BYTES
+    if json_bytes > metadata_limit.min(MAX_METADATA_BYTES)
         || png_bytes == 0
         || HEADER_BYTES
             .checked_add(json_bytes as u64)
@@ -939,6 +948,16 @@ pub(crate) fn read_project_from(
         serde_json::from_slice(&json)
             .map_err(|error| format!("Cannot read project metadata: {error}"))?
     };
+    Ok((version, metadata))
+}
+
+pub(crate) fn read_project_from(
+    mut reader: impl std::io::BufRead + Seek,
+    file_bytes: u64,
+    budget: u64,
+) -> Result<Document, String> {
+    let budget = budget.min(MAX_PROJECT_BYTES);
+    let (version, metadata) = read_project_metadata(&mut reader, file_bytes, MAX_METADATA_BYTES)?;
     if version < 33 && has_rotated_arrows(&metadata.annotations) {
         return Err("Arrow rotation requires Bediz project version 33.".into());
     }
@@ -1368,6 +1387,22 @@ mod tests {
             .collect(),
             geometry: ImageGeometry::default(),
         }
+    }
+
+    #[test]
+    fn annotation_probe_respects_its_limit_and_never_reads_image_data() {
+        let doc = sample_document();
+        let mut stream = Cursor::new(Vec::new());
+        write_project_to(&doc, &mut stream).unwrap();
+        let bytes = stream.into_inner();
+        let length = bytes.len() as u64;
+        let json = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let prefix = &bytes[..HEADER_BYTES as usize + json];
+        assert!(read_project_annotations(prefix, length, json - 1).is_err());
+        assert_eq!(
+            read_project_annotations(prefix, length, json).unwrap(),
+            doc.annotations
+        );
     }
 
     #[test]

@@ -31,6 +31,8 @@ mod export;
 mod export_panel;
 mod external_open;
 mod fill;
+mod gallery_date;
+mod gallery_details;
 mod geometry;
 mod heif;
 mod icon_style;

@@ -12,10 +12,18 @@ pub(super) struct FileSelection {
     anchor: Option<PathBuf>,
     // The moving end of a Shift range can be on either side of the anchor.
     range_end: Option<Endpoint<PathBuf>>,
+    // Only valid for a continuous keyboard range in the current gallery order.
+    // Recents can reorder independently and uses the path lookup instead.
+    gallery_range: Option<(usize, usize)>,
     pub focus: Option<egui::Id>,
 }
 impl FileSelection {
+    pub(super) fn order_changed(&mut self) {
+        self.gallery_range = None;
+        self.range_end = None;
+    }
     pub fn click(&mut self, path: &Path, order: &[PathBuf], toggle: bool, range: bool) {
+        self.gallery_range = None;
         if range
             && let Some(a) = self
                 .anchor
@@ -51,19 +59,38 @@ impl FileSelection {
     ) -> Option<usize> {
         let anchor = self.anchor.as_ref()?;
         let current = self.range_end.as_ref();
+        let positions = self.gallery_range;
         let target =
             crate::thumbnail_range::target(ctx, len, row_starts, anchor, current, |path| {
-                (0..len).find(|&i| path_at(i) == path)
+                positions
+                    .map(|(_, end)| end)
+                    .or_else(|| (0..len).find(|&i| path_at(i) == path))
             })?;
         let end = target.item;
         if current.map_or(anchor, |e| &e.item) == path_at(end) {
             // Hitting an edge must leave a non-contiguous selection intact.
             return Some(end);
         }
-        let start = (0..len).find(|&i| path_at(i) == anchor)?;
-        self.paths.clear();
-        self.paths
-            .extend((start.min(end)..=start.max(end)).map(|i| path_at(i).clone()));
+        let start = if let Some((start, previous)) = positions {
+            // Only touch the changed span, including when crossing the anchor.
+            let old = start.min(previous)..=start.max(previous);
+            let new = start.min(end)..=start.max(end);
+            for i in previous.min(end)..=previous.max(end) {
+                if !new.contains(&i) {
+                    self.paths.remove(path_at(i));
+                } else if !old.contains(&i) {
+                    self.paths.insert(path_at(i).clone());
+                }
+            }
+            start
+        } else {
+            let start = (0..len).find(|&i| path_at(i) == anchor)?;
+            self.paths.clear();
+            self.paths
+                .extend((start.min(end)..=start.max(end)).map(|i| path_at(i).clone()));
+            start
+        };
+        self.gallery_range = (!row_starts.is_empty()).then_some((start, end));
         self.range_end = Some(target.map(|i| path_at(i).clone()));
         Some(end)
     }
@@ -73,6 +100,7 @@ impl FileSelection {
         }
     }
     pub fn retain<'a>(&mut self, order: impl IntoIterator<Item = &'a PathBuf>) {
+        self.gallery_range = None;
         // A filter can touch the whole library. Borrow paths, and keep the
         // usual empty/single-selection cases free of temporary allocations.
         if self.paths.len() <= 1 && self.paths.first() == self.anchor.as_ref() {
@@ -101,13 +129,25 @@ impl FileSelection {
         self.paths.clear();
         self.anchor = None;
         self.range_end = None;
+        self.gallery_range = None;
     }
-    pub fn select_all(&mut self, order: &[PathBuf]) {
-        self.paths = order.iter().cloned().collect();
-        self.anchor = order.first().cloned();
-        self.range_end = order.last().cloned().map(Endpoint::new);
+    pub fn select_all<'a>(&mut self, order: impl IntoIterator<Item = &'a PathBuf>) {
+        self.gallery_range = None;
+        let mut first = None;
+        let mut last = None;
+        self.paths = order
+            .into_iter()
+            .map(|path| {
+                first.get_or_insert(path);
+                last = Some(path);
+                path.clone()
+            })
+            .collect();
+        self.anchor = first.cloned();
+        self.range_end = last.cloned().map(Endpoint::new);
     }
     pub fn set_group(&mut self, paths: impl IntoIterator<Item = PathBuf>, selected: bool) {
+        self.gallery_range = None;
         self.range_end = None;
         let mut first = None;
         for path in paths {
@@ -143,7 +183,11 @@ impl FileSelection {
     pub fn list(&self) -> Vec<PathBuf> {
         self.paths.iter().cloned().collect()
     }
-    pub fn keyboard(&mut self, ui: &egui::Ui, order: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    pub fn keyboard<'a>(
+        &mut self,
+        ui: &egui::Ui,
+        order: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Option<Vec<PathBuf>> {
         let focus = self.focus?;
         if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
             return None;
@@ -243,13 +287,13 @@ impl super::LibraryPanel {
             // Checkboxes and stars remain separate actions, even if a press slips.
             let on_control = (0..self.filtered.len()).any(|index| {
                 egui::Rect::from_min_size(
-                    layout.cards[index].right_top() + egui::vec2(-32., 6.),
-                    egui::Vec2::splat(24.),
+                    layout.cards[index].right_top() + egui::vec2(-26., 4.),
+                    egui::Vec2::splat(22.),
                 )
                 .contains(local)
                     || egui::Rect::from_min_size(
-                        layout.cards[index].min + egui::Vec2::splat(6.),
-                        egui::Vec2::splat(24.),
+                        layout.cards[index].min + egui::Vec2::splat(4.),
+                        egui::Vec2::splat(22.),
                     )
                     .contains(local)
             });
@@ -293,6 +337,7 @@ impl super::LibraryPanel {
             } else {
                 hits
             };
+            self.selection.gallery_range = None;
             self.selection.range_end = None;
             self.selection.anchor = self
                 .filtered
@@ -339,6 +384,51 @@ impl super::LibraryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_range_keys_only_visit_changed_paths_until_the_order_changes() {
+        let ctx = egui::Context::default();
+        let order: Vec<_> = (0..50_000).map(|i| PathBuf::from(i.to_string())).collect();
+        let starts: Vec<_> = (0..order.len()).step_by(5).collect();
+        let mut selection = FileSelection::default();
+        selection.click(&order[49_980], &order, false, false);
+        let step = |selection: &mut FileSelection, key| {
+            let reads = std::cell::Cell::new(0);
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: true,
+                        modifiers: egui::Modifiers::SHIFT,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    selection.extend_range(ctx, order.len(), &starts, |i| {
+                        reads.set(reads.get() + 1);
+                        &order[i]
+                    });
+                },
+            );
+            reads.get()
+        };
+        use egui::Key::*;
+        step(&mut selection, ArrowDown);
+        assert_eq!(selection.paths.len(), 6);
+        for key in [ArrowLeft, ArrowUp, ArrowUp, ArrowRight] {
+            assert!(step(&mut selection, key) <= 10);
+        }
+        assert_eq!(
+            selection.paths,
+            order[49_975..=49_980].iter().cloned().collect()
+        );
+        selection.retain(order.iter());
+        assert!(selection.gallery_range.is_none());
+        step(&mut selection, ArrowDown);
+        assert_eq!(selection.single(), Some(&order[49_980]));
+    }
 
     #[test]
     fn focused_thumbnails_leave_shift_select_all_for_the_canvas() {

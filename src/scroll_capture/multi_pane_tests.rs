@@ -548,3 +548,29 @@ fn independent_panes_adjacent_eight_pixel_gap_preserves_both_discovery_orders() 
         );
     }
 }
+
+#[test]
+fn single_pane_reuses_preview_and_recovers_before_a_second_pane_appears() {
+    let fixture = Fixture::new();
+    let mut stitch = Stitcher::window(fixture.frame([0, 0]));
+    assert!(stitch.last.is_empty());
+    assert!(stitch.observe_down_step(&fixture.frame([25, 0])).unwrap());
+    let allocation = stitch.image.as_ptr();
+    for offset in [50, 75, 100] {
+        assert!(
+            stitch
+                .observe_down_step(&fixture.frame([offset, 0]))
+                .unwrap()
+        );
+        assert_eq!(stitch.pane_count(), 1);
+        // All four additions fit the spare scanlines of the first append.
+        assert_eq!(stitch.image.as_ptr(), allocation);
+    }
+    let good = stitch.image.clone();
+    assert!(stitch.observe_down_step(&fixture.frame([1100, 0])).is_err());
+    assert_eq!(stitch.image.as_ptr(), allocation);
+    assert!(stitch.image == good);
+    assert!(stitch.observe_down_step(&fixture.frame([125, 80])).unwrap());
+    assert_eq!(stitch.pane_count(), 2);
+    fixture.assert_composite(&stitch.image, [125, 80]);
+}

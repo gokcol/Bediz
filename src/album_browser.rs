@@ -187,9 +187,7 @@ impl LibraryPanel {
         let mut entries: Vec<_> = self
             .entries
             .iter()
-            .filter(|entry| {
-                entry.kind == EntryKind::Album && !self.missing_paths.contains(&entry.path)
-            })
+            .filter(|entry| entry.kind.is_album() && !self.missing_paths.contains(&entry.path))
             .cloned()
             .collect();
         entries.sort_by(|a, b| {
@@ -709,6 +707,7 @@ mod tests {
         panel.previews.insert(
             path.clone(),
             CachedPreview {
+                budget: Default::default(),
                 preview: Preview::Ready {
                     texture,
                     original_size: [800, 400],

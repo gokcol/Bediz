@@ -5,6 +5,9 @@ use std::io::Cursor;
 use std::sync::Mutex;
 
 const MAX_ARTWORK: usize = 32 * 1024 * 1024;
+pub(super) const PROJECT_TOO_LARGE: &str = "This edit would exceed the 128 MB video project limit. Remove a large image or use a shorter project.";
+pub(super) const FRAME_UNAVAILABLE: &str =
+    "The video timeline could not receive these annotations. Try again or cancel.";
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
@@ -36,7 +39,7 @@ pub(super) struct Artwork {
 
 #[cfg(target_os = "windows")]
 pub(super) struct Artwork {
-    pub(super) reference: String,
+    pub(super) reference: super::windows_project::FrameReference,
     pub(super) annotations: Vec<document::Annotation>,
 }
 
@@ -65,7 +68,7 @@ unsafe extern "C" {
         kind: i32,
         objects: *const u8,
         objects_size: usize,
-    ) -> bool;
+    ) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -149,7 +152,7 @@ fn decode_reference(png: &[u8], objects: Option<&[u8]>) -> Result<Document, Stri
 }
 
 #[cfg(target_os = "macos")]
-fn complete(request: Request, duration: i64, artwork: Option<&Artwork>) -> bool {
+fn complete(request: Request, duration: i64, artwork: Option<&Artwork>) -> Result<(), String> {
     let (ptr, len, kind) = artwork.map_or((std::ptr::null(), 0, 0), |artwork| {
         (
             artwork.bytes.as_ptr(),
@@ -161,7 +164,12 @@ fn complete(request: Request, duration: i64, artwork: Option<&Artwork>) -> bool 
         .and_then(|a| a.objects.as_ref())
         .map_or((std::ptr::null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
     // SAFETY: Called from the main UI thread; Swift copies both buffers before returning.
-    unsafe { bediz_video_frame_result(request.id, ptr, len, duration, kind, objects, size) }
+    // The status corresponds to VideoFrameAcceptance in EditTimeline.swift.
+    match unsafe { bediz_video_frame_result(request.id, ptr, len, duration, kind, objects, size) } {
+        1 => Ok(()),
+        -1 => Err(PROJECT_TOO_LARGE.into()),
+        _ => Err(FRAME_UNAVAILABLE.into()),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -254,7 +262,6 @@ extern "C" fn apply_artwork(
 
 #[cfg(target_os = "windows")]
 pub(super) fn encode_artwork(document: Document, editing: bool) -> Result<Artwork, String> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     if document.geometry != Default::default() {
         return Err("Frame annotations need the original video dimensions.".into());
     }
@@ -276,7 +283,7 @@ pub(super) fn encode_artwork(document: Document, editing: bool) -> Result<Artwor
         return Err("This frame exceeds the video artwork limit of 32 MB.".into());
     }
     Ok(Artwork {
-        reference: STANDARD.encode(png.into_inner()),
+        reference: super::windows_project::FrameReference::from_png(png.get_ref()),
         annotations: document.annotations,
     })
 }
@@ -297,7 +304,7 @@ impl MyImageApp {
         request: Request,
         duration: i64,
         artwork: Option<Artwork>,
-    ) -> bool {
+    ) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         return complete(request, duration, artwork.as_ref());
         #[cfg(target_os = "windows")]
@@ -314,12 +321,12 @@ impl MyImageApp {
             Ok(document) => document,
             Err(error) => {
                 self.error = Some(error);
-                self.complete_frame(request, 0, None);
+                let _ = self.complete_frame(request, 0, None);
                 return;
             }
         };
         if self.frame_reference.is_some() || self.quitting {
-            self.complete_frame(request, 0, None);
+            let _ = self.complete_frame(request, 0, None);
             return;
         }
         let texture = load_texture(ctx, "video-frame-reference", &document.image);
@@ -368,15 +375,13 @@ impl MyImageApp {
         {
             return;
         }
-        let error = match result {
-            Ok(artwork) => {
-                if self.complete_frame(request, duration, Some(artwork)) {
-                    self.frame_reference = None;
-                    ctx.request_repaint();
-                    return;
-                }
-                "The video timeline could not receive these annotations. Try again or cancel."
-                    .into()
+        let error = match result
+            .and_then(|artwork| self.complete_frame(request, duration, Some(artwork)))
+        {
+            Ok(()) => {
+                self.frame_reference = None;
+                ctx.request_repaint();
+                return;
             }
             Err(error) => error,
         };
@@ -488,7 +493,7 @@ impl MyImageApp {
         }
         if cancel {
             let request = reference.request;
-            self.complete_frame(request, 0, None);
+            let _ = self.complete_frame(request, 0, None);
             self.frame_reference = None;
             ctx.request_repaint();
         } else if send {

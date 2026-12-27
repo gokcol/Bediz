@@ -283,6 +283,7 @@ mod tests {
         p.previews.insert(
             missing.clone(),
             CachedPreview {
+                budget: Default::default(),
                 preview: Preview::Failed("stale thumbnail".into()),
                 bytes: 0,
                 used: 0,
