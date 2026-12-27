@@ -1,9 +1,10 @@
 # Bediz privacy policy
 
-Updated 18 December 2026
+Updated 28 December 2026
 
 Bediz is a desktop capture and annotation app by Orhan Gökçöl for macOS and
-Windows. These notes cover the GitHub and Microsoft Store editions.
+Windows. These notes cover the GitHub, Microsoft Store and Mac App Store
+editions. Where an edition differs, the difference is stated.
 
 ## Step Recorder and search
 
@@ -22,6 +23,53 @@ searches and browsing. Use Settings → Library → Clear search index to
 discard recognized text. Quitting Bediz also clears these caches. Review matches yourself
 before removing any files. Annotation favorites store style information in
 your local preferences.
+
+## Screen recording, microphone and camera
+
+Recording starts only when you choose what to record and start it. A recording
+contains everything shown in the selected display, window or area for as long
+as it runs, including notifications and anything you type on screen.
+
+Sound follows the audio source selected in the recording options: Off, System
+audio or Microphone. System audio records what your computer plays. Microphone records your microphone, and your
+operating system asks for permission first. On macOS, the optional camera
+overlay shows a live preview and places your camera picture in the video; the
+camera is used only while the overlay is enabled, and macOS asks for permission
+first. Bediz does not record audio or use the camera outside a recording or
+its preview.
+
+Recordings, video projects, subtitles and exported videos are saved as files in
+the folder you choose. They are not uploaded. A recording in progress is kept
+in a temporary folder until it is saved.
+
+## Subtitles from speech (macOS)
+
+Create subtitles uses Apple's on-device speech recognition on the audio of the
+video you select. The audio and the resulting text stay on your Mac. If the
+language you choose is not installed, macOS downloads that language's speech
+model from Apple before transcription starts. That download is a request from
+your Mac to Apple and is governed by Apple's privacy policy; Bediz does not
+send your audio, video or subtitles with it.
+
+## Find private details
+
+Find private details scans the image you have open, on your computer, when you
+start it. It uses the operating system's on-device text recognition and face
+detection to suggest areas to blur or cover: faces, email addresses, phone
+numbers, payment card numbers and private form fields. It locates faces; it
+does not identify people or store face data. Suggestions are held in memory for
+your review and are discarded when you close the review. Nothing is changed
+until you apply the suggestions you select, and the scan can miss details, so
+check the result before sharing.
+
+## Automatic scrolling
+
+Auto-scroll captures a long page by scrolling the window you selected and
+capturing each view. On macOS, the GitHub edition can use Accessibility access,
+if you grant it in System Settings, to locate the selected window's scroll area
+and scrollbar and to scroll it during a scrolling capture. The Mac App Store
+edition does not use Accessibility access. On Windows, Bediz sends scroll-wheel input to the
+selected window.
 
 ## On-device processing
 
@@ -57,8 +105,12 @@ them through the app.
 Captures and projects default to `Pictures/MyImage`; you can change the folder.
 On Windows, preferences are under `%APPDATA%\MyImage\MyImage\config` and local
 assets/recovery under `%LOCALAPPDATA%\MyImage\MyImage\data`. On macOS these use
-`~/Library/Application Support/com.MyImage.MyImage`. Temporary files may be
-created during editing, capture and export. The app does not separately encrypt
+`~/Library/Application Support/com.MyImage.MyImage`. The Mac App Store edition
+runs in Apple's app sandbox: captures and projects default to `Documents/Bediz`
+and preferences are under `Library/Application Support/Bediz Store`, both inside
+the app's own container, and it can reach other folders only after you choose
+them. Temporary files may be created during editing, capture, recording and
+export. The app does not separately encrypt
 these files; protection depends on your OS permissions and disk encryption.
 
 Uninstalling the app does not intentionally delete captures and projects saved
@@ -82,8 +134,11 @@ are not sent with these checks. Optional daily background checks are off by defa
 You can enable or disable them in What's new & updates. Check times, the last
 viewed release and dismissed update notices are stored locally.
 
-Update buttons open a GitHub Mac download in your browser or the Microsoft Store
-listing. Bediz does not automatically download or install an update itself.
+The Mac App Store edition contains no update check; updates arrive through the
+App Store.
+
+Update buttons open a GitHub Mac download in your browser, the Microsoft Store
+listing or the Mac App Store listing. Bediz does not automatically download or install an update itself.
 
 ## External links
 
