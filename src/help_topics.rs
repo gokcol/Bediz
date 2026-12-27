@@ -741,7 +741,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Arrange your captures by date",
-                "In Settings → Library → Date groups, choose Framed days, Slim bands or Date rail for Gallery Cards, Classic and albums. Click a date to fold or unfold it. Use its checkbox to select the whole day. Drag the slider in the Library toolbar to resize thumbnails.",
+                "In Settings → Library → Date groups, choose Framed days, Slim bands or Date rail for Gallery Cards, Classic and albums. Click a date to fold or unfold it. Use its checkbox to select the whole day. To resize thumbnails, drag the Library slider or pinch over the grid in Library or an album’s Browse by date view. Spread two fingers to enlarge thumbnails or pinch them together to shrink them.",
             ),
         ],
         tip: Some(

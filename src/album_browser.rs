@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     album::{self, CapturePreferences},
     appearance::{Icon, TileTone, WorkspaceStyle},
+    gallery_details,
 };
 
 const TILE_GAP: f32 = 14.;
@@ -166,6 +167,7 @@ impl LibraryPanel {
                         }
                     });
                 }
+                crate::tooltip::finish_gallery(ui);
             });
         self.check_paths(ui.ctx(), &visible_paths);
         action
@@ -400,10 +402,12 @@ impl LibraryPanel {
             && !peeking
             && open
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .hover_hint(if description.is_empty() {
-                    format!("{title}\n{}", entry.path.display())
-                } else {
-                    format!("{title}\n{description}\n{}", entry.path.display())
+                .gallery_hint(|| {
+                    let mut item = gallery_details::Card::new(entry.kind, &title);
+                    item.note = description.to_owned();
+                    item.location = Some(entry.path.to_string_lossy().into_owned());
+                    item.quick_peek = true;
+                    item
                 })
                 .clicked()
         {

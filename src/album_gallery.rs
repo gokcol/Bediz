@@ -10,8 +10,16 @@ pub(super) struct Gallery {
     pub(super) selected: BTreeSet<u64>,
     collapsed: BTreeSet<NaiveDate>,
     anchor: Option<u64>,
+    scroll_anchor: Option<ScrollAnchor>,
     range_end: Option<Endpoint<u64>>,
     focus: Option<egui::Id>,
+}
+
+// Preserve the same capture across column changes while pinching, just as in Library.
+struct ScrollAnchor {
+    index: usize,
+    offset: f32,
+    height: f32,
 }
 
 pub(super) enum Action {
@@ -162,85 +170,111 @@ impl Gallery {
             }
         }
         let target = self.keyboard(ui, &order, &row_starts);
-        let target_top =
-            target.map(|i| row_tops[row_starts.partition_point(|&start| start <= i) - 1]);
-        crate::thumbnail_range::gallery_scroll(ui, ("album-captures", path), target_top, height)
-            .show_viewport(ui, |ui, viewport| {
-                let origin = ui.max_rect().min;
-                let today = chrono::Local::now().date_naive();
-                ui.set_min_height((top - 12.).max(0.));
-                for (section, group, block, start, closed, (columns, width)) in blocks {
-                    if block.frame.top() > viewport.bottom() {
+        let row_top = |i| row_tops[row_starts.partition_point(|&start| start <= i) - 1];
+        let mut scroll = crate::thumbnail_range::gallery_scroll(
+            ui,
+            ("album-captures", path),
+            target.map(row_top),
+            height,
+        );
+        if let Some(anchor) = &mut self.scroll_anchor
+            && anchor.index < order.len()
+            && anchor.height != height
+            && target.is_none()
+        {
+            anchor.offset *= height / anchor.height;
+            anchor.height = height;
+            scroll = scroll.vertical_scroll_offset((row_top(anchor.index) - anchor.offset).max(0.));
+        }
+        scroll.show_viewport(ui, |ui, viewport| {
+            if viewport.top() <= 0.5 {
+                self.scroll_anchor = None;
+            } else if self.scroll_anchor.as_ref().is_none_or(|a| {
+                a.index >= order.len() || (row_top(a.index) - viewport.top() - a.offset).abs() > 1.
+            }) {
+                let first = row_tops.partition_point(|&y| y + height < viewport.top());
+                self.scroll_anchor = row_starts.get(first).map(|&index| ScrollAnchor {
+                    index,
+                    offset: row_tops[first] - viewport.top(),
+                    height,
+                });
+            }
+            let origin = ui.max_rect().min;
+            let today = chrono::Local::now().date_naive();
+            ui.set_min_height((top - 12.).max(0.));
+            for (section, group, block, start, closed, (columns, width)) in blocks {
+                if block.frame.top() > viewport.bottom() {
+                    break;
+                }
+                if let Section::Day(date) = section {
+                    if !block.frame.intersects(viewport) {
+                        continue;
+                    }
+                    let selected = group
+                        .iter()
+                        .filter(|e| self.selected.contains(&e.id))
+                        .count();
+                    let response = block.show(ui, viewport, date, today, group.len(), selected);
+                    if response.toggle {
+                        if !self.collapsed.remove(&date) {
+                            self.collapsed.insert(date);
+                        }
+                        self.range_end = None;
+                        ui.ctx().request_repaint();
+                    }
+                    if let Some(checkbox) = response.selection {
+                        if selected == group.len() {
+                            for entry in group {
+                                self.selected.remove(&entry.id);
+                            }
+                            self.anchor = self.selected.first().copied();
+                        } else {
+                            self.selected.extend(group.iter().map(|e| e.id));
+                            self.anchor = Some(group[0].id);
+                        }
+                        self.range_end = None;
+                        self.focus = Some(checkbox.id);
+                        checkbox.request_focus();
+                        ui.ctx().request_repaint();
+                    }
+                    if closed {
+                        continue;
+                    }
+                } else {
+                    let rect = Rect::from_min_size(
+                        origin + Vec2::new(0., block.frame.top()),
+                        Vec2::new(available, 34.),
+                    );
+                    if ui.is_rect_visible(rect) {
+                        other_header(ui, rect, section, group.len());
+                    }
+                }
+                for (i, row) in group.chunks(columns).enumerate() {
+                    let y = start.y + i as f32 * row_step;
+                    if y > viewport.bottom() {
                         break;
                     }
-                    if let Section::Day(date) = section {
-                        if !block.frame.intersects(viewport) {
-                            continue;
-                        }
-                        let selected = group
-                            .iter()
-                            .filter(|e| self.selected.contains(&e.id))
-                            .count();
-                        let response = block.show(ui, viewport, date, today, group.len(), selected);
-                        if response.toggle {
-                            if !self.collapsed.remove(&date) {
-                                self.collapsed.insert(date);
-                            }
-                            self.range_end = None;
-                            ui.ctx().request_repaint();
-                        }
-                        if let Some(checkbox) = response.selection {
-                            if selected == group.len() {
-                                for entry in group {
-                                    self.selected.remove(&entry.id);
-                                }
-                                self.anchor = self.selected.first().copied();
-                            } else {
-                                self.selected.extend(group.iter().map(|e| e.id));
-                                self.anchor = Some(group[0].id);
-                            }
-                            self.range_end = None;
-                            self.focus = Some(checkbox.id);
-                            checkbox.request_focus();
-                            ui.ctx().request_repaint();
-                        }
-                        if closed {
-                            continue;
-                        }
-                    } else {
-                        let rect = Rect::from_min_size(
-                            origin + Vec2::new(0., block.frame.top()),
-                            Vec2::new(available, 34.),
-                        );
-                        if ui.is_rect_visible(rect) {
-                            other_header(ui, rect, section, group.len());
-                        }
+                    if y + height <= viewport.top() {
+                        continue;
                     }
-                    for (i, row) in group.chunks(columns).enumerate() {
-                        let y = start.y + i as f32 * row_step;
-                        if y > viewport.bottom() {
-                            break;
+                    for (column, &entry) in row.iter().enumerate() {
+                        let rect = Rect::from_min_size(
+                            origin + Vec2::new(start.x + column as f32 * (width + gap.x), y),
+                            Vec2::new(width, height),
+                        );
+                        let preview = previews.get(&entry.id);
+                        if entry.size.is_some() {
+                            visible_ids.push(entry.id);
                         }
-                        if y + height <= viewport.top() {
-                            continue;
-                        }
-                        for (column, &entry) in row.iter().enumerate() {
-                            let rect = Rect::from_min_size(
-                                origin + Vec2::new(start.x + column as f32 * (width + gap.x), y),
-                                Vec2::new(width, height),
-                            );
-                            let preview = previews.get(&entry.id);
-                            if entry.size.is_some() {
-                                visible_ids.push(entry.id);
-                            }
-                            let focus = target.is_some_and(|i| order[i] == entry.id);
-                            if let Some(next) = self.card(ui, rect, entry, preview, &order, focus) {
-                                action = Some(next);
-                            }
+                        let focus = target.is_some_and(|i| order[i] == entry.id);
+                        if let Some(next) = self.card(ui, rect, entry, preview, &order, focus) {
+                            action = Some(next);
                         }
                     }
                 }
-            });
+            }
+            crate::tooltip::finish_gallery(ui);
+        });
         (action, visible_ids)
     }
 
@@ -337,7 +371,7 @@ impl Gallery {
         if !compact {
             gallery_details::paint_caption(ui, rect, title, image_size(entry, preview));
         }
-        let response = response.pointer_hint_ui(|ui| capture_hover(ui, entry, preview));
+        let response = response.gallery_hint(|| capture_hover(entry, preview));
         if filled && (!compact || selected || response.contains_pointer() || response.has_focus()) {
             let checkbox_area = Rect::from_min_size(rect.min + Vec2::splat(9.), Vec2::splat(24.));
             ui.painter().rect_filled(checkbox_area, 6, palette.surface);
@@ -432,6 +466,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn album_pinch_keeps_the_same_capture_visible_across_column_changes() {
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::default();
+        let path = Path::new("Test.bedizalbum");
+        let entries: Vec<_> = (1..=180)
+            .map(|id| album::Entry {
+                id,
+                title: format!("Capture {id}"),
+                note: String::new(),
+                size: Some([160, 90]),
+                captured_on: Some("2026-12-21".into()),
+                captured_time: None,
+                modified_at: None,
+            })
+            .collect();
+        let mut anchor = None;
+        for width in [200, 250, 160, 95, 288, 135, 200] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760., 415.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if anchor.is_none() {
+                            let id = ui.make_persistent_id(egui::Id::new(("album-captures", path)));
+                            let mut state = egui::scroll_area::State::default();
+                            state.offset.y = 1650.;
+                            state.store(ctx, id);
+                        }
+                        let (_, shown) = gallery.show(
+                            ui,
+                            path,
+                            &entries,
+                            &HashMap::new(),
+                            TileSize::from_width(width),
+                            crate::library::DayStyle::default(),
+                        );
+                        let id = *anchor.get_or_insert(shown[0]);
+                        assert!(
+                            id > 1 && shown.contains(&id),
+                            "width {width}, expected {id} in {shown:?}"
+                        );
+                    });
+                },
+            );
+        }
+    }
+
+    #[test]
     fn cards_show_full_image_and_project_size_and_keep_details_on_small_tiles() {
         let ctx = egui::Context::default();
         let mut gallery = Gallery::default();
@@ -502,8 +586,7 @@ mod tests {
             0.2,
             vec![egui::Event::PointerMoved(Pos2::new(52., 80.))],
         );
-        frame(&entry, 72., 1., vec![]);
-        let tooltip = frame(&entry, 72., 1.1, vec![]);
+        let tooltip = frame(&entry, 72., 0.38, vec![]);
         for label in [
             "Sample title",
             "Original caption",

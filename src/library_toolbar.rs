@@ -17,8 +17,7 @@ impl LibraryPanel {
     pub(super) fn gallery_toolbar(&mut self, ui: &mut egui::Ui) {
         let p = appearance::palette(ui.ctx());
         let classic = self.preferences.layout == LibraryLayout::Classic;
-        let thumbnails = self.preferences.layout != LibraryLayout::PreviewDesk
-            && (!classic || self.preferences.view == GalleryView::Grid);
+        let thumbnails = self.has_thumbnail_grid();
         let mut changed = false;
         egui::Frame::NONE
             .fill(p.surface)

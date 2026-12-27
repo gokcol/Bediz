@@ -1,9 +1,11 @@
 {
   "version": "5.2.0",
-  "build": 277,
-  "store_version": "5.2.0.0",
+  "build": 281,
+  "store_version": "5.2.1.0",
   "changes": [
-    "Library and Albums show dimensions and file size together. Hover over a thumbnail to see its original capture time and last modification when available.",
+    "Hover cards in Library and Albums open faster, stay steady as you move over an item, and remain visible when you cross a small gap between thumbnails.",
+    "Pinch to resize thumbnails in Library or an album’s Browse by date view. The Library slider now hides its pixel label as soon as you release it.",
+    "Hover over a thumbnail in Library or Albums to see dimensions and file size side by side. The new card gives the original and modified times their own rows when available.",
     "Filter your Library by All files, Images, Videos, Step Captures or Favorites. Double-click a Step Recorder walkthrough to review its steps.",
     "Thumbnail rows in Library and Albums now fill the available width. The last row stays aligned with the rows above it.",
     "Choose Framed days, Slim bands or Date rail in Settings → Library. Click a date to fold its captures or use the checkbox to select the day. Drag the Library slider to resize thumbnails.",

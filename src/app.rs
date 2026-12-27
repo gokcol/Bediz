@@ -2582,6 +2582,12 @@ impl MyImageApp {
                 View::Album => self.album_workspace_ui(ui, ctx),
             },
         );
+        if let Some(size) = self.library.settled_thumbnail_size(ctx)
+            && self.settings.library.tile_size != size
+        {
+            self.settings.library.tile_size = size;
+            self.persist_settings();
+        }
         if animate_canvas
             && let Some(viewport) = crate::canvas_zoom::viewport(ctx, "annotation-canvas-scroll")
         {

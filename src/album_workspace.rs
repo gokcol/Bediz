@@ -42,7 +42,10 @@ fn image_size(entry: &album::Entry, preview: Option<&EntryPreview>) -> ImageSize
     }
 }
 
-fn capture_hover(ui: &mut egui::Ui, entry: &album::Entry, preview: Option<&EntryPreview>) {
+fn capture_hover(entry: &album::Entry, preview: Option<&EntryPreview>) -> gallery_details::Card {
+    let kind = crate::library::EntryKind::Project;
+    let mut item = gallery_details::Card::new(kind, &entry.title);
+    item.note = entry.note.clone();
     let size = image_size(entry, preview);
     if let Some(dimensions) = size.dimensions() {
         let bytes = match preview {
@@ -52,21 +55,16 @@ fn capture_hover(ui: &mut egui::Ui, entry: &album::Entry, preview: Option<&Entry
                 .map_or_else(|| "Unavailable".into(), gallery_details::size_text),
         };
         let stamp = gallery_details::original_text(entry.capture_date(), entry.capture_time());
-        gallery_details::file_details(
-            ui,
-            &entry.title,
-            bytes,
-            ("Original", stamp),
-            entry.modified_at,
-            ("Dimensions", dimensions),
-        );
+        item.fields = Some(gallery_details::Fields {
+            size: bytes,
+            original: ("Original", stamp),
+            modified: entry.modified_at,
+            dimensions,
+        });
     } else {
-        ui.strong(&entry.title);
-        ui.weak("Waiting for capture");
+        item.note = format!("Waiting for capture\n{}", entry.note);
     }
-    if !entry.note.is_empty() {
-        ui.add(egui::Label::new(&entry.note).wrap());
-    }
+    item
 }
 
 struct Opened {
@@ -1180,14 +1178,16 @@ impl MyImageApp {
                             }
                         });
                     }
+                    crate::tooltip::finish_gallery(ui);
                 });
         } else {
+            let tile_size = self.library.zoom_thumbnails(ui);
             let (action, ids) = open.gallery.show(
                 ui,
                 &path,
                 &open.album.entries,
                 &open.previews,
-                self.settings.library.tile_size,
+                tile_size,
                 self.settings.library.day_style,
             );
             visible_ids = ids;
@@ -1342,7 +1342,7 @@ fn album_card(
                 );
             }
             action.edit_image = response.double_clicked() && entry.size.is_some();
-            response.pointer_hint_ui(|ui| capture_hover(ui, entry, preview));
+            response.gallery_hint(|| capture_hover(entry, preview));
             let (meta, _) = ui.allocate_exact_size(
                 Vec2::new(content_width, 18. - ui.spacing().item_spacing.y),
                 egui::Sense::hover(),
@@ -1555,6 +1555,63 @@ mod tests {
         assert!(message.galley.elided);
         assert!(message.pos.x + message.galley.size().x < undo.pos.x);
         assert!(undo.pos.x + undo.galley.size().x <= 360.);
+    }
+
+    #[test]
+    fn album_pinch_shares_library_width_after_settling_and_leaves_arrange_pages_alone() {
+        use egui::Event::{PointerMoved, Zoom};
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.guide_open = false;
+        app.updates.open = false;
+        let (path, mut album) = album::create(root.path(), "Test", Layout::Walkthrough).unwrap();
+        album.entries.push(album::Entry {
+            id: 1,
+            title: "Example".into(),
+            note: String::new(),
+            size: Some([640, 480]),
+            captured_on: Some("2026-10-28".into()),
+            captured_time: None,
+            modified_at: None,
+        });
+        app.album_event(&ctx, Event::Opened(Ok((path, album))));
+        let open = app.albums.open.as_mut().unwrap();
+        open.previews.insert(
+            1,
+            EntryPreview {
+                image: None,
+                bytes: None,
+            },
+        );
+        open.gallery.selected.insert(1);
+        let draw = |app: &mut MyImageApp, time, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1140., 750.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.workspace_ui(ui, ctx));
+                },
+            );
+            app.settings.library.tile_size.width()
+        };
+        assert_eq!(draw(&mut app, 0., vec![]), 200);
+        let over_grid = PointerMoved(egui::pos2(150., 355.));
+        assert_eq!(
+            draw(&mut app, 0.1, vec![over_grid.clone(), Zoom(1.25)]),
+            200
+        );
+        assert_eq!(draw(&mut app, 0.2, vec![Zoom(0.5)]), 200);
+        assert_eq!(draw(&mut app, 0.5, vec![]), 125);
+        let open = app.albums.open.as_mut().unwrap();
+        assert_eq!(open.gallery.selected, BTreeSet::from([1]));
+        open.arranging = true;
+        draw(&mut app, 0.6, vec![over_grid, Zoom(2.)]);
+        assert_eq!(draw(&mut app, 1., vec![]), 125);
     }
 
     #[test]

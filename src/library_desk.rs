@@ -109,8 +109,7 @@ impl LibraryPanel {
         let height = (ui.available_height() - 49.).max(45.);
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
-        response
-            .pointer_hint_ui(|ui| browser::file_hover(ui, &entry, self.root.as_deref(), preview));
+        response.gallery_hint(|| browser::file_hover(&entry, self.root.as_deref(), preview, false));
         ui.painter().rect(
             rect,
             10.,

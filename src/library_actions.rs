@@ -1231,6 +1231,103 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_pinch_resizes_only_grids_and_keeps_selection() {
+        use egui::{Event, Modifiers};
+        use library::{GalleryView, TileSize};
+        for layout in LibraryLayout::ALL {
+            let (ctx, mut panel, paths) = selection_fixture(GalleryView::Grid, 24);
+            panel.set_layout(layout);
+            panel.selection.click(&paths[1], &[], false, false);
+            let draw = |panel: &mut LibraryPanel, events| {
+                let (out, action) = frame(&ctx, panel, false, &paths, events, Modifiers::NONE);
+                assert!(action.is_none());
+                out
+            };
+            let out = draw(&mut panel, vec![]);
+            let point = bounds(&out, "Project00.myimage").center();
+            let pinch = |panel: &mut LibraryPanel, point, scale| {
+                draw(panel, vec![Event::PointerMoved(point), Event::Zoom(scale)]);
+                panel.preferences.tile_size.width()
+            };
+            let original = TileSize::Medium.width();
+            assert_eq!(pinch(&mut panel, egui::pos2(55., 220.), 2.), original);
+            if layout == LibraryLayout::PreviewDesk {
+                assert_eq!(pinch(&mut panel, point, 2.), original);
+                continue;
+            }
+            let slider = bounds(&out, "Thumbnail width").center();
+            assert_eq!(pinch(&mut panel, slider, 1.25), 250, "{layout:?}");
+            assert_eq!(pinch(&mut panel, point, 0.5), 125);
+            assert_eq!(pinch(&mut panel, point, 0.1), TileSize::MIN);
+            for _ in 0..4 {
+                pinch(&mut panel, point, 1.004);
+            }
+            assert_eq!(panel.preferences.tile_size.width(), TileSize::MIN + 1);
+            assert_eq!(pinch(&mut panel, point, 10.), TileSize::MAX);
+            assert_eq!(panel.selection.list(), paths[1..2]);
+            assert!(panel.settled_thumbnail_size(&ctx).is_none());
+            if layout == LibraryLayout::Classic {
+                panel.preferences.view = GalleryView::List;
+                assert_eq!(pinch(&mut panel, point, 0.5), TileSize::MAX);
+            }
+            let _ = ctx.run(
+                egui::RawInput {
+                    time: Some(1.),
+                    ..Default::default()
+                },
+                |_| {},
+            );
+            assert_eq!(
+                panel.settled_thumbnail_size(&ctx).unwrap().width(),
+                TileSize::MAX
+            );
+            assert!(panel.settled_thumbnail_size(&ctx).is_none());
+        }
+    }
+
+    #[test]
+    fn touchscreen_pinch_does_not_click_or_drag_thumbnails_on_release() {
+        use egui::{Event, Modifiers, TouchPhase};
+        let (ctx, mut panel, paths) = selection_fixture(library::GalleryView::Grid, 24);
+        panel.selection.click(&paths[2], &[], false, false);
+        let none = Modifiers::NONE;
+        let (out, _) = frame(&ctx, &mut panel, false, &paths, vec![], none);
+        let start = bounds(&out, "Project00.myimage").center();
+        let finger = |id, phase, offset| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos: start + Vec2::X * offset,
+            force: None,
+        };
+        // Keep finger one still: its emulated mouse-up would otherwise select the card.
+        for events in [
+            vec![
+                finger(1, TouchPhase::Start, 0.),
+                Event::PointerMoved(start),
+                primary(start, true, none),
+            ],
+            vec![finger(2, TouchPhase::Start, 80.)],
+            vec![finger(2, TouchPhase::Move, 100.), Event::Zoom(1.25)],
+            vec![finger(2, TouchPhase::End, 100.)],
+            vec![
+                finger(1, TouchPhase::End, 0.),
+                primary(start, false, none),
+                Event::PointerGone,
+            ],
+            vec![],
+        ] {
+            let (_, action) = frame(&ctx, &mut panel, false, &paths, events, none);
+            assert!(action.is_none());
+            assert!(panel.marquee.is_none());
+            assert_eq!(panel.selection.list(), paths[2..3]);
+        }
+        assert_eq!(panel.preferences.tile_size.width(), 250);
+        click_control(&ctx, &mut panel, &paths, "Select Project00.myimage");
+        assert!(panel.selection.paths.contains(&paths[0]));
+    }
+
+    #[test]
     fn thumbnail_rows_fill_the_grid_and_match_selection_bounds() {
         use library::{DayStyle, GalleryView, TileSize};
         let (ctx, mut panel, paths) = selection_fixture(GalleryView::Grid, 18);

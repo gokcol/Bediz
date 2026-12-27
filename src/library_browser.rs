@@ -442,8 +442,19 @@ impl LibraryPanel {
             });
     }
 
+    fn has_thumbnail_grid(&self) -> bool {
+        self.preferences.layout != LibraryLayout::PreviewDesk
+            && (self.preferences.layout != LibraryLayout::Classic
+                || self.preferences.view == GalleryView::Grid)
+    }
+
     fn gallery_ui(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
         let layout = self.preferences.layout;
+        // Include the width slider in the gesture area and paint it at the
+        // new size on this frame. The navigation sidebar is a separate UI.
+        if self.has_thumbnail_grid() {
+            self.zoom_thumbnails(ui);
+        }
         self.gallery_toolbar(ui);
         if (self.scanning || self.needs_scan) && self.entries.is_empty() {
             empty_state(
@@ -536,8 +547,7 @@ impl LibraryPanel {
 
     fn gallery_content(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
         let mode = self.preferences.layout;
-        let list = mode == LibraryLayout::PreviewDesk
-            || (mode == LibraryLayout::Classic && self.preferences.view == GalleryView::List);
+        let list = !self.has_thumbnail_grid();
         let card_height = self.preferences.tile_size.card_height();
         let gap = ui.spacing().item_spacing;
         let available = (ui.available_width() - 14.).max(40.);
@@ -717,6 +727,7 @@ impl LibraryPanel {
                     }
                 }
             }
+            crate::tooltip::finish_gallery(ui);
             if let Some(rect) = marquee {
                 let accent = appearance::palette(ui.ctx()).highlight();
                 ui.painter().with_clip_rect(layout.viewport).rect(
@@ -1039,14 +1050,13 @@ impl LibraryPanel {
         let response = if peeking {
             response
         } else {
-            response.pointer_hint_ui(|ui| {
+            response.gallery_hint(|| {
                 let preview = self
                     .previews
                     .get(&entry.path)
                     .filter(|_| !self.outdated_previews.contains(&entry.path))
                     .map(|cached| &cached.preview);
-                file_hover(ui, entry, self.root.as_deref(), preview);
-                ui.small("Hold Space for Quick Peek");
+                file_hover(entry, self.root.as_deref(), preview, true)
             })
         }
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1171,12 +1181,11 @@ fn file_date(entry: &LibraryEntry, sort: SortBy) -> (&'static str, String) {
 }
 
 pub(super) fn file_hover(
-    ui: &mut egui::Ui,
     entry: &LibraryEntry,
     root: Option<&Path>,
     preview: Option<&Preview>,
-) {
-    let palette = appearance::palette(ui.ctx());
+    quick_peek: bool,
+) -> gallery_details::Card {
     let dimensions = match preview {
         Some(Preview::Ready {
             original_size: [width, height],
@@ -1184,13 +1193,6 @@ pub(super) fn file_hover(
         }) => format!("{width} × {height} px"),
         Some(Preview::Failed(_)) => "Unavailable".into(),
         None => "Loading…".into(),
-    };
-    let format = if entry.kind == EntryKind::StepRecording {
-        ("Type", "Step Recorder walkthrough".to_owned())
-    } else if entry.kind == EntryKind::Album {
-        ("Type", "Capture album".to_owned())
-    } else {
-        ("Dimensions", dimensions)
     };
     // A project's date folder and generated name survive edits. Filesystem
     // creation and modification timestamps can both change on an atomic save.
@@ -1205,17 +1207,18 @@ pub(super) fn file_hover(
     } else {
         ("Date", entry.date.format("%d %b %Y").to_string())
     };
-    gallery_details::file_details(
-        ui,
-        &entry.name,
-        size_text(entry.bytes),
+    let mut item = gallery_details::Card::new(entry.kind, &entry.name);
+    item.fields = Some(gallery_details::Fields {
+        size: size_text(entry.bytes),
         original,
-        entry.modified,
-        format,
-    );
+        modified: entry.modified,
+        dimensions,
+    });
+    item.quick_peek = quick_peek;
     if let Some(Preview::Failed(error)) = preview {
-        ui.add(egui::Label::new(RichText::new(error).small().color(palette.muted)).truncate());
+        item.note = error.to_string();
     }
+    item
 }
 
 pub(super) fn navigation_row(
@@ -1485,9 +1488,13 @@ mod tests {
                     .any(|s| s.contains("09:07") || s.contains("2026"))
             );
             let hover = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    file_hover(ui, &entry, Some(Path::new("/library")), None)
-                });
+                let card = file_hover(&entry, Some(Path::new("/library")), None, false);
+                let id = egui::Id::new("original-date");
+                gallery_details::PreparedCard::prepare(ctx, id, card, None).paint(
+                    ctx,
+                    id,
+                    Pos2::new(20., 20.),
+                );
             });
             for label in [
                 "Original",
@@ -1575,8 +1582,7 @@ mod tests {
                 0.1,
                 vec![egui::Event::PointerMoved(Pos2::new(92., 48.))],
             );
-            frame(&mut panel, 1., vec![]);
-            let tooltip = frame(&mut panel, 1.1, vec![]);
+            let tooltip = frame(&mut panel, 0.28, vec![]);
             for text in [
                 "Quarterly report.myimage",
                 "Size",

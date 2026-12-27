@@ -77,7 +77,7 @@ impl Palette {
         }
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
     pub ink: Color32,
     pub muted: Color32,
@@ -554,7 +554,12 @@ fn slider_track<N: egui::emath::Numeric>(
             Stroke::new(1.25, p.muted)
         };
         painter.circle_stroke(center, radius, stroke);
-        if thumbnail && (response.dragged() || response.has_focus()) {
+        // Keep focus for arrow-key adjustments without pinning the readout.
+        let adjusting_by_pointer = thumbnail && response.dragged() && response.contains_pointer();
+        let adjusting_by_key = thumbnail
+            && response.has_focus()
+            && ui.input(|i| i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::ArrowRight));
+        if adjusting_by_pointer || adjusting_by_key {
             let tip = ui
                 .ctx()
                 .layer_painter(egui::LayerId::new(egui::Order::Tooltip, response.id));
@@ -2432,6 +2437,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn thumbnail_readout_hides_on_release_even_with_keyboard_focus() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut width = 160;
+        let mut frame = |events| {
+            let mut response = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let slider = thumbnail_slider(ui, &mut width, 56..=288);
+                        if slider.drag_started() {
+                            slider.request_focus();
+                        }
+                        response = Some(slider);
+                    });
+                },
+            );
+            let readout = output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == format!("{width} px"))
+            });
+            (response.unwrap(), readout)
+        };
+        let (slider, visible) = frame(vec![]);
+        assert!(!visible);
+        let pos = slider.rect.center();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(vec![egui::Event::PointerMoved(pos), pointer(true)]).1);
+        assert!(!frame(vec![egui::Event::PointerMoved(pos + Vec2::Y * 50.)]).1);
+        assert!(frame(vec![egui::Event::PointerMoved(pos)]).1);
+        let (slider, visible) = frame(vec![pointer(false)]);
+        assert!(slider.has_focus());
+        assert!(!visible);
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(vec![key(true)]).1);
+        assert!(!frame(vec![key(false)]).1);
     }
 
     #[test]

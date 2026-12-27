@@ -42,6 +42,8 @@ mod quick_peek;
 mod selection;
 #[path = "recent_strip.rs"]
 mod strip;
+#[path = "thumbnail_zoom.rs"]
+mod thumbnail_zoom;
 use browser::{Collection, Location};
 use selection::FileSelection;
 
@@ -389,6 +391,7 @@ pub struct LibraryPanel {
     root: Option<PathBuf>,
     preferences: library::BrowserPreferences,
     preferences_dirty: bool,
+    thumbnail_zoom: thumbnail_zoom::Gesture,
     collection: Collection,
     back: Vec<Location>,
     forward: Vec<Location>,
@@ -441,6 +444,7 @@ impl Default for LibraryPanel {
             root: None,
             preferences: Default::default(),
             preferences_dirty: false,
+            thumbnail_zoom: Default::default(),
             collection: Collection::All,
             back: Vec::new(),
             forward: Vec::new(),
