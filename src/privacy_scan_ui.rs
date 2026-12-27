@@ -240,6 +240,10 @@ impl EditorState {
                 annotation.text.clear();
                 annotation.color = [0, 0, 0, 255];
                 annotation.fill = solid;
+                // A cover must hide what is under it. Never inherit the current
+                // shape fill (translucent, gradient or texture) or line pattern.
+                annotation.shape_fill = None;
+                annotation.arrow = Default::default();
                 annotation.stroke_width = 0.1;
                 annotation.effect_size = (item.source.size().min_elem() / 3.)
                     .round()
@@ -710,5 +714,43 @@ mod tests {
         history.undo(&mut document);
         assert!(document.annotations.is_empty());
         assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn solid_privacy_covers_stay_opaque_black_whatever_the_current_shape_style() {
+        let mut document = Document {
+            image: Arc::new(image::RgbaImage::from_pixel(120, 80, image::Rgba([255; 4]))),
+            annotations: Vec::new(),
+            geometry: Default::default(),
+        };
+        let source = Rect::from_min_max(egui::pos2(20., 20.), egui::pos2(100., 60.));
+        let item = ReviewItem {
+            kind: Kind::Email,
+            preview: source,
+            source,
+            checked: true,
+        };
+        // The style a user may have left on the Shapes tool: a faint translucent
+        // fill, a dashed border and no "filled" toggle.
+        let mut editor = EditorState {
+            shape_fill: Some(crate::shape_fill::ShapeFill::solid([255, 255, 0, 40])),
+            fill: false,
+            color: [255, 0, 0, 30],
+            ..Default::default()
+        };
+        editor.arrow.pattern = crate::arrow_style::Pattern::Dashed;
+        let mut history = EditHistory::new(document.edit_state());
+        editor
+            .apply_privacy_findings(&mut document, &mut history, &[item], true)
+            .unwrap();
+        let cover = &document.annotations[0];
+        assert_eq!(cover.kind, AnnotationKind::Rectangle);
+        assert!(cover.fill && cover.shape_fill.is_none());
+        assert_eq!(cover.arrow.pattern, crate::arrow_style::Pattern::Solid);
+        let rendered = render::flatten(&document).unwrap();
+        for (x, y) in [(60, 40), (22, 22), (98, 58)] {
+            assert_eq!(rendered.get_pixel(x, y).0, [0, 0, 0, 255], "at {x},{y}");
+        }
+        assert_eq!(rendered.get_pixel(10, 10).0, [255; 4]);
     }
 }
