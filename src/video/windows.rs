@@ -221,6 +221,9 @@ fn record(
     let mut started: Option<Instant> = None;
     let mut last_frame: Option<i64> = None;
     let mut paused = false;
+    // A lost audio device must not discard the recording: the picture keeps
+    // recording and the track continues with silence.
+    let mut audio_error: Option<String> = None;
     let opening = Instant::now();
     let mut space_checked = opening;
     let note = loop {
@@ -244,19 +247,21 @@ fn record(
             Ok(Command::Stop) | Err(TryRecvError::Disconnected) => break String::new(),
             Ok(Command::Pause) if !paused && started.is_some() => {
                 active += started.take().unwrap().elapsed();
-                if let Some(audio) = &mut audio {
-                    audio
-                        .pause()
-                        .map_err(|e| format!("Could not pause audio: {e}"))?;
+                if let Some(audio) = &mut audio
+                    && audio_error.is_none()
+                    && let Err(error) = audio.pause()
+                {
+                    audio_error = Some(error.to_string());
                 }
                 paused = true;
                 update(Status::Paused, String::new());
             }
             Ok(Command::Resume) if paused => {
-                if let Some(audio) = &mut audio {
-                    audio
-                        .start(ticks(active))
-                        .map_err(|e| format!("Could not resume audio: {e}"))?;
+                if let Some(audio) = &mut audio
+                    && audio_error.is_none()
+                    && let Err(error) = audio.start(ticks(active))
+                {
+                    audio_error = Some(error.to_string());
                 }
                 started = Some(Instant::now());
                 paused = false;
@@ -289,9 +294,18 @@ fn record(
         }
         let position = plan.frame_rate.frame_at(ticks(elapsed), TICKS);
         if last_frame.is_none_or(|previous| position > previous) {
-            let updated = frames
-                .poll(&plan, &mut pixels)
-                .map_err(|e| format!("Windows could not read the selected video frame: {e}"))?;
+            let updated = match frames.poll(&plan, &mut pixels) {
+                Ok(updated) => updated,
+                // Keep what was recorded before the capture source failed.
+                Err(_) if last_frame.is_some() => {
+                    break "Windows stopped providing the selected picture".into();
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Windows could not read the selected video frame: {e}"
+                    ));
+                }
+            };
             if updated || last_frame.is_some() {
                 // Fill short gaps without accumulating a backlog if encoding
                 // cannot keep up with the selected rate.
@@ -328,9 +342,13 @@ fn record(
         if let Some(audio) = &mut audio
             && started.is_some()
         {
-            audio
-                .poll(&writer, ticks(elapsed))
-                .map_err(|e| format!("Could not record audio: {e}"))?;
+            if audio_error.is_some() {
+                // Keep the track level with the picture so the writer never
+                // holds video back waiting for audio.
+                let _ = audio.silence_to(&writer, (ticks(elapsed) - TICKS / 5).max(0));
+            } else if let Err(error) = audio.poll(&writer, ticks(elapsed)) {
+                audio_error = Some(error.to_string());
+            }
         }
     };
 
@@ -340,13 +358,27 @@ fn record(
     update(Status::Saving, String::new());
     drop(frames);
     if let Some(mut audio) = audio {
-        audio
-            .finish(&writer, plan.frame_rate.frame_time(last_frame + 1, TICKS))
-            .map_err(|e| format!("Could not finish recording audio: {e}"))?;
+        let end = plan.frame_rate.frame_time(last_frame + 1, TICKS);
+        let closed = if audio_error.is_some() {
+            audio.silence_to(&writer, end)
+        } else {
+            audio.finish(&writer, end)
+        };
+        if let Err(error) = closed {
+            audio_error.get_or_insert(error.to_string());
+        }
     }
     writer
         .finish()
         .map_err(|e| format!("Could not finalize the MP4 recording: {e}"))?;
+    if let Some(error) = &audio_error {
+        log::warn!("Recording audio stopped: {error}");
+    }
+    let note = match audio_error {
+        Some(_) if note.is_empty() => "Audio stopped during the recording".into(),
+        Some(_) => format!("{note} · Audio stopped during the recording"),
+        None => note,
+    };
     let note = if plan.frame_rate == requested_rate {
         note
     } else if note.is_empty() {

@@ -154,6 +154,12 @@ impl Audio {
         self.pad(writer, duration * i64::from(self.rate) / TICKS)
     }
 
+    /// Continue the track with silence once the device can no longer be read,
+    /// so the video recorded so far and afterwards is still saved.
+    pub(super) fn silence_to(&mut self, writer: &Writer<'_>, duration: i64) -> Result<()> {
+        self.pad(writer, duration * i64::from(self.rate) / TICKS)
+    }
+
     fn pad(&mut self, writer: &Writer<'_>, end: i64) -> Result<()> {
         let capacity = (self.silence.len() / (self.channels as usize * 2)) as i64;
         while self.written < end {
