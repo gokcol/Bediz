@@ -39,6 +39,9 @@ pub fn encode(image: &RgbaImage, quality: u8, background: [u8; 3]) -> Result<Vec
     }
     #[cfg(target_os = "windows")]
     {
+        if !available() {
+            return Err(windows::CODEC_HELP.into());
+        }
         windows::encode(image, quality, background)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

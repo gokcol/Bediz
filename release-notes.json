@@ -1,8 +1,11 @@
 {
   "version": "5.2.0",
-  "build": 282,
-  "store_version": "5.2.2.0",
+  "build": 283,
+  "store_version": "5.2.3.0",
   "changes": [
+    "Panorama keeps the previous capture if Restart fails. Choose Resume to retry or Finish to complete the current panorama.",
+    "Albums check for changes again before removing an entry. After a drive disconnects, refresh Albums and re-enable the destination. Bediz saves captures separately until you confirm.",
+    "Copy in Library uses the linked project so saved annotations and privacy covers stay in the image.",
     "The Shapes button keeps the same icon when you choose Ellipse or any other shape. Properties still shows which shape you’re drawing.",
     "Hover cards in Library and Albums open faster, stay steady as you move over an item, and remain visible when you cross a small gap between thumbnails.",
     "Pinch to resize thumbnails in Library or an album’s Browse by date view. The Library slider now hides its pixel label as soon as you release it.",
@@ -22,6 +25,8 @@
     "If the presenter camera stops sending frames, Bediz warns you and continues recording the screen. The camera returns when frames resume."
   ],
   "windows": [
+    "Bediz checks the Windows HEIF codec before offering export and can save an album while another reader has it open.",
+    "If recording loses its audio source, the controls warn you immediately while video continues. Bediz tries to save the recorded portion if encoding stops.",
     "Choose Quick Preview to check ten seconds around the playhead in a longer video. Full Preview and Export MP4 still include the entire edit."
   ]
 }

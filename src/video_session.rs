@@ -25,6 +25,8 @@ use std::{
 };
 use std::{path::Path, time::Instant};
 
+const AUDIO_LOST: &str = "Audio stopped. Video continues without sound.";
+
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Webcam {
@@ -913,7 +915,8 @@ impl MyImageApp {
                                         Vec2::splat(12.),
                                         egui::Sense::hover(),
                                     );
-                                    if live && !message.is_empty() {
+                                    let audio_lost = message == AUDIO_LOST && !recording.stopping;
+                                    if audio_lost || (live && !message.is_empty()) {
                                         appearance::icon(
                                             ui.painter(),
                                             dot.center(),
@@ -944,14 +947,37 @@ impl MyImageApp {
                                             time % 60
                                         )
                                     };
-                                    ui.add_sized(
-                                        [93., 30.],
-                                        egui::Label::new(
-                                            egui::RichText::new(message)
-                                                .monospace()
-                                                .color(look.palette.ink),
-                                        ),
-                                    );
+                                    if audio_lost {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(93., 32.),
+                                            egui::Layout::top_down(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.y = 0.;
+                                                ui.label(
+                                                    egui::RichText::new("Audio stopped")
+                                                        .strong()
+                                                        .size(11.)
+                                                        .color(red),
+                                                )
+                                                .hover_hint(AUDIO_LOST);
+                                                ui.label(
+                                                    egui::RichText::new(message)
+                                                        .monospace()
+                                                        .size(12.)
+                                                        .color(look.palette.ink),
+                                                );
+                                            },
+                                        );
+                                    } else {
+                                        ui.add_sized(
+                                            [93., 30.],
+                                            egui::Label::new(
+                                                egui::RichText::new(message)
+                                                    .monospace()
+                                                    .color(look.palette.ink),
+                                            ),
+                                        );
+                                    }
                                     let pause = status == Status::Paused;
                                     ui.add_enabled_ui(
                                         matches!(status, Status::Recording | Status::Paused)

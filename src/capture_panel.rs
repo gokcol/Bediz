@@ -227,10 +227,16 @@ pub fn menu_summary(settings: &Settings, _shape: CaptureShape, displays: &[Displ
     let destination = match settings.capture_mode {
         CaptureMode::Text => "Clipboard",
         CaptureMode::Video => "Recordings",
-        _ => settings
-            .album_capture
-            .selected()
-            .map_or(settings.capture_destination.label(), |(_, title)| title),
+        _ => settings.album_capture.selected().map_or(
+            settings.capture_destination.label(),
+            |(path, title)| {
+                if settings.album_capture.needs_confirmation(path) {
+                    "Album paused · save separately"
+                } else {
+                    title
+                }
+            },
+        ),
     };
     format!(
         "{} · {display} · {} · {}",
@@ -271,9 +277,16 @@ pub(crate) fn destination_picker(
     }
     let album = settings.album_capture.selected();
     let destination = settings.capture_destination;
+    let suspended = album.is_some_and(|(path, _)| settings.album_capture.needs_confirmation(path));
     let (label, icon) = album.map_or(
         (destination.label(), destination_icon(destination)),
-        |(_, title)| (title, appearance::Icon::Album),
+        |(_, title)| {
+            if suspended {
+                ("Album paused", appearance::Icon::Info)
+            } else {
+                (title, appearance::Icon::Album)
+            }
+        },
     );
     let response =
         ui.add(egui::Button::new("").min_size(Vec2::new(width, ui.spacing().interact_size.y)));
@@ -375,7 +388,9 @@ pub(crate) fn destination_picker(
         });
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .hover_hint(if album.is_some() {
+        .hover_hint(if suspended {
+            "Saving separately. Refresh Albums and enable this album again.".to_owned()
+        } else if album.is_some() {
             format!("Add to {label}")
         } else {
             format!("To {label} · {}", destination.hint())
@@ -948,10 +963,13 @@ fn launch_card(
                 if shortcut_keys(ui, settings, p).clicked() {
                     result.action = Some(Action::EditHotkey);
                 }
-                let album_detail = settings
-                    .album_capture
-                    .selected()
-                    .map(|(_, name)| format!("Add this capture to {name}."));
+                let album_detail = settings.album_capture.selected().map(|(path, name)| {
+                    if settings.album_capture.needs_confirmation(path) {
+                        format!("{name} is paused. This capture will be saved separately.")
+                    } else {
+                        format!("Add this capture to {name}.")
+                    }
+                });
                 let detail = match settings.capture_mode {
                     CaptureMode::Text => None,
                     CaptureMode::Video => {

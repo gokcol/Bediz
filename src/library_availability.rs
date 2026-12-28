@@ -90,7 +90,48 @@ impl Watched {
     }
 }
 
+impl Reply {
+    // Called only by the library worker. Check each missing album folder once
+    // per batch. A network lookup must never block repainting the editor.
+    pub(super) fn missing(version: u64, paths: Vec<PathBuf>) -> Self {
+        let mut folders = HashMap::new();
+        let offline = paths
+            .iter()
+            .filter(|path| crate::album::is_album(path))
+            .filter(|path| {
+                path.parent().is_some_and(|folder| {
+                    !*folders.entry(folder).or_insert_with(|| folder.is_dir())
+                })
+            })
+            .cloned()
+            .collect();
+        Self::Missing(version, paths, offline)
+    }
+}
+
 impl LibraryPanel {
+    pub(super) fn record_missing(&mut self, mut paths: Vec<PathBuf>, offline: Vec<PathBuf>) {
+        // Pending thumbnail and watch requests can report the same removal.
+        paths.retain(|path| !self.offline_albums.contains(path));
+        self.offline_albums.extend(offline);
+        for path in &paths {
+            self.album_titles.remove(path);
+        }
+        self.note_missing(&paths);
+    }
+
+    pub(crate) fn album_offline(&self, path: &Path) -> bool {
+        self.offline_albums.contains(path)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn report_missing_album(&mut self, path: &Path) {
+        let Reply::Missing(_, paths, offline) = Reply::missing(0, vec![path.to_owned()]) else {
+            unreachable!()
+        };
+        self.record_missing(paths, offline);
+    }
+
     pub(super) fn check_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf]) {
         self.schedule_check(ctx, WatchSet::Albums, paths);
     }
@@ -157,6 +198,25 @@ impl LibraryPanel {
 mod tests {
     use super::*;
     #[test]
+    fn unplugged_album_is_reported_once_until_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("External").join("Notes.bedizalbum");
+        let mut panel = LibraryPanel::default();
+        panel.report_missing_album(&path);
+        assert_eq!(panel.take_missing_paths(), vec![path.clone()]);
+        for _ in 0..3 {
+            assert!(panel.album_entries(std::iter::once(&path)).is_empty());
+            panel.report_missing_album(&path);
+            assert!(panel.take_missing_paths().is_empty());
+        }
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        panel.refresh();
+        assert_eq!(panel.album_entries(std::iter::once(&path)).len(), 1);
+        panel.report_missing_album(&path);
+        assert!(!panel.album_offline(&path));
+        assert_eq!(panel.take_missing_paths(), vec![path]);
+    }
+    #[test]
     fn unchanged_files_stay_quiet_and_later_removal_wakes_the_ui() {
         let worker = Worker::start(
             egui::Context::default(),
@@ -197,7 +257,7 @@ mod tests {
         let reply = worker
             .replies
             .recv_timeout(CHECK_INTERVAL + Duration::from_secs(3));
-        assert!(matches!(reply, Ok(Reply::Missing(0, paths)) if paths == [file]));
+        assert!(matches!(reply, Ok(Reply::Missing(0, paths, _)) if paths == [file]));
     }
     #[test]
     fn opening_a_scanned_recent_keeps_the_whole_strip_in_order_across_restart() {
@@ -301,7 +361,7 @@ mod tests {
             .replies
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
-        let Reply::Missing(_, absent) = reply else {
+        let Reply::Missing(_, absent, _) = reply else {
             panic!("Expected availability result")
         };
         assert_eq!(absent, vec![missing.clone()]);

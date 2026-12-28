@@ -359,12 +359,12 @@ impl MyImageApp {
     }
 
     pub(super) fn change_album(&mut self, ctx: &egui::Context, path: PathBuf, change: Change) {
-        if let Change::Remove(id) = &change
+        if let Change::Remove(entry) = &change
             && self
                 .albums
                 .editing
                 .as_ref()
-                .is_some_and(|target| target.path == path && target.id == *id)
+                .is_some_and(|target| target.path == path && target.id == entry.id)
             && self.has_unsaved_edits()
         {
             self.error = Some("Save the open entry before removing it from the album.".into());
@@ -603,6 +603,7 @@ impl MyImageApp {
         self.restore_window(ctx, self.desktop.is_some());
         let size = self.settings.capture_output_size;
         let folder = self.settings.output_dir.clone();
+        let disconnected = self.settings.album_capture.needs_confirmation(&target.path);
         self.album_work(ctx, &format!("Adding to {}…", target.title), move || {
             let result = match prepare() {
                 Ok(image) => {
@@ -612,7 +613,12 @@ impl MyImageApp {
                         annotations: Vec::new(),
                         geometry: Default::default(),
                     };
-                    match album::append_capture(&target.path, &document, at) {
+                    let result = if disconnected {
+                        Err("The drive disconnected. Check the album in Albums and enable it again before capturing.".into())
+                    } else {
+                        album::append_capture(&target.path, &document, at)
+                    };
+                    match result {
                         Ok(album) => CaptureResult::Collected(album),
                         Err(error) => {
                             let path = crate::project_store::capture(image.clone(), &folder, at);
@@ -1014,11 +1020,12 @@ impl MyImageApp {
                 .hover_hint(&open.album.description);
             ui.add_space(4.);
         }
-        let collecting = self
-            .settings
-            .album_capture
-            .selected()
-            .is_some_and(|(selected, _)| selected == path);
+        let collecting = ready == Some(true)
+            && self
+                .settings
+                .album_capture
+                .selected()
+                .is_some_and(|(selected, _)| selected == path);
         if let Some(ready) = ready {
             ui.label(
                 egui::RichText::new(if collecting {
@@ -1106,7 +1113,7 @@ impl MyImageApp {
                 });
                 if appearance::action_button(ui, "Remove entry", Icon::Trash, true, true).clicked()
                 {
-                    requested = Some(Change::Remove(entry.id));
+                    requested = Some(Change::Remove(entry));
                     self.albums.remove = None;
                 }
                 if appearance::action_button(ui, "Cancel", Icon::Close, true, false).clicked() {
@@ -1511,6 +1518,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn synced_capture_survives_stale_remove_confirmation() {
+        let storage = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let (mut app, path, _) = staged_move(&ctx, storage.path());
+        let updated = album::change(&path, Change::Placeholder).unwrap();
+        let placeholder = updated
+            .entries
+            .iter()
+            .find(|e| e.size.is_none())
+            .unwrap()
+            .clone();
+        app.albums.open = Some(Opened {
+            path: path.clone(),
+            album: updated,
+            previews: HashMap::new(),
+            gallery: gallery::Gallery::default(),
+            arranging: false,
+        });
+        app.albums.remove = Some(placeholder.clone());
+        let doc = crate::document::Document {
+            image: Arc::new(image::RgbaImage::new(64, 48)),
+            annotations: vec![],
+            geometry: Default::default(),
+        };
+        let filled = album::append_capture(&path, &doc, Local::now()).unwrap();
+        assert!(
+            filled
+                .entries
+                .iter()
+                .any(|e| e.id == placeholder.id && e.size.is_some())
+        );
+        let entry = app.albums.remove.take().unwrap();
+        app.change_album(&ctx, path.clone(), Change::Remove(entry));
+        finish(&mut app, &ctx);
+        let after = album::Reader::open(&path).unwrap().album;
+        assert_eq!(after.captures(), filled.captures());
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("changed")));
+    }
+
+    #[test]
+    fn disconnected_destination_cannot_write_into_a_different_album() {
+        let storage = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.output_dir = storage.path().to_owned();
+        let external = storage.path().join("External");
+        std::fs::create_dir(&external).unwrap();
+        let (path, _) = album::create(&external, "Private", Layout::Walkthrough).unwrap();
+        app.settings.album_capture.set_ready(&path, "Private", true);
+        app.settings.album_capture.choose(Some(&path));
+        std::fs::rename(&external, storage.path().join("Original")).unwrap();
+        app.library.report_missing_album(&path);
+        app.sync_library_references();
+        assert!(app.settings.album_capture.selected().is_some());
+        std::fs::create_dir(&external).unwrap();
+        let (other, _) = album::create(&external, "Different", Layout::Walkthrough).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        app.save_captured_image(&ctx, image::RgbaImage::new(64, 48), Local::now());
+        finish(&mut app, &ctx);
+        let after = album::Reader::open(&path).unwrap().album;
+        assert_eq!(after.title, "Different");
+        assert_eq!(app.settings.album_capture.ready(&path), Some(false));
+        assert!(
+            app.settings
+                .recent_files
+                .iter()
+                .any(|p| is_project_path(p) && p.is_file())
+        );
+        assert!(
+            app.error
+                .as_deref()
+                .is_some_and(|e| e.contains("disconnected"))
+        );
+        assert_eq!(
+            after.captures(),
+            0,
+            "Wrote capture to a different album at the same path"
+        );
+    }
     #[test]
     fn pending_remove_is_withdrawn_when_its_entry_changes_but_survives_other_changes() {
         let storage = tempfile::tempdir().unwrap();

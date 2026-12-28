@@ -33,12 +33,6 @@ pub fn is_missing(path: &Path) -> bool {
     // Permission errors and unreadable/corrupt files must remain visible.
     matches!(fs::metadata(path), Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
 }
-/// Missing because the file itself was removed. When its folder is missing
-/// too, the volume may only be unmounted for a moment (external or network
-/// drive), so settings that should survive a remount must not be dropped.
-pub fn removed_in_place(path: &Path) -> bool {
-    is_missing(path) && path.parent().is_some_and(Path::is_dir)
-}
 fn regular_file(path: &Path) -> Result<(), String> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !path.is_absolute() || !m.file_type().is_file() {
@@ -259,22 +253,6 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 }
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_deleted_file_is_removed_in_place_but_a_vanished_folder_is_not() {
-        let root = tempfile::tempdir().unwrap();
-        let volume = root.path().join("External");
-        std::fs::create_dir(&volume).unwrap();
-        let album = volume.join("Trip.bedizalbum");
-        std::fs::write(&album, b"album").unwrap();
-        assert!(!super::removed_in_place(&album));
-        std::fs::remove_file(&album).unwrap();
-        assert!(super::is_missing(&album) && super::removed_in_place(&album));
-        // The whole folder goes away, as an unmounted drive does.
-        std::fs::write(&album, b"album").unwrap();
-        std::fs::remove_dir_all(&volume).unwrap();
-        assert!(super::is_missing(&album) && !super::removed_in_place(&album));
-    }
-
     #[test]
     fn missing_files_are_forgotten_without_trash_errors_or_neighbor_changes() {
         let dir = tempfile::tempdir().unwrap();

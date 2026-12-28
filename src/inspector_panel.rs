@@ -255,6 +255,8 @@ pub(super) fn header(
     ui.horizontal(|ui| {
         let gap = 4.;
         let height = 24.;
+        // Empty icon buttons still inherit the platform font's line height.
+        ui.spacing_mut().button_padding = Vec2::ZERO;
         ui.spacing_mut().item_spacing.x = gap;
         for panel in Panel::ALL {
             if panel == Panel::Effects && !image_effects {

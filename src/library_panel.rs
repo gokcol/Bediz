@@ -128,7 +128,7 @@ enum Request {
 
 enum Reply {
     Scan(u64, Result<LibraryIndex, String>),
-    Missing(u64, Vec<PathBuf>),
+    Missing(u64, Vec<PathBuf>, Vec<PathBuf>),
     AlbumTitles(u64, Vec<(PathBuf, Option<String>)>),
     Thumbnail(
         u64,
@@ -228,7 +228,7 @@ impl Worker {
                                 .collect(),
                         ),
                         Request::CheckPaths(version, group, paths) => {
-                            Reply::Missing(version, watch.replace(version, group, paths))
+                            Reply::missing(version, watch.replace(version, group, paths))
                         }
                         Request::Recheck(version) => {
                             // Use the existing background file check after large thumbnail batches.
@@ -236,7 +236,7 @@ impl Worker {
                                 crate::session_cache::release_unused();
                                 decoded = 0;
                             }
-                            Reply::Missing(version, watch.check())
+                            Reply::missing(version, watch.check())
                         }
                         Request::Scan(version, root) => Reply::Scan(
                             version,
@@ -255,7 +255,7 @@ impl Worker {
                             }
                             .map(|thumbnail| budget.prepare(thumbnail));
                             if result.is_err() && crate::library_files::is_missing(&entry.path) {
-                                Reply::Missing(version, vec![entry.path])
+                                Reply::missing(version, vec![entry.path])
                             } else {
                                 Reply::Thumbnail(version, entry.path, budget, result)
                             }
@@ -266,7 +266,7 @@ impl Worker {
                             desk::prepare_preview(&entry),
                         ),
                     };
-                    if matches!(&reply, Reply::Missing(_, paths) if paths.is_empty()) {
+                    if matches!(&reply, Reply::Missing(_, paths, _) if paths.is_empty()) {
                         continue;
                     }
                     if version == generation.load(Ordering::Relaxed) {
@@ -423,6 +423,7 @@ pub struct LibraryPanel {
     preserve_scan_scroll: bool,
     checked_paths: availability::Snapshots,
     missing_paths: HashSet<PathBuf>,
+    offline_albums: HashSet<PathBuf>,
     // Keep searched names independently of texture eviction. None records an
     // unreadable manifest so a bad album cannot keep the worker busy forever.
     album_titles: HashMap<PathBuf, Option<String>>,
@@ -476,6 +477,7 @@ impl Default for LibraryPanel {
             preserve_scan_scroll: false,
             checked_paths: Default::default(),
             missing_paths: HashSet::new(),
+            offline_albums: HashSet::new(),
             album_titles: HashMap::new(),
             reading_album_titles: false,
             previews: HashMap::new(),
@@ -962,6 +964,7 @@ impl LibraryPanel {
     }
 
     pub fn refresh(&mut self) {
+        self.offline_albums.clear();
         self.clear_peek();
         self.desk.clear();
         self.cancel_marquee();
@@ -1035,6 +1038,7 @@ impl LibraryPanel {
         }
         self.preserve_scan_scroll = true;
         self.missing_paths.remove(path);
+        self.offline_albums.remove(path);
         self.error = None;
     }
 
@@ -1074,11 +1078,8 @@ impl LibraryPanel {
         let generation = self.generation.load(Ordering::Relaxed);
         for reply in replies {
             match reply {
-                Reply::Missing(version, paths) if version == generation => {
-                    for path in &paths {
-                        self.album_titles.remove(path);
-                    }
-                    self.note_missing(&paths)
+                Reply::Missing(version, paths, offline) if version == generation => {
+                    self.record_missing(paths, offline);
                 }
                 Reply::AlbumTitles(version, titles) if version == generation => {
                     self.reading_album_titles = false;

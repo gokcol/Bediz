@@ -121,13 +121,24 @@ fn paint_capture_hint(
     let rect = near
         .and_then(|p| {
             let horizontal = [18., -size.x - 18.];
-            let vertical = [-size.y - 16., 16.];
+            // On a small or scaled display the only free space can be
+            // beside the crosshair, between the toolbar and magnifier.
+            let vertical = [-size.y - 16., 16., -size.y * 0.5];
             vertical
                 .into_iter()
                 .flat_map(|y| horizontal.map(|x| Vec2::new(x, y)))
-                .map(|offset| Rect::from_min_size(p + offset, size))
+                .map(|offset| {
+                    let mut origin = p + offset;
+                    // Allow a wide label to slide sideways on a scaled display.
+                    origin.x = origin.x.clamp(
+                        available.left(),
+                        (available.right() - size.x).max(available.left()),
+                    );
+                    Rect::from_min_size(origin, size)
+                })
                 .find(|rect| {
                     available.contains_rect(*rect)
+                        && !rect.expand(10.).contains(p)
                         && occupied.iter().all(|r| !r.expand(4.).intersects(*rect))
                         && regions.iter().all(|r| !r.expand(8.).intersects(*rect))
                 })
@@ -1182,6 +1193,9 @@ impl MyImageApp {
                             ui.spacing_mut().item_spacing.x =
                                 if mode == CaptureMode::Video { 3. } else { 5. };
                             ui.spacing_mut().interact_size.y = 30.;
+                            if ctx.content_rect().width() < 900. {
+                                ui.spacing_mut().button_padding.x = 6.;
+                            }
                             ui.set_max_width((ctx.content_rect().width() - 48.).max(240.));
                             ui.horizontal_wrapped(|ui| {
                                 selection.toolbar.grip(ui, bar_id, look.palette.ink);
@@ -1474,13 +1488,18 @@ impl MyImageApp {
                                                 "Copy text"
                                             } else if mode == CaptureMode::Video {
                                                 "Record"
-                                            } else if self
-                                                .settings
-                                                .album_capture
-                                                .selected()
-                                                .is_some()
+                                            } else if let Some((path, _)) =
+                                                self.settings.album_capture.selected()
                                             {
-                                                "Add to album"
+                                                if self
+                                                    .settings
+                                                    .album_capture
+                                                    .needs_confirmation(path)
+                                                {
+                                                    "Save separately"
+                                                } else {
+                                                    "Add to album"
+                                                }
                                             } else {
                                                 self.settings.capture_destination.capture_label()
                                             },
@@ -2367,9 +2386,10 @@ impl MyImageApp {
         let Some(session) = &mut self.scroll_session else {
             return;
         };
-        if std::mem::take(&mut session.retry_reset) && !session.finish_requested {
-            // Resume after a failed Restart restarts; Done keeps the earlier capture.
-            session.reset_requested = true;
+        // A sample can also come from a hotkey while paused. Only explicit
+        // Resume may turn a failed restart into a destructive replacement.
+        if session.paused && session.retry_reset && !session.finish_requested {
+            return;
         }
         if session.auto_pan.is_some()
             && !session.paused
@@ -2735,6 +2755,8 @@ impl MyImageApp {
         if session.finish_requested || (session.last_pass() && !session.paused) {
             return;
         }
+        // Finish can unpause Panorama to collect another row.
+        session.retry_reset = false;
         session.stop_pending_pan();
         if (session.paused || session.is_automatic()) && !self.busy && !session.reset_requested {
             self.finish_scroll_capture(ctx);
@@ -2828,7 +2850,13 @@ impl MyImageApp {
                     crate::capture_panel::apply_look(ui, &look);
                     let destination = self.settings.album_capture.selected().map_or_else(
                         || self.settings.capture_destination.finish_label().to_owned(),
-                        |(_, title)| format!("Add to {title}"),
+                        |(path, title)| {
+                            if self.settings.album_capture.needs_confirmation(path) {
+                                "Album paused · save separately".to_owned()
+                            } else {
+                                format!("Add to {title}")
+                            }
+                        },
                     );
                     let action = scroll_controls::running(
                         ui,
@@ -2987,6 +3015,8 @@ impl ScrollSession {
         self.paused = !self.paused;
         if self.paused {
             self.stop_pending_pan();
+        } else if std::mem::take(&mut self.retry_reset) {
+            self.reset_requested = true;
         }
         self.single_frame_warning = false;
         self.message = if self.paused {
@@ -3000,6 +3030,7 @@ impl ScrollSession {
     /// one, the stitcher still holds the earlier capture in its orientation.
     fn begin_reset(&mut self) -> Arc<AtomicBool> {
         let done = Arc::new(AtomicBool::new(false));
+        self.retry_reset = false;
         self.pending_reset = Some((self.vertical_auto_track, done.clone()));
         self.vertical_auto_track = false;
         done
@@ -3066,6 +3097,7 @@ impl ScrollSession {
         if self.auto_pan != direction || self.paused {
             self.stop_pending_pan();
             self.auto_pan = direction;
+            self.retry_reset = false;
             self.paused = false;
             self.single_frame_warning = false;
             self.message = self.guidance().into();
@@ -3393,10 +3425,13 @@ mod tests {
             assert!(!screen.drag.active);
             screen.toolbar.last.unwrap()
         };
-        for _ in 0..3 {
+        // The first layout pass measures native fonts. Wait until both
+        // the toolbar and its previous-frame grip hitbox have settled.
+        for _ in 0..5 {
             frame(&mut app, &mut screen, vec![]);
         }
         let auto = screen.toolbar.last.unwrap();
+        assert!(auto.contains(grip()));
         assert!(auto.left() > original.right(), "{auto:?}");
         let from = grip();
         let to = pos2(48., 110.);
@@ -4146,7 +4181,7 @@ mod tests {
                 assert!(app.scroll_session.is_none());
             } else {
                 // Resume performs the Restart that was asked for.
-                session.paused = false;
+                session.toggle_pause();
                 app.capture_scroll_section(&ctx);
                 wait_for_scroll_sample(&mut app, &ctx);
                 let session = app.scroll_session.as_ref().unwrap();
@@ -4556,6 +4591,83 @@ mod tests {
             }
             app.cancel_capture(&ctx);
         }
+    }
+
+    #[test]
+    fn failed_restart_then_finish_preserves_the_entire_panorama() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        let output = tempfile::tempdir().unwrap();
+        app.settings.output_dir = output.path().to_owned();
+        app.settings.capture_destination = capture::CaptureDestination::Editor;
+        let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+        let rect = selection::PixelRect {
+            x: 30,
+            y: 30,
+            width: 240,
+            height: 180,
+        };
+        app.start_scroll_session(
+            &ctx,
+            screen,
+            rect,
+            ScrollPlan::Manual(ScrollMode::Grid(GridConfig::default())),
+        );
+        app.capture_scroll_section(&ctx);
+        app.request_scroll_finish(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_mut().unwrap();
+        assert_eq!(
+            session.grid_progress.unwrap().direction,
+            Some(ScrollDirection::Down)
+        );
+        assert_eq!(session.grid_progress.unwrap().size, (400, 180));
+
+        app.capture_scroll_section(&ctx);
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_mut().unwrap();
+        assert_eq!(
+            session.grid_progress.unwrap().direction,
+            Some(ScrollDirection::Left)
+        );
+        assert!(!session.last_pass());
+        let stitcher = session.stitcher.take().unwrap();
+        let _flag = session.begin_reset();
+        app.busy = true;
+        app.work_tx
+            .send(WorkEvent::ScrollSection(
+                app.generation,
+                Box::new(stitcher),
+                Err("Wait for the page to stop moving, then Resume.".into()),
+                false,
+            ))
+            .unwrap();
+        wait_for_scroll_sample(&mut app, &ctx);
+        let session = app.scroll_session.as_ref().unwrap();
+        assert!(session.paused && session.retry_reset);
+        assert_eq!(session.grid_progress.unwrap().size, (400, 240));
+        // A capture hotkey is also a sample request, not a Resume command.
+        app.capture_scroll_section(&ctx);
+        assert!(!app.busy);
+        app.request_scroll_finish(&ctx);
+        let session = app.scroll_session.as_ref().unwrap();
+        assert!(!session.paused && session.last_pass() && !session.retry_reset);
+        // The demo scrolls 80 px per sample. Finish the 160 px return sweep.
+        for _ in 0..2 {
+            if app.scroll_session.is_none() {
+                break;
+            }
+            app.capture_scroll_section(&ctx);
+            wait_for_scroll_sample(&mut app, &ctx);
+        }
+        assert!(app.scroll_session.is_none());
+        let image = &app.document.as_ref().unwrap().image;
+        assert_eq!(image.dimensions(), (400, 240));
+        assert!(
+            image
+                .enumerate_pixels()
+                .all(|(x, y, pixel)| *pixel == demo_scroll_pixel(rect.x + x, rect.y + y))
+        );
     }
 
     #[test]
@@ -5381,7 +5493,8 @@ mod tests {
                 output.viewport_output[&overlay_id(&screen.display)]
                     .commands
                     .contains(&ViewportCommand::Focus),
-                frame >= 4 && !cfg!(target_os = "macos")
+                frame == 4 && !cfg!(target_os = "macos"),
+                "Expected focus only on first reveal, frame {frame}"
             );
             assert_eq!(screen.reveal_time.is_some(), frame >= 4);
             if frame == 7 {
@@ -6214,6 +6327,45 @@ mod tests {
     }
 
     #[test]
+    fn capture_hint_fits_beside_crosshair_between_toolbar_and_loupe() {
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 300.));
+        let hotspot = Pos2::new(100., 75.);
+        let obstacles = [
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(400., 55.)),
+            Rect::from_min_max(Pos2::new(124., 99.), Pos2::new(243., 240.)),
+        ];
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            paint_capture_hint(
+                &ctx.debug_painter(),
+                bounds,
+                "Drag a region or click a window",
+                Some(hotspot),
+                &obstacles,
+                &[],
+                false,
+            );
+        });
+        let cue = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    Some(Rect::from_min_size(text.pos, text.galley.size()))
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(bounds.contains_rect(cue));
+        assert!(obstacles.iter().all(|r| !r.intersects(cue)));
+        assert!(
+            (10.0..50.0).contains(&cue.distance_to_pos(hotspot)),
+            "{cue:?}"
+        );
+    }
+
+    #[test]
     fn stationary_cursor_paints_first_guides_only_on_its_display_without_starting_selection() {
         let ctx = egui::Context::default();
         let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
@@ -6285,7 +6437,10 @@ mod tests {
                 let hotspot = Pos2::new(100., 75.);
                 assert!(bounds.contains_rect(cue));
                 assert!(!cue.contains(hotspot));
-                assert!(cue.distance_to_pos(hotspot) < 50.);
+                assert!(
+                    cue.distance_to_pos(hotspot) < 50.,
+                    "{cue:?} near {hotspot:?}"
+                );
             }
             assert!(!screen.pointer_ready && !screen.drag.active);
             assert!(screen.drag.bounds().is_none());

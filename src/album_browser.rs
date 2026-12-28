@@ -179,7 +179,9 @@ impl LibraryPanel {
     ) -> Arc<Vec<LibraryEntry>> {
         // Only the short list of external paths needs checking between scans.
         let known: Vec<_> = known
-            .filter(|p| album::is_album(p) && !self.missing_paths.contains(*p))
+            .filter(|p| {
+                album::is_album(p) && !self.missing_paths.contains(*p) && !self.album_offline(p)
+            })
             .collect();
         if let Some(index) = &self.album_index
             && index.known.iter().eq(known.iter().copied())
@@ -189,7 +191,11 @@ impl LibraryPanel {
         let mut entries: Vec<_> = self
             .entries
             .iter()
-            .filter(|entry| entry.kind.is_album() && !self.missing_paths.contains(&entry.path))
+            .filter(|entry| {
+                entry.kind.is_album()
+                    && !self.missing_paths.contains(&entry.path)
+                    && !self.album_offline(&entry.path)
+            })
             .cloned()
             .collect();
         entries.sort_by(|a, b| {
@@ -232,10 +238,11 @@ impl LibraryPanel {
         room: bool,
         keyboard: bool,
     ) -> Option<AlbumAction> {
-        let current = capture
-            .selected()
-            .is_some_and(|(path, _)| path == entry.path);
         let accepts = capture.ready(&entry.path) == Some(true);
+        let current = accepts
+            && capture
+                .selected()
+                .is_some_and(|(path, _)| path == entry.path);
         let palette = appearance::palette(ui.ctx());
         let radius = match appearance::workspace(ui.ctx()) {
             WorkspaceStyle::Daylight => 12,

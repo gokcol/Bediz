@@ -166,9 +166,23 @@ pub(super) fn replace(
     if current.as_ref() != Some(expected) {
         return Err("The album changed during the save. Reopen it before retrying.".into());
     }
-    file.persist(path)
-        .map_err(|e| format!("Cannot save album {}: {}", path.display(), e.error))?;
-    Ok(())
+    // tempfile uses MoveFileExW alone, which refuses to replace a file
+    // while another reader holds it open. std::fs::rename also tries the
+    // Windows POSIX rename operation with delete-sharing readers. Never
+    // remove the destination first or fall back to copying over live data.
+    #[cfg(windows)]
+    let saved = (|| -> io::Result<()> {
+        let (handle, staged) = file.keep().map_err(|e| e.error)?;
+        drop(handle);
+        if let Err(error) = fs::rename(&staged, path) {
+            let _ = fs::remove_file(staged);
+            return Err(error);
+        }
+        Ok(())
+    })();
+    #[cfg(not(windows))]
+    let saved = file.persist(path).map(|_| ()).map_err(|e| e.error);
+    saved.map_err(|e| format!("Cannot save album {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -226,6 +240,20 @@ mod tests {
         );
         drop(staged);
         assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replacing_album_preserves_an_open_readers_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = create(dir.path(), "Open", Layout::Walkthrough).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+        change(&path, Change::Placeholder).unwrap();
+        let mut snapshot = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut snapshot).unwrap();
+        assert_eq!(snapshot, original);
+        assert_eq!(Reader::open(&path).unwrap().album.entries.len(), 1);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

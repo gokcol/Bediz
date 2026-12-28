@@ -71,8 +71,11 @@ impl PixelPreview {
         self.poll(ui.ctx(), document, options.output_size);
         ui.add_space(4.);
         ui.small("Drag to inspect · 1 image pixel per display pixel");
-        let (rect, drag) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 108.), egui::Sense::drag());
+        let height = (ui.ctx().content_rect().height() - 568.).clamp(48., 108.);
+        let (rect, drag) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::drag(),
+        );
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 4, ui.visuals().extreme_bg_color);
         let image = match &self.image {

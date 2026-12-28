@@ -1113,21 +1113,25 @@ impl MyImageApp {
         }
     }
 
+    fn linked_project(&self, path: &std::path::Path) -> Option<&PathBuf> {
+        if is_project_path(path) {
+            return None;
+        }
+        self.settings
+            .project_sources
+            .get(&crate::project_store::source_key(path))
+    }
+
     fn begin_open(&mut self, ctx: &egui::Context, path: PathBuf, _edit: bool) {
         if crate::album::is_album(&path) {
             self.begin_open_album(ctx, path);
             return;
         }
-        let path = if !is_project_path(&path) {
-            self.settings
-                .project_sources
-                .get(&crate::project_store::source_key(&path))
-                .filter(|p| p.is_file())
-                .cloned()
-                .unwrap_or(path)
-        } else {
-            path
-        };
+        let path = self
+            .linked_project(&path)
+            .filter(|p| p.is_file())
+            .cloned()
+            .unwrap_or(path);
         if self.image_loader.is_none() {
             let tx = self.work_tx.clone();
             let worker_ctx = ctx.clone();
@@ -1712,9 +1716,11 @@ impl MyImageApp {
                                     session.texture = None;
                                 }
                                 if restart_failed && !final_sample {
-                                    session.message.push_str(
-                                        " Resume to restart from this view, or choose Done to keep the earlier capture.",
-                                    );
+                                    session.message.push_str(if matches!(session.mode, ScrollMode::Grid(_)) {
+                                        " Resume to restart from this view. Your previous panorama is still available."
+                                    } else {
+                                        " Resume to restart from this view, or choose Done to keep the earlier capture."
+                                    });
                                 }
                             }
                         }

@@ -18,7 +18,7 @@ use windows::{
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
-const CODEC_HELP: &str = "Windows could not use its HEIF/HEVC codec. Install or update Microsoft's HEIF Image Extensions and, where required, HEVC Video Extensions, restart Bediz, or choose PNG/JPEG instead.";
+pub(super) const CODEC_HELP: &str = "Windows could not use its HEIF/HEVC codec. Install or update Microsoft's HEIF Image Extensions and, where required, HEVC Video Extensions, restart Bediz, or choose PNG/JPEG instead.";
 
 // WinRT operation types come from windows-future through generated APIs, so a
 // macro retains their concrete type without adding another direct dependency.
@@ -49,24 +49,17 @@ macro_rules! wait {
     }};
 }
 
-/// The facade caches this probe, so a stalled platform enumerator can create at
-/// most one short-lived background probe rather than a worker on every UI frame.
+/// Windows can list a HEIF encoder without a working HEVC provider.
+/// Test a small, synthetic image once, before sharing the result. A failed
+/// provider can crash the process if initialized again after an error.
 pub(super) fn available() -> bool {
     let (tx, rx) = mpsc::sync_channel(1);
     if std::thread::Builder::new()
-        .name("myimage-heif-probe".into())
+        .name("bediz-heif-probe".into())
         .spawn(move || {
-            let result = (|| {
-                let _apartment = Apartment::new().ok()?;
-                let id = BitmapEncoder::HeifEncoderId().ok()?;
-                let codecs = BitmapEncoder::GetEncoderInformationEnumerator().ok()?;
-                Some(
-                    codecs
-                        .into_iter()
-                        .any(|codec| codec.CodecId().is_ok_and(|actual| actual == id)),
-                )
-            })()
-            .unwrap_or(false);
+            let result = encode(&RgbaImage::new(64, 64), 85, [255; 3])
+                .and_then(|bytes| decode(&bytes))
+                .is_ok_and(|image| image.dimensions() == (64, 64));
             let _ = tx.send(result);
         })
         .is_err()
@@ -272,10 +265,24 @@ mod tests {
         assert_eq!(&rgba[8..], &[220, 40, 120, 255]);
     }
     #[test]
+    fn repeated_heif_requests_respect_the_real_codec_probe() {
+        let available = super::super::available();
+        let image = RgbaImage::new(64, 64);
+        for _ in 0..3 {
+            let encoded = super::super::encode(&image, 85, [255; 3]);
+            if available {
+                assert_eq!(decode(&encoded.unwrap()).unwrap().dimensions(), (64, 64));
+            } else {
+                assert_eq!(encoded.unwrap_err(), CODEC_HELP);
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires Windows HEIF/HEVC encoding extensions on a native Windows runner"]
     fn native_heif_has_real_container_and_decodes_to_requested_dimensions() {
         assert!(
-            available(),
+            super::super::available(),
             "Install the Windows HEIF/HEVC encoder before running this diagnostic."
         );
         let source = RgbaImage::from_fn(64, 48, |x, y| {

@@ -42,9 +42,5 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build tests
         run: cargo test --locked --all-targets --no-run
-      # The whole Windows suite has not yet run on a hosted runner, which has no
-      # interactive desktop. Report it without blocking main; make this step
-      # required once it has been seen to pass here.
-      - name: Run tests (not yet required)
-        continue-on-error: true
-        run: cargo test --locked --all-targets
+      - name: Run Windows tests
+        run: cargo test --locked --all-targets -- --nocapture

@@ -294,7 +294,10 @@ fn submenu(
 }
 
 pub(super) fn icon_item(ui: &mut egui::Ui, label: &str, icon: MenuIcon) -> egui::Response {
+    let padding = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
     let response = ui.add_sized([28., 24.], egui::Button::new(""));
+    ui.spacing_mut().button_padding = padding;
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });

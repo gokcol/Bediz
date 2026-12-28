@@ -64,13 +64,16 @@ impl MyImageApp {
         let missing = self.library.take_missing_paths();
         if !missing.is_empty() {
             self.settings.recent_files.retain(|p| !missing.contains(p));
-            // Keep capture destinations on a volume that is only unavailable:
-            // forgetting them would silently send later captures elsewhere.
-            let removed: Vec<_> = missing
-                .iter()
-                .filter(|path| crate::library_files::removed_in_place(path))
-                .cloned()
-                .collect();
+            let mut removed = Vec::new();
+            for path in &missing {
+                if self.library.album_offline(path) {
+                    if self.settings.album_capture.disconnected(path) {
+                        self.status = "Album drive disconnected. Refresh Albums and re-enable the destination after reconnecting.".into();
+                    }
+                } else {
+                    removed.push(path.clone());
+                }
+            }
             self.settings.album_capture.forget(&removed);
             self.leave_unavailable_video(&missing, View::VideoStart);
             if self.albums.forget(&missing) && self.view == View::Album {
@@ -251,6 +254,12 @@ impl MyImageApp {
             }
         }
     }
+    // Missing linked projects must fail the copy rather than expose the
+    // original pixels behind a saved redaction.
+    pub(super) fn library_copy_path(&self, path: PathBuf) -> PathBuf {
+        self.linked_project(&path).cloned().unwrap_or(path)
+    }
+
     fn copy_library_image(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.busy {
             return;
@@ -258,6 +267,7 @@ impl MyImageApp {
         self.busy = true;
         self.error = None;
         self.status = "Copying image…".into();
+        let path = self.library_copy_path(path);
         let tx = self.work_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {

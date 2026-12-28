@@ -103,6 +103,10 @@ impl SaveAsPanel {
             420.,
         )
         .modal(ctx, egui::Id::new("save_as_options"), |ui| {
+            if ctx.content_rect().height() <= 700. {
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.spacing_mut().button_padding.y = 4.;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.weak(format!("{} × {} pixels", size[0], size[1]));
                 egui::ComboBox::from_id_salt("export-presets").selected_text("Export presets").show_ui(ui,|ui|{

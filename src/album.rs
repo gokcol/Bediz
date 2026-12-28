@@ -42,18 +42,23 @@ pub(crate) struct CapturePreferences {
 struct Collection {
     title: String,
     ready: bool,
+    // A path on a disconnected drive can later refer to a different album.
+    #[serde(default)]
+    needs_confirmation: bool,
 }
 
 impl CapturePreferences {
     /// None indicates an album that has never been enabled.
     pub(crate) fn ready(&self, path: &Path) -> Option<bool> {
-        self.albums.get(path).map(|album| album.ready)
+        self.albums
+            .get(path)
+            .map(|album| album.ready && !album.needs_confirmation)
     }
 
     pub(crate) fn destinations(&self) -> impl Iterator<Item = (&Path, &str)> {
         self.albums
             .iter()
-            .filter(|(_, album)| album.ready)
+            .filter(|(_, album)| album.ready && !album.needs_confirmation)
             .map(|(path, album)| (path.as_path(), album.title.as_str()))
     }
 
@@ -95,12 +100,26 @@ impl CapturePreferences {
             Collection {
                 title: title.to_owned(),
                 ready,
+                needs_confirmation: false,
             },
         );
         if !ready && self.selected.as_deref() == Some(path) {
             self.choose(None);
         }
         true
+    }
+
+    pub(crate) fn disconnected(&mut self, path: &Path) -> bool {
+        let Some(album) = self.albums.get_mut(path) else {
+            return false;
+        };
+        album.ready && !std::mem::replace(&mut album.needs_confirmation, true)
+    }
+
+    pub(crate) fn needs_confirmation(&self, path: &Path) -> bool {
+        self.albums
+            .get(path)
+            .is_some_and(|album| album.needs_confirmation)
     }
 
     pub(crate) fn forget(&mut self, paths: &[PathBuf]) {
@@ -124,6 +143,9 @@ impl CapturePreferences {
             }
             if self.selected.is_none() && saved.selected.as_deref() == Some(path) {
                 self.choose(Some(path));
+            }
+            if album.needs_confirmation {
+                self.disconnected(path);
             }
         }
     }
@@ -317,7 +339,7 @@ pub(crate) enum Change {
         id: u64,
         index: usize,
     },
-    Remove(u64),
+    Remove(Entry),
     Layout(Layout),
 }
 
@@ -849,10 +871,17 @@ pub(crate) fn change(path: &Path, change: Change) -> Result<Album, String> {
                 album.entries.insert(index, entry);
             }
         }
-        Change::Remove(id) => {
-            let index = album.index(id)?;
+        Change::Remove(expected) => {
+            // The fresh archive may include changes that never passed through
+            // this window, including a sync that filled a placeholder.
+            let index = album.index(expected.id)?;
+            if album.entries[index] != expected {
+                return Err(
+                    "This entry changed. Reopen the album and review it before removing it.".into(),
+                );
+            }
             album.entries.remove(index);
-            album.moved_projects.remove(&id);
+            album.moved_projects.remove(&expected.id);
         }
         Change::Layout(layout) => album.layout = layout,
     }
@@ -1053,8 +1082,28 @@ mod tests {
         .unwrap();
         save_entry(&path, 1, &capture([1; 4])).unwrap();
         assert_eq!(step_recording_title(&path).as_deref(), Some("Renamed"));
-        change(&path, Change::Remove(1)).unwrap();
+        let entry = Reader::open(&path).unwrap().album.entries.remove(0);
+        change(&path, Change::Remove(entry)).unwrap();
         assert_eq!(step_recording_title(&path), None);
+    }
+
+    #[test]
+    fn suspended_album_stays_out_of_ready_destinations_until_reconfirmed() {
+        let mut prefs = CapturePreferences::default();
+        let path = Path::new("missing/Notes.bedizalbum");
+        assert!(prefs.set_ready(path, "Notes", true));
+        assert!(prefs.choose(Some(path)));
+        assert!(prefs.disconnected(path));
+        assert!(!prefs.disconnected(path));
+        let mut prefs: CapturePreferences =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(prefs.ready(path), Some(false));
+        assert_eq!(prefs.destinations().count(), 0);
+        assert!(prefs.needs_confirmation(path));
+        assert!(prefs.set_ready(path, "Notes", true));
+        assert!(!prefs.needs_confirmation(path));
+        assert_eq!(prefs.destinations().count(), 1);
+        assert_eq!(prefs.selected(), Some((path, "Notes")));
     }
 
     #[test]

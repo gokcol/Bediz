@@ -325,6 +325,46 @@ mod tests {
         assert_eq!(app.settings.recent_files, vec![project]);
         assert_eq!(std::fs::read(source).unwrap(), bytes);
     }
+
+    #[test]
+    fn library_copy_resolves_the_redacted_project_even_if_it_becomes_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(dir.path());
+        let source = dir.path().join("original.png");
+        let project = dir.path().join("edited.myimage");
+        let mut cover = crate::markup_tests::object(
+            crate::document::AnnotationKind::Rectangle,
+            [2., 2.],
+            [28., 20.],
+        );
+        cover.fill = true;
+        cover.color = [0, 0, 0, 255];
+        let doc = Document {
+            image: std::sync::Arc::new(image::RgbaImage::from_pixel(32, 24, image::Rgba([255; 4]))),
+            annotations: vec![cover],
+            geometry: Default::default(),
+        };
+        doc.image.save(&source).unwrap();
+        document::save_project(&doc, &project).unwrap();
+        app.settings
+            .project_sources
+            .insert(crate::project_store::source_key(&source), project.clone());
+        let resolved = app.library_copy_path(source.clone());
+        assert_eq!(resolved, project);
+        assert_eq!(
+            crate::image_clipboard::file_pixels(&resolved)
+                .unwrap()
+                .get_pixel(12, 12)
+                .0,
+            [0, 0, 0, 255]
+        );
+        std::fs::remove_file(&project).unwrap();
+        assert!(
+            crate::image_clipboard::file_pixels(&app.library_copy_path(source.clone())).is_err()
+        );
+        assert!(source.is_file());
+    }
+
     #[test]
     fn import_autosaves_one_project_reopens_it_and_export_stays_out_of_recents() {
         let dir = tempfile::tempdir().unwrap();

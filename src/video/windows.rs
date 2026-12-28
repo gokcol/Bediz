@@ -24,7 +24,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use windows_audio::Audio;
+use windows_audio::{Audio, PollError};
 use windows_frames::{Frames, Target};
 use windows_media::{Apartment, Media, TICKS, Writer};
 
@@ -224,9 +224,10 @@ fn record(
     // A lost audio device must not discard the recording: the picture keeps
     // recording and the track continues with silence.
     let mut audio_error: Option<String> = None;
+    let mut audio_writer_failed = false;
     let opening = Instant::now();
     let mut space_checked = opening;
-    let note = loop {
+    let note = 'recording: loop {
         let frame_interval =
             Duration::from_nanos(plan.frame_rate.frame_time(1, 1_000_000_000) as u64);
         let poll_interval = if paused {
@@ -251,21 +252,23 @@ fn record(
                     && audio_error.is_none()
                     && let Err(error) = audio.pause()
                 {
+                    audio.disconnect();
                     audio_error = Some(error.to_string());
                 }
                 paused = true;
-                update(Status::Paused, String::new());
+                update(Status::Paused, audio_warning(&audio_error));
             }
             Ok(Command::Resume) if paused => {
                 if let Some(audio) = &mut audio
                     && audio_error.is_none()
                     && let Err(error) = audio.start(ticks(active))
                 {
+                    audio.disconnect();
                     audio_error = Some(error.to_string());
                 }
                 started = Some(Instant::now());
                 paused = false;
-                update(Status::Recording, String::new());
+                update(Status::Recording, audio_warning(&audio_error));
             }
             _ => {}
         }
@@ -312,7 +315,11 @@ fn record(
                 let first_frame = last_frame.map_or(0, |last| (last + 1).max(position - 2));
                 for frame in first_frame..=position {
                     if let Err(error) = writer.video(&pixels, frame) {
-                        if last_frame.is_some() || plan.frame_rate == FrameRate::DEFAULT {
+                        if last_frame.is_some() {
+                            log::warn!("Video encoder stopped: {error}");
+                            break 'recording "Video encoding stopped early".into();
+                        }
+                        if plan.frame_rate == FrameRate::DEFAULT {
                             return Err(format!("Could not encode a screen frame: {error}"));
                         }
                         drop(writer);
@@ -332,7 +339,7 @@ fn record(
                             .map_err(|e| format!("Could not start recording audio: {e}"))?;
                     }
                     started = Some(Instant::now());
-                    update(Status::Recording, String::new());
+                    update(Status::Recording, audio_warning(&audio_error));
                 }
             }
         }
@@ -342,12 +349,21 @@ fn record(
         if let Some(audio) = &mut audio
             && started.is_some()
         {
-            if audio_error.is_some() {
-                // Keep the track level with the picture so the writer never
-                // holds video back waiting for audio.
-                let _ = audio.silence_to(&writer, (ticks(elapsed) - TICKS / 5).max(0));
-            } else if let Err(error) = audio.poll(&writer, ticks(elapsed)) {
-                audio_error = Some(error.to_string());
+            match audio.poll(&writer, ticks(elapsed)) {
+                Ok(()) => {}
+                Err(PollError::Device(error)) => {
+                    audio.disconnect();
+                    audio_error = Some(error.to_string());
+                    update(Status::Recording, audio_warning(&audio_error));
+                }
+                Err(PollError::Encoder(error)) => {
+                    // The sink rejected audio. More writes to it (including
+                    // silence) can stall video. Finalize the usable part now.
+                    audio.disconnect();
+                    audio_writer_failed = true;
+                    audio_error = Some(error.to_string());
+                    break "Audio encoding stopped early".into();
+                }
             }
         }
     };
@@ -357,14 +373,11 @@ fn record(
     };
     update(Status::Saving, String::new());
     drop(frames);
-    if let Some(mut audio) = audio {
+    if let Some(mut audio) = audio
+        && !audio_writer_failed
+    {
         let end = plan.frame_rate.frame_time(last_frame + 1, TICKS);
-        let closed = if audio_error.is_some() {
-            audio.silence_to(&writer, end)
-        } else {
-            audio.finish(&writer, end)
-        };
-        if let Err(error) = closed {
+        if let Err(error) = audio.finish(&writer, end) {
             audio_error.get_or_insert(error.to_string());
         }
     }
@@ -375,6 +388,7 @@ fn record(
         log::warn!("Recording audio stopped: {error}");
     }
     let note = match audio_error {
+        Some(_) if audio_writer_failed => note,
         Some(_) if note.is_empty() => "Audio stopped during the recording".into(),
         Some(_) => format!("{note} · Audio stopped during the recording"),
         None => note,
@@ -387,6 +401,14 @@ fn record(
         format!("{note} · {fallback_note}")
     };
     Ok(Some(note))
+}
+
+fn audio_warning(error: &Option<String>) -> String {
+    if error.is_some() {
+        super::AUDIO_LOST.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 fn remove_unfinished_movie(movie: &Path) -> Result<(), String> {
