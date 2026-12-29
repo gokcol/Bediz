@@ -464,14 +464,8 @@ impl Selection {
             egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Output size")
         });
         let mut changed = false;
-        egui::Popup::menu(&button)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        crate::capture_panel::capture_menu(ui, &button, p)
             .width(270.)
-            .frame(
-                egui::Frame::popup(ui.style())
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1., p.border)),
-            )
             .show(|ui| {
                 ui.set_width(254.);
                 crate::capture_panel::menu_hint(
@@ -1201,52 +1195,48 @@ impl MyImageApp {
                                 selection.toolbar.grip(ui, bar_id, look.palette.ink);
                                 if mode != CaptureMode::Video {
                                     let mode_menu = ui.button("     ▾");
-                                    egui::Popup::menu(&mode_menu)
-                                        .close_behavior(
-                                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                                        )
-                                        .frame(
-                                            egui::Frame::popup(ui.style())
-                                                .fill(look.palette.surface)
-                                                .stroke(Stroke::new(1., look.palette.border)),
-                                        )
-                                        .width(254.)
-                                        .show(|ui| {
-                                            ui.set_width(238.);
-                                            crate::capture_panel::menu_hint(
+                                    crate::capture_panel::capture_menu(
+                                        ui,
+                                        &mode_menu,
+                                        look.palette,
+                                    )
+                                    .width(254.)
+                                    .show(|ui| {
+                                        ui.set_width(238.);
+                                        crate::capture_panel::menu_hint(
+                                            ui,
+                                            "Capture mode",
+                                            "Choose what to capture on your screen.",
+                                        );
+                                        for choice in CaptureMode::ALL
+                                            .into_iter()
+                                            .filter(|&choice| choice != CaptureMode::Video)
+                                        {
+                                            if crate::capture_panel::capture_menu_item(
                                                 ui,
-                                                "Capture mode",
-                                                "Choose what to capture on your screen.",
-                                            );
-                                            for choice in CaptureMode::ALL
-                                                .into_iter()
-                                                .filter(|&choice| choice != CaptureMode::Video)
+                                                choice.label(),
+                                                choice == mode,
+                                                look.palette,
+                                                |painter, at, ink| {
+                                                    crate::capture_panel::mode_icon(
+                                                        painter,
+                                                        choice,
+                                                        Rect::from_center_size(
+                                                            at,
+                                                            Vec2::splat(15.),
+                                                        ),
+                                                        ink,
+                                                    )
+                                                },
+                                            )
+                                            .hover_hint(choice.hint())
+                                            .clicked()
                                             {
-                                                if crate::capture_panel::capture_menu_item(
-                                                    ui,
-                                                    choice.label(),
-                                                    choice == mode,
-                                                    look.palette,
-                                                    |painter, at, ink| {
-                                                        crate::capture_panel::mode_icon(
-                                                            painter,
-                                                            choice,
-                                                            Rect::from_center_size(
-                                                                at,
-                                                                Vec2::splat(15.),
-                                                            ),
-                                                            ink,
-                                                        )
-                                                    },
-                                                )
-                                                .hover_hint(choice.hint())
-                                                .clicked()
-                                                {
-                                                    mode = choice;
-                                                    ui.close();
-                                                }
+                                                mode = choice;
+                                                ui.close();
                                             }
-                                        });
+                                        }
+                                    });
                                     mode_menu.widget_info(|| {
                                         egui::WidgetInfo::labeled(
                                             egui::WidgetType::ComboBox,
@@ -5766,6 +5756,80 @@ mod tests {
             screen,
             vec![egui::Event::PointerMoved(at), pointer_button(at, false)],
         )
+    }
+
+    #[test]
+    fn capture_menu_text_follows_the_capture_theme_independently_of_the_editor() {
+        use crate::capture_panel::CaptureTheme;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.settings.capture_on_release = false;
+        for theme in CaptureTheme::ALL {
+            app.settings.capture_theme = theme;
+            let look = theme.look();
+            ctx.set_visuals(if look.dark {
+                egui::Visuals::light()
+            } else {
+                egui::Visuals::dark()
+            });
+            ctx.style_mut(|style| style.animation_time = 0.);
+            let mut screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            screen.drag.start = Some(Pos2::new(70., 50.));
+            screen.drag.end = Some(Pos2::new(550., 370.));
+            for (button, title, hint) in [
+                (
+                    "Shape",
+                    "Selection shape",
+                    "Choose the outline of this region.",
+                ),
+                (
+                    "Capture mode: Region",
+                    "Capture mode",
+                    "Choose what to capture on your screen.",
+                ),
+                (
+                    "Output size",
+                    "Output size",
+                    "Resize the image without cropping it.",
+                ),
+                (
+                    "Destination: Editor",
+                    "After capture",
+                    "Choose where to send your capture.",
+                ),
+            ] {
+                click_overlay_control(&mut app, &ctx, &mut screen, button);
+                let (_, output) = overlay_output(&mut app, &ctx, &mut screen, vec![]);
+                let color = |label: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.job.text == label => {
+                                let c = t.galley.job.sections[0].format.color;
+                                Some(t.override_text_color.unwrap_or(
+                                    if c == Color32::PLACEHOLDER {
+                                        t.fallback_color
+                                    } else {
+                                        c
+                                    },
+                                ))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("Missing {label} in {theme:?}"))
+                };
+                assert_eq!(color(title), look.palette.ink, "{theme:?} {title}");
+                assert_eq!(
+                    color(hint),
+                    look.palette.muted.lerp_to_gamma(look.palette.ink, 0.2),
+                    "{theme:?} {hint}"
+                );
+                assert_ne!(ctx.style().visuals.dark_mode, look.dark);
+                egui::Popup::close_all(&ctx);
+            }
+        }
     }
 
     #[test]

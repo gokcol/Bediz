@@ -197,33 +197,58 @@ fn trash(path: &Path) -> Result<(), String> {
     })
 }
 #[cfg(target_os = "windows")]
+fn shell_path(path: &Path) -> windows::core::HSTRING {
+    use std::os::windows::ffi::OsStrExt;
+    // Recents may still contain YYYY/MM/DD from earlier builds. Adapt just
+    // the separators for the Shell, preserving the original UTF-16 filename.
+    let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+    for unit in &mut name {
+        if *unit == u16::from(b'/') {
+            *unit = u16::from(b'\\');
+        }
+    }
+    windows::core::HSTRING::from_wide(&name)
+}
+
+#[cfg(target_os = "windows")]
+fn recycle_flags() -> windows::Win32::UI::Shell::FILEOPERATION_FLAGS {
+    use windows::Win32::UI::Shell::*;
+    // One file per operation. FOFX_EARLYFAILURE requires FOF_NOERRORUI.
+    // Keep the system warning if a volume cannot recycle this file.
+    FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING
+}
+
+#[cfg(target_os = "windows")]
 fn trash(path: &Path) -> Result<(), String> {
-    use windows::{
-        Win32::{System::Com::*, UI::Shell::*},
-        core::HSTRING,
-    };
+    use windows::Win32::{System::Com::*, UI::Shell::*};
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
-            .map_err(|e| e.to_string())?;
-        let result = (|| -> windows::core::Result<()> {
-            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-            op.SetOperationFlags(
-                FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE | FOF_WANTNUKEWARNING,
-            )?;
-            let item: IShellItem =
-                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
-            op.DeleteItem(&item, None)?;
-            op.PerformOperations()?;
-            if op.GetAnyOperationsAborted()?.as_bool() || path.exists() {
-                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
-                    0x800704c7u32 as i32,
-                )));
+            .map_err(|e| format!("Cannot initialize Windows file operations: {e}"))?;
+        let result = (|| {
+            let op: IFileOperation =
+                CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("Cannot start a Recycle Bin operation: {e}"))?;
+            op.SetOperationFlags(recycle_flags())
+                .map_err(|e| format!("Cannot set Recycle Bin options: {e}"))?;
+            let item: IShellItem = SHCreateItemFromParsingName(&shell_path(path), None)
+                .map_err(|e| format!("Windows cannot resolve this file path: {e}"))?;
+            op.DeleteItem(&item, None)
+                .map_err(|e| format!("Cannot queue the file for recycling: {e}"))?;
+            op.PerformOperations()
+                .map_err(|e| format!("Cannot move the file to the Recycle Bin: {e}"))?;
+            if op
+                .GetAnyOperationsAborted()
+                .map_err(|e| format!("Cannot verify the Recycle Bin operation: {e}"))?
+                .as_bool()
+                || !is_missing(path)
+            {
+                return Err("The move to the Recycle Bin was canceled or incomplete.".to_owned());
             }
             Ok(())
         })();
         CoUninitialize();
-        result.map_err(|e| e.to_string())
+        result
     }
 }
 pub fn open_folder(path: &Path) -> Result<(), String> {
@@ -284,6 +309,62 @@ mod tests {
         assert_eq!(std::fs::read(present).unwrap(), b"keep");
     }
     use super::*;
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn recycle_bin_uses_native_paths_and_valid_options() {
+        use windows::Win32::UI::Shell::*;
+        let mixed =
+            Path::new(r"C:\Users\Çağrı Ö.\Pictures\MyImage\2026/10/30\135230-104490100.myimage");
+        let native = r"C:\Users\Çağrı Ö.\Pictures\MyImage\2026\10\30\135230-104490100.myimage";
+        assert_eq!(shell_path(mixed).to_os_string(), native);
+        assert_eq!(shell_path(Path::new(native)).to_os_string(), native);
+        let flags = recycle_flags();
+        assert!(flags.contains(FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING | FOF_ALLOWUNDO));
+        assert!(!flags.contains(FOFX_EARLYFAILURE) || flags.contains(FOF_NOERRORUI));
+        assert!(!flags.contains(FOF_NOCONFIRMATION));
+    }
+
+    fn check_dated_capture_undo(recycle: impl FnOnce(Vec<PathBuf>) -> Outcome) {
+        use chrono::TimeZone;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Çağrı Ö.").join("MyImage");
+        let at = chrono::Local
+            .with_ymd_and_hms(2026, 10, 30, 13, 52, 30)
+            .unwrap();
+        let image = std::sync::Arc::new(image::RgbaImage::new(4, 3));
+        let fresh = crate::project_store::capture(image.clone(), &root, at).unwrap();
+        let folder = root.join("2026").join("10").join("30");
+        assert_eq!(fresh.parent().unwrap().as_os_str(), folder.as_os_str());
+        // Simulate an old Recents entry which still has forward slashes.
+        let previous = root.join("2026/10/30").join("previous.myimage");
+        fs::copy(&fresh, &previous).unwrap();
+        let neighbor = folder.join("previous.png");
+        fs::write(&neighbor, b"export").unwrap();
+        let result = recycle(vec![previous.clone(), fresh.clone()]);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.removed.len(), 2);
+        assert!(is_missing(&previous) && is_missing(&fresh));
+        assert_eq!(fs::read(&neighbor).unwrap(), b"export");
+        let restored = result.undo_trash.unwrap().restore();
+        assert!(restored.errors.is_empty(), "{:?}", restored.errors);
+        for path in [previous, fresh] {
+            assert_eq!(crate::document::load_project(&path).unwrap().image, image);
+        }
+    }
+
+    #[test]
+    fn undo_restores_both_legacy_and_new_dated_captures() {
+        let bin = tempfile::tempdir().unwrap();
+        check_dated_capture_undo(|paths| trash_for_test(paths, bin.path()));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "moves two temporary test captures into the Windows Recycle Bin"]
+    fn windows_recycle_bin_and_undo_dated_captures() {
+        check_dated_capture_undo(|paths| run_with_undo(Operation::Trash(paths)));
+    }
+
     #[test]
     fn duplicate_and_rename_preserve_bytes_extension_and_existing_files() {
         let d = tempfile::tempdir().unwrap();

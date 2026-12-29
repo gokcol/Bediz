@@ -1399,7 +1399,10 @@ impl MyImageApp {
                 }
                 DesktopEvent::CapturePanel => self.toggle_capture_launcher(ctx),
                 DesktopEvent::Help => self.open_help(ctx),
-                DesktopEvent::About | DesktopEvent::WhatsNew | DesktopEvent::CheckUpdates => {
+                DesktopEvent::Settings
+                | DesktopEvent::About
+                | DesktopEvent::WhatsNew
+                | DesktopEvent::CheckUpdates => {
                     self.open_information_from_menu(ctx, event);
                 }
                 DesktopEvent::Reopen
@@ -2828,7 +2831,13 @@ impl MyImageApp {
                                 "App menu",
                             )
                         });
-                        menu.0.hover_hint("App menu");
+                        let badge = self.updates.notification(&self.settings.updates).is_some();
+                        if badge || self.updates.pending_notes {
+                            let palette = appearance::palette(ctx);
+                            let center = menu.0.rect.right_top() + Vec2::new(-4., 4.);
+                            ui.painter().circle(center, 5., palette.accent, Stroke::new(1.5, palette.surface));
+                        }
+                        menu.0.hover_hint(if badge { "App menu · Update available" } else if self.updates.pending_notes { "App menu · What's New" } else { "App menu" });
                         if let Some(warning) = &self.recovery.warning {
                             ui.colored_label(appearance::palette(ui.ctx()).ginger, "Autosave needs attention").hover_hint(warning);
                         } else if self.recovery.writing {

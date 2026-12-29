@@ -1,32 +1,65 @@
 {
   "version": "5.2.0",
-  "build": 283,
-  "store_version": "5.2.3.0",
-  "changes": [
-    "Panorama keeps the previous capture if Restart fails. Choose Resume to retry or Finish to complete the current panorama.",
-    "Albums check for changes again before removing an entry. After a drive disconnects, refresh Albums and re-enable the destination. Bediz saves captures separately until you confirm.",
-    "Copy in Library uses the linked project so saved annotations and privacy covers stay in the image.",
-    "The Shapes button keeps the same icon when you choose Ellipse or any other shape. Properties still shows which shape you’re drawing.",
-    "Hover cards in Library and Albums open faster, stay steady as you move over an item, and remain visible when you cross a small gap between thumbnails.",
-    "Pinch to resize thumbnails in Library or an album’s Browse by date view. The Library slider now hides its pixel label as soon as you release it.",
-    "Hover over a thumbnail in Library or Albums to see dimensions and file size side by side. The new card gives the original and modified times their own rows when available.",
-    "Filter your Library by All files, Images, Videos, Step Captures or Favorites. Double-click a Step Recorder walkthrough to review its steps.",
-    "Thumbnail rows in Library and Albums now fill the available width. The last row stays aligned with the rows above it.",
-    "Choose Framed days, Slim bands or Date rail in Settings → Library. Click a date to fold its captures or use the checkbox to select the day. Drag the Library slider to resize thumbnails.",
-    "Bediz checks for changes to an album before replacing it. If another app updated it during a save, reopen the album to see the newer version.",
-    "Library searches reuse the current sort order and calendar. Hold Shift and use the arrow keys to extend a selection in large galleries.",
-    "Any display prepares monitors in parallel. If one becomes unavailable, you can still select a working display. A specific display choice stays fixed.",
-    "Long scroll captures reuse image data and assemble the finished picture in the background. The original resolution and fixed edges are preserved.",
-    "Bediz checks the 128 MB editable video project limit before applying an edit. If a change is too large, your previous timeline remains intact."
-  ],
-  "macos": [
-    "Clicking Bediz in the Dock returns you to your current view and keeps your selection and scroll position.",
-    "Saving album details and adding captures on APFS reuse unchanged parts of the album.",
-    "If the presenter camera stops sending frames, Bediz warns you and continues recording the screen. The camera returns when frames resume."
-  ],
-  "windows": [
-    "Bediz checks the Windows HEIF codec before offering export and can save an album while another reader has it open.",
-    "If recording loses its audio source, the controls warn you immediately while video continues. Bediz tries to save the recorded portion if encoding stops.",
-    "Choose Quick Preview to check ten seconds around the playhead in a longer video. Full Preview and Export MP4 still include the entire edit."
+  "build": 284,
+  "store_version": "5.2.4.0",
+  "changes": {
+    "new": [
+      "Copy your version and build in About Bediz. Expand earlier releases here, even when you’re offline."
+    ],
+    "improved": [
+      "Read What’s New separately from updates. A small dot on the Calico icon signals news without interrupting your work."
+    ],
+    "fixed": [
+      "Capture menus keep their headings and hints readable across light and dark themes."
+    ]
+  },
+  "macos": {
+    "new": ["Open Settings from the Bediz menu or press ⌘, from the workspace."]
+  },
+  "windows": {
+    "improved": ["Direct downloads now check GitHub for updates. Store installations continue to use Microsoft Store."],
+    "fixed": ["Move to Trash handles older and newly saved projects in dated folders."]
+  },
+  "history": [
+    {
+      "version": "5.2.0",
+      "build": 283,
+      "changes": {
+        "improved": ["Albums check for changes before removing an entry. Reconnect a drive and refresh Albums to re-enable a destination."],
+        "fixed": ["Panorama keeps the last capture if Restart fails. Library copies include saved annotations and privacy covers."]
+      },
+      "macos": {
+        "fixed": ["The presenter camera can return after a temporary interruption without stopping screen recording."]
+      },
+      "windows": {
+        "fixed": ["Bediz checks for the HEIF codec before offering export and warns you if recording loses its audio source."]
+      }
+    },
+    {
+      "version": "5.2.0",
+      "build": 282,
+      "changes": {
+        "fixed": ["The Shapes button keeps its icon when you select a different shape. Properties shows the selected shape."]
+      }
+    },
+    {
+      "version": "5.2.0",
+      "build": 281,
+      "changes": {
+        "new": ["Pinch to resize thumbnails in Library and Albums."],
+        "improved": ["Hover cards show dimensions, file size and dates together and stay steady between thumbnails."]
+      }
+    },
+    {
+      "version": "5.2.0",
+      "build": 277,
+      "changes": {
+        "new": ["Filter Library by file type or Favorites. Choose a layout for day groups and resize thumbnails with a slider."],
+        "improved": ["Large libraries reuse search results and long scroll captures finish in the background."]
+      },
+      "macos": {
+        "fixed": ["Returning from the Dock keeps your current view, selection and scroll position."]
+      }
+    }
   ]
 }

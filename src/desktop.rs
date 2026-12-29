@@ -32,6 +32,7 @@ const SHOW_ID: &str = "myimage.show";
 const CAPTURE_SETTINGS_ID: &str = "myimage.capture-settings";
 const LIBRARY_ID: &str = "myimage.library";
 const QUIT_ID: &str = "myimage.quit";
+const SETTINGS_ID: &str = "myimage.settings";
 const ABOUT_ID: &str = "myimage.about";
 const HELP_ID: &str = "myimage.help";
 const WHATS_NEW_ID: &str = "myimage.whats-new";
@@ -49,6 +50,7 @@ pub enum DesktopEvent {
     Reopen,
     CaptureSettings,
     Library,
+    Settings,
     About,
     Help,
     WhatsNew,
@@ -133,6 +135,7 @@ fn menu_action(id: &str) -> Option<DesktopEvent> {
         CAPTURE_SETTINGS_ID => Some(DesktopEvent::CaptureSettings),
         LIBRARY_ID => Some(DesktopEvent::Library),
         QUIT_ID => Some(DesktopEvent::Quit),
+        SETTINGS_ID => Some(DesktopEvent::Settings),
         ABOUT_ID => Some(DesktopEvent::About),
         HELP_ID => Some(DesktopEvent::Help),
         WHATS_NEW_ID => Some(DesktopEvent::WhatsNew),
@@ -721,6 +724,7 @@ mod tests {
         assert_eq!(menu_action(LIBRARY_ID), Some(DesktopEvent::Library));
         assert_eq!(menu_action(SHOW_ID), Some(DesktopEvent::Show));
         assert_eq!(menu_action(QUIT_ID), Some(DesktopEvent::Quit));
+        assert_eq!(menu_action(SETTINGS_ID), Some(DesktopEvent::Settings));
         assert_eq!(menu_action(ABOUT_ID), Some(DesktopEvent::About));
         assert_eq!(menu_action(WHATS_NEW_ID), Some(DesktopEvent::WhatsNew));
         assert_eq!(menu_action(HELP_ID), Some(DesktopEvent::Help));

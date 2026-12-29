@@ -469,6 +469,7 @@ fn frame_rate_ui(ui: &mut egui::Ui, fps: &mut f64, look: &CaptureLook) -> bool {
         let edit_id = ui.id().with("custom-recording-frame-rate");
         let reset_edit = |ui: &egui::Ui| ui.data_mut(|data| data.remove::<String>(edit_id));
         egui::ComboBox::from_id_salt("recording-frame-rate")
+            .popup_style(crate::capture_panel::popup_style(ui))
             .selected_text(rate.label())
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
@@ -524,6 +525,7 @@ pub(crate) fn preferences_ui(
     ui.horizontal(|ui| {
         heading(ui, look, Icon::Video, "Resolution");
         egui::ComboBox::from_id_salt("recording-quality")
+            .popup_style(crate::capture_panel::popup_style(ui))
             .selected_text(prefs.quality.label())
             .show_ui(ui, |ui| {
                 ui.set_min_width(124.);
@@ -568,6 +570,7 @@ pub(crate) fn preferences_ui(
         ui.horizontal_wrapped(|ui| {
             ui.label("Sample rate");
             egui::ComboBox::from_id_salt("recording-audio-sample-rate")
+                .popup_style(crate::capture_panel::popup_style(ui))
                 .selected_text(prefs.audio_sample_rate.label())
                 .show_ui(ui, |ui| {
                     for sample_rate in AudioSampleRate::ALL {
@@ -583,6 +586,7 @@ pub(crate) fn preferences_ui(
                 format!("{} kbps", quality.rate(prefs.audio_sample_rate) / 1_000)
             };
             egui::ComboBox::from_id_salt("recording-audio-quality")
+                .popup_style(crate::capture_panel::popup_style(ui))
                 .selected_text(label(prefs.audio_quality))
                 .show_ui(ui, |ui| {
                     for quality in AudioQuality::ALL {

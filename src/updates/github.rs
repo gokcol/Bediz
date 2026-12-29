@@ -42,7 +42,14 @@ struct Asset {
     size: u64,
 }
 
-fn evaluate(json: &str, installed: &str, architecture: &str) -> Result<Outcome, String> {
+pub(super) const ENDPOINT: &str = "https://api.github.com/repos/gokcol/Bediz/releases/latest";
+
+pub(super) fn evaluate(
+    json: &str,
+    installed: &str,
+    os: &str,
+    architecture: &str,
+) -> Result<Outcome, String> {
     let release: Release = serde_json::from_str(json)
         .map_err(|_| "GitHub returned an unreadable release. Try again later.")?;
     let latest = Version::parse(&release.tag_name)
@@ -54,22 +61,40 @@ fn evaluate(json: &str, installed: &str, architecture: &str) -> Result<Outcome, 
     if latest <= installed {
         return Ok(Outcome::Current);
     }
-    let arch = match architecture {
-        "aarch64" => "arm64",
-        "x86_64" => "x86_64",
-        _ => return Err("No Mac download is available for this processor.".into()),
+    let tag = &release.tag_name;
+    let version = &tag[1..];
+    let asset = |filename: String| {
+        let url = format!("{}/download/{tag}/{filename}", super::RELEASES_URL);
+        release
+            .assets
+            .iter()
+            .any(|a| {
+                a.name == filename
+                    && a.browser_download_url == url
+                    && a.state == "uploaded"
+                    && a.size > 0
+            })
+            .then_some(url)
     };
-    let filename = format!("MyImage-{}-macos-{arch}.dmg", &release.tag_name[1..]);
-    let url = format!(
-        "https://github.com/gokcol/Bediz/releases/download/{}/{filename}",
-        release.tag_name
-    );
-    // Remote text is plain text; only an exact repository/asset URL can become an action.
-    if !release.assets.iter().any(|a| {
-        a.name == filename && a.browser_download_url == url && a.state == "uploaded" && a.size > 0
-    }) {
-        return Err("The latest release does not yet include a compatible Mac download. Check the release page later.".into());
+    // Only exact repository assets count. Let Windows users choose between
+    // the installer and portable archive on the verified release page.
+    let url = match (os, architecture) {
+        ("macos", "aarch64" | "x86_64") => {
+            let arch = if architecture == "aarch64" {
+                "arm64"
+            } else {
+                "x86_64"
+            };
+            ["Bediz", "MyImage"]
+                .into_iter()
+                .find_map(|name| asset(format!("{name}-{version}-macos-{arch}.dmg")))
+        }
+        ("windows", "x86_64") => asset(format!("Bediz-{version}-Setup.exe"))
+            .or_else(|| asset(format!("Bediz-{version}-windows-x64.zip")))
+            .map(|_| format!("{}/tag/{tag}", super::RELEASES_URL)),
+        _ => None,
     }
+    .ok_or("No compatible download is available yet. Check the release page later.")?;
     Ok(Outcome::Available {
         id: release.tag_name.clone(),
         title: format!(
@@ -98,8 +123,8 @@ pub(super) fn check() -> Result<Outcome, String> {
             .build(),
     );
     let response = agent
-        .get("https://api.github.com/repos/gokcol/Bediz/releases/latest")
-        .header("User-Agent", "MyImage-update-check")
+        .get(ENDPOINT)
+        .header("User-Agent", "Bediz-update-check")
         .header("Accept", "application/vnd.github+json")
         .call();
     let mut response = match response {
@@ -118,7 +143,12 @@ pub(super) fn check() -> Result<Outcome, String> {
         .limit(256 * 1024)
         .read_to_string()
         .map_err(|_| "Couldn't read the GitHub response. Try again later.")?;
-    evaluate(&json, &super::release_id(), std::env::consts::ARCH)
+    evaluate(
+        &json,
+        &super::release_id(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
 }
 
 #[cfg(test)]
@@ -145,26 +175,51 @@ mod tests {
     fn stable_release_must_have_exact_compatible_repository_asset() {
         let mut r = release("v2.2.2-build101");
         assert!(matches!(
-            evaluate(&r.to_string(), "v2.2.1-build100", "aarch64"),
+            evaluate(&r.to_string(), "v2.2.1-build100", "macos", "aarch64"),
             Ok(Outcome::Available { .. })
         ));
         assert!(matches!(
-            evaluate(&r.to_string(), "v2.2.2-build101", "aarch64"),
+            evaluate(&r.to_string(), "v2.2.2-build101", "macos", "aarch64"),
             Ok(Outcome::Current)
         ));
         assert!(matches!(
-            evaluate(&r.to_string(), "v2.2.3-build102", "aarch64"),
+            evaluate(&r.to_string(), "v2.2.3-build102", "macos", "aarch64"),
             Ok(Outcome::Current)
         ));
-        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "x86_64").is_err());
+        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "macos", "x86_64").is_err());
         r["prerelease"] = true.into();
-        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "aarch64").is_err());
+        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "macos", "aarch64").is_err());
         r["prerelease"] = false.into();
         r["assets"][0]["browser_download_url"] = "https://example.com/app.dmg".into();
-        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "aarch64").is_err());
+        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "macos", "aarch64").is_err());
         r["assets"] = serde_json::json!([]);
-        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "aarch64").is_err());
-        assert!(evaluate("not JSON", "v2.2.1-build100", "aarch64").is_err());
+        assert!(evaluate(&r.to_string(), "v2.2.1-build100", "macos", "aarch64").is_err());
+        assert!(evaluate("not JSON", "v2.2.1-build100", "macos", "aarch64").is_err());
+    }
+
+    #[test]
+    fn windows_checks_bediz_assets_and_links_only_to_the_official_tag() {
+        let mut r = release("v5.2.0-build284");
+        let check = |r: &serde_json::Value| {
+            evaluate(&r.to_string(), "v5.2.0-build283", "windows", "x86_64")
+        };
+        assert!(check(&r).is_err());
+        for name in [
+            "Bediz-5.2.0-build284-Setup.exe",
+            "Bediz-5.2.0-build284-windows-x64.zip",
+        ] {
+            r["assets"][0]["name"] = name.into();
+            r["assets"][0]["browser_download_url"] = format!(
+                "{}/download/v5.2.0-build284/{name}",
+                super::super::RELEASES_URL
+            )
+            .into();
+            assert!(
+                matches!(check(&r), Ok(Outcome::Available {url,..}) if url == "https://github.com/gokcol/Bediz/releases/tag/v5.2.0-build284")
+            );
+            r["assets"][0]["browser_download_url"] = "https://example.com/install.exe".into();
+            assert!(check(&r).is_err());
+        }
     }
 
     #[cfg(target_os = "macos")]

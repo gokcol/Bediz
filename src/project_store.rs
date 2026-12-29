@@ -48,7 +48,7 @@ pub fn capture(
             annotations: vec![],
             geometry: Default::default(),
         },
-        &root.join(at.format("%Y/%m/%d").to_string()),
+        &library::capture_folder(root, at.date_naive()),
         &at.format("%H%M%S-%f").to_string(),
     )
 }

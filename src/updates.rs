@@ -5,18 +5,75 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(all(not(mac_app_store), any(target_os = "macos", test)))]
+#[cfg(not(mac_app_store))]
 #[path = "updates/github.rs"]
 mod github;
 #[cfg(target_os = "windows")]
 #[path = "updates/windows.rs"]
 mod windows;
 
-pub const CHECK_LABEL: &str = if cfg!(mac_app_store) {
-    "Open App Store"
-} else {
-    "Check for Updates"
-};
+/// Menu labels, review links and the background worker use the same edition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Each executable ships only a subset of the editions.
+pub enum Edition {
+    Direct,
+    MicrosoftStore,
+    MacAppStore,
+}
+
+impl Edition {
+    pub fn current() -> Self {
+        #[cfg(mac_app_store)]
+        {
+            Self::MacAppStore
+        }
+        #[cfg(all(target_os = "macos", not(mac_app_store)))]
+        {
+            Self::Direct
+        }
+        #[cfg(target_os = "windows")]
+        {
+            static EDITION: std::sync::OnceLock<Edition> = std::sync::OnceLock::new();
+            *EDITION.get_or_init(windows::edition)
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "Direct download",
+            Self::MicrosoftStore => "Microsoft Store edition",
+            Self::MacAppStore => "Mac App Store edition",
+        }
+    }
+    pub fn check_label(self) -> &'static str {
+        if self == Self::MacAppStore {
+            "Open Mac App Store"
+        } else {
+            "Check for Updates…"
+        }
+    }
+    pub fn check_detail(self) -> &'static str {
+        match self {
+            Self::Direct => "Check GitHub releases",
+            Self::MicrosoftStore => "Check through Microsoft Store",
+            Self::MacAppStore => "Updates are managed by the App Store",
+        }
+    }
+    pub fn review_label(self) -> &'static str {
+        match self {
+            Self::Direct => "Star on GitHub",
+            Self::MicrosoftStore => "Rate on Microsoft Store",
+            Self::MacAppStore => "Rate on the Mac App Store",
+        }
+    }
+    pub fn review_detail(self) -> &'static str {
+        if self == Self::Direct {
+            "Open the project page"
+        } else {
+            "Share your experience"
+        }
+    }
+}
 pub const RELEASES_URL: &str = "https://github.com/gokcol/Bediz/releases";
 pub const STORE_URL: &str = "https://apps.microsoft.com/detail/9PL3HWB23J38";
 /// The Mac App Store listing. One source for the update link and the review link.
@@ -24,16 +81,47 @@ pub const MAC_APP_STORE_ID: &str = "6850075148";
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DAY: u64 = 24 * 60 * 60;
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Highlights {
+    pub new: Vec<String>,
+    pub improved: Vec<String>,
+    pub fixed: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
-pub struct ReleaseNotes {
+pub struct Release {
     pub version: String,
     pub build: u32,
-    // Package metadata is checked against the MSIX manifest by the release tests.
+    pub changes: Highlights,
+    #[serde(default)]
+    pub macos: Highlights,
+    #[serde(default)]
+    pub windows: Highlights,
+}
+
+impl Release {
+    pub fn sections(&self) -> [(&'static str, &[String], &[String]); 3] {
+        let platform = if cfg!(target_os = "macos") {
+            &self.macos
+        } else {
+            &self.windows
+        };
+        [
+            ("New", &self.changes.new, &platform.new),
+            ("Improved", &self.changes.improved, &platform.improved),
+            ("Fixed", &self.changes.fixed, &platform.fixed),
+        ]
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReleaseNotes {
+    #[serde(flatten)]
+    pub installed: Release,
     #[cfg_attr(not(test), allow(dead_code))]
     pub store_version: String,
-    pub changes: Vec<String>,
-    pub macos: Vec<String>,
-    pub windows: Vec<String>,
+    pub history: Vec<Release>,
 }
 
 pub fn notes() -> &'static ReleaseNotes {
@@ -45,7 +133,11 @@ pub fn notes() -> &'static ReleaseNotes {
 }
 
 pub fn release_id() -> String {
-    format!("v{}-build{}", notes().version, notes().build)
+    format!(
+        "v{}-build{}",
+        notes().installed.version,
+        notes().installed.build
+    )
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -103,7 +195,7 @@ pub struct State {
     timed_out: bool,
     pub pending_notes: bool,
     pub manual_request: bool,
-    pub reveal_status: bool,
+    pub showing_status: bool,
 }
 
 impl State {
@@ -195,10 +287,10 @@ mod tests {
 
     #[test]
     fn release_metadata_matches_both_packages() {
-        let n = notes();
+        let n = &notes().installed;
         assert_eq!(n.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(
-            n.store_version,
+            notes().store_version,
             include_str!("../packaging/windows/msix/version.txt").trim()
         );
         let plist = include_str!("../packaging/macos/Info.plist");
@@ -218,7 +310,42 @@ mod tests {
                 .0;
             assert_eq!(value, expected);
         }
-        assert!(!n.changes.is_empty() && !n.macos.is_empty() && !n.windows.is_empty());
+        assert!(!notes().history.is_empty());
+        let mut last = u32::MAX;
+        for release in std::iter::once(n).chain(&notes().history) {
+            assert!(release.build < last);
+            last = release.build;
+            assert!(
+                release
+                    .sections()
+                    .iter()
+                    .any(|(_, shared, platform)| !shared.is_empty() || !platform.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn review_and_update_destinations_match_the_edition() {
+        for (edition, service, action) in [
+            (Edition::Direct, "GitHub", "Star on GitHub"),
+            (
+                Edition::MicrosoftStore,
+                "Microsoft Store",
+                "Rate on Microsoft Store",
+            ),
+            (
+                Edition::MacAppStore,
+                "App Store",
+                "Rate on the Mac App Store",
+            ),
+        ] {
+            assert_eq!(edition.review_label(), action);
+            assert!(edition.check_detail().contains(service));
+            assert_eq!(
+                edition.check_label() == "Open Mac App Store",
+                edition == Edition::MacAppStore
+            );
+        }
     }
 
     #[test]

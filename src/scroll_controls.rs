@@ -381,6 +381,7 @@ pub(super) fn setup(
                     ui.spacing_mut().item_spacing.y = 4.;
                     ui.small("Direction");
                     let dir = egui::ComboBox::from_id_salt("scroll-direction")
+                        .popup_style(crate::capture_panel::popup_style(ui))
                         .width(ui.available_width())
                         .selected_text(name)
                         .show_ui(ui, |ui| {
@@ -510,6 +511,7 @@ fn speed_menu(ui: &mut egui::Ui, speed: &mut ScrollSpeed, panorama: bool) {
     ui.spacing_mut().item_spacing.y = 4.;
     ui.small("Speed");
     let menu = egui::ComboBox::from_id_salt(("scroll-speed", panorama))
+        .popup_style(crate::capture_panel::popup_style(ui))
         .width(ui.available_width())
         .selected_text(speed.label())
         .show_ui(ui, |ui| {

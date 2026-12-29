@@ -214,11 +214,7 @@ impl MyImageApp {
             FontId::proportional(21.),
             Color32::WHITE,
         );
-        let build = include_str!("../packaging/macos/Info.plist")
-            .split_once("<key>CFBundleVersion</key>")
-            .and_then(|(_, value)| value.split_once("<string>"))
-            .and_then(|(_, value)| value.split_once("</string>"))
-            .map_or("development", |(value, _)| value);
+        let build = crate::updates::notes().installed.build;
         ui.painter().text(
             header.min + Vec2::new(70., 36.),
             Align2::LEFT_TOP,
@@ -251,25 +247,32 @@ impl MyImageApp {
                     ui.close();
                 }
                 self.recovery_menu(ui);
-                if row(ui, "Help & tutorials", Icon::List, can_open && self.can_open_information(), "F1").clicked() {
-                    self.open_help(ctx);
-                    ui.close();
-                }
-                if row(ui, &format!("About {}", crate::branding::NAME), Icon::Info, can_open, "›").clicked() {
-                    self.about_open = true;
+                if row(ui, "Storage folder", Icon::Open, can_open, "›").clicked() {
+                    self.file_dialog = Some(file_browser::FileDialog::Storage);
                     ui.close();
                 }
                 if row(ui, "Quick start & shortcuts", Icon::Info, can_open, "›").clicked() {
                     self.guide_open = true;
                     ui.close();
                 }
-                if row(ui, "What's new & updates", Icon::Refresh, can_open, "›").clicked() {
-                    self.finish_edit();
-                    self.updates.open = true;
+                ui.separator();
+                let info = can_open && self.can_open_information();
+                if row(ui, "Help & tutorials", Icon::List, info, "F1").clicked() {
+                    self.open_help(ctx);
                     ui.close();
                 }
-                if row(ui, "Storage folder", Icon::Open, can_open, "›").clicked() {
-                    self.file_dialog = Some(file_browser::FileDialog::Storage);
+                if row(ui, "What's New", Icon::Effects, info, if self.updates.pending_notes { "New" } else { "›" }).clicked() {
+                    self.open_information_from_menu(ctx, DesktopEvent::WhatsNew);
+                    ui.close();
+                }
+                let update = self.updates.notification(&self.settings.updates).is_some();
+                if row(ui, crate::updates::Edition::current().check_label(), Icon::Refresh, info, if update { "Available" } else { "›" }).clicked() {
+                    self.open_information_from_menu(ctx, DesktopEvent::CheckUpdates);
+                    ui.close();
+                }
+                ui.separator();
+                if row(ui, &format!("About {}", crate::branding::NAME), Icon::Info, info, "›").clicked() {
+                    self.open_information_from_menu(ctx, DesktopEvent::About);
                     ui.close();
                 }
                 ui.add_space(6.);

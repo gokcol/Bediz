@@ -119,6 +119,7 @@ pub fn apply_look(ui: &mut egui::Ui, look: &CaptureLook) {
     v.window_fill = p.paper;
     v.panel_fill = p.paper;
     v.window_stroke = Stroke::new(1., p.border);
+    v.widgets.noninteractive.bg_stroke = v.window_stroke;
     v.extreme_bg_color = p.navy;
     v.selection.bg_fill = p.accent;
     v.selection.stroke = Stroke::new(1., Color32::WHITE);
@@ -135,6 +136,30 @@ pub fn apply_look(ui: &mut egui::Ui, look: &CaptureLook) {
         widget.corner_radius = egui::CornerRadius::same(8);
         widget.expansion = 0.;
     }
+}
+
+/// Popups start in a separate egui area, outside the capture toolbar's theme.
+pub(crate) fn popup_style(ui: &egui::Ui) -> egui::style::StyleModifier {
+    let visuals = ui.visuals().clone();
+    egui::style::StyleModifier::new(move |style| {
+        style.visuals = visuals.clone();
+        egui::containers::menu::menu_style(style);
+    })
+}
+
+pub(crate) fn capture_menu(
+    ui: &egui::Ui,
+    button: &egui::Response,
+    palette: appearance::Palette,
+) -> egui::Popup<'static> {
+    egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .style(popup_style(ui))
+        .frame(
+            egui::Frame::popup(ui.style())
+                .fill(palette.surface)
+                .stroke(Stroke::new(1., palette.border)),
+        )
 }
 
 pub fn display_label(index: usize, display: &DisplayInfo) -> String {
@@ -215,7 +240,7 @@ pub fn output_size_picker(ui: &mut egui::Ui, size: &mut crate::capture_size::Out
     let mut changed = false;
     egui::ComboBox::from_id_salt("capture-output-size")
         .selected_text(format!("Output: {}", size.label())).width(142.)
-        .popup_style(egui::style::StyleModifier::new({ let visuals = ui.visuals().clone(); move |style: &mut egui::Style| style.visuals = visuals.clone() }))
+        .popup_style(popup_style(ui))
         .show_ui(ui, |ui| {
             for choice in crate::capture_size::OutputSize::ALL { changed |= ui.selectable_value(size, choice, choice.label()).changed(); }
         }).response.hover_hint("Resize the finished image before saving or copying. Percentages apply to width and height. Selection stays at full resolution.");
@@ -252,7 +277,11 @@ pub(crate) fn menu_hint(ui: &mut egui::Ui, title: &str, hint: &str) {
         ui.spacing_mut().item_spacing.y = 3.;
         ui.add_space(3.);
         ui.label(egui::RichText::new(title).strong().size(14.));
-        ui.add(egui::Label::new(egui::RichText::new(hint).weak().size(12.)).wrap());
+        let hint_color = ui
+            .visuals()
+            .weak_text_color()
+            .lerp_to_gamma(ui.visuals().text_color(), 0.2);
+        ui.add(egui::Label::new(egui::RichText::new(hint).color(hint_color).size(12.)).wrap());
         ui.separator();
     });
 }
@@ -319,19 +348,9 @@ pub(crate) fn destination_picker(
         ink,
         Stroke::NONE,
     ));
-    let visuals = ui.visuals().clone();
     let popup_width = width.max(238.);
     let mut picked = None;
-    egui::Popup::menu(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(
-            egui::Frame::popup(ui.style())
-                .fill(palette.surface)
-                .stroke(Stroke::new(1., palette.border)),
-        )
-        .style(egui::style::StyleModifier::new(move |style| {
-            style.visuals = visuals.clone()
-        }))
+    capture_menu(ui, &response, palette)
         .width(popup_width)
         .show(|ui| {
             ui.set_width(popup_width);

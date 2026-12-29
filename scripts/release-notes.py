@@ -13,9 +13,14 @@ print(f"{name} {notes['version']} — build {notes['build']}")
 if args.channel == "store":
     print(f"Microsoft Store package: {notes['store_version']}")
 print()
-for line in notes["changes"]:
-    print(f"- {line}")
-for platform in (("macos", "windows") if args.channel == "github" else ("windows",)):
-    for line in notes[platform]:
-        print(f"- {line}")
+platforms = ("macos", "windows") if args.channel == "github" else ("windows",)
+for group in ("new", "improved", "fixed"):
+    entries = list(notes["changes"].get(group, []))
+    for platform in platforms:
+        prefix = {"macos": "Mac — ", "windows": "Windows — "}[platform] if args.channel == "github" else ""
+        entries.extend(prefix + line for line in notes[platform].get(group, []))
+    if entries:
+        print(group.title())
+        for line in entries:
+            print(f"- {line}")
 print("\nSupport: orhan.gokcol@hotmail.com")

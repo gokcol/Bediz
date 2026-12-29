@@ -273,13 +273,7 @@ fn restore_project(
     root: &Path,
     today: chrono::NaiveDate,
 ) -> Result<PathBuf, String> {
-    let folder = root.join(
-        entry
-            .capture_date()
-            .unwrap_or(today)
-            .format("%Y/%m/%d")
-            .to_string(),
-    );
+    let folder = crate::library::capture_folder(root, entry.capture_date().unwrap_or(today));
     let mut file = stage_project(reader, entry, &folder)?;
     let stem = file_stem(&entry.title, "Restored capture");
     let base = folder.join("Capture.myimage");

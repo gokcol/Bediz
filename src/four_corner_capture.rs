@@ -90,6 +90,7 @@ impl FourCorners {
             )
             .hover_hint("Four-corner alignment");
         egui::Popup::menu(&button)
+            .style(crate::capture_panel::popup_style(ui))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(270.)
             .show(|ui| {

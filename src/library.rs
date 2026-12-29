@@ -514,6 +514,13 @@ pub(crate) fn entry_kind(path: &Path) -> Option<EntryKind> {
     }
 }
 
+pub(crate) fn capture_folder(root: &Path, date: NaiveDate) -> PathBuf {
+    // The Windows Shell needs native separators even inside the date portion.
+    root.join(date.format("%Y").to_string())
+        .join(date.format("%m").to_string())
+        .join(date.format("%d").to_string())
+}
+
 pub(crate) fn capture_date(root: &Path, path: &Path) -> Option<NaiveDate> {
     let mut components = path.strip_prefix(root).ok()?.components();
     fn number(component: Component<'_>, length: usize) -> Option<u32> {

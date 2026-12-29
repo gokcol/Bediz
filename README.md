@@ -6,6 +6,12 @@ Capture screenshots, record video, and annotate images or paused video frames on
 
 [Get Bediz from Microsoft Store](https://apps.microsoft.com/detail/9PL3HWB23J38). Record a display or up to four windows in one MP4, then play it back and annotate individual frames in Bediz.
 
+## About and updates
+
+Open the Calico app menu or the **Bediz** menu on Mac. **About Bediz** lets you copy your version and build, see your edition and open its feedback page. **What’s New** includes recent versions offline. **Check for Updates…** uses GitHub for direct downloads on Mac and Windows, including portable copies, and Microsoft Store for Store installations on Windows. The Mac App Store edition offers **Open Mac App Store**. Optional daily checks are off by default. An indicator in the Calico menu shows new notes or an available update.
+
+See the [shared desktop app standard](docs/APP-EXPERIENCE-STANDARD.md) for the six apps.
+
 ## New in Bediz 5.2
 
 - **Library and Albums.** Filter by file type, resize thumbnails with the slider and choose how to group captures by day. Cards show dimensions and file size together. Hover over a thumbnail to see the original and modified times when available.
@@ -140,21 +146,11 @@ The macOS top **MyImage** menu now opens the same centered **About MyImage** dia
 
 ## New in 2.2.3 · build 102
 
-About and What’s New include optional links to star Bediz on GitHub and review it on the platform store. Windows opens the Microsoft Store review form, with a web listing fallback. On Mac, set `BEDIZ_MAC_APP_STORE_ID` to the numeric App Store Connect Apple ID when building for a published listing. Leave it unset before publication to hide the Mac App Store link. No review prompt interrupts capture or editing.
-
-About also includes separate What’s New and Check for Updates buttons and support links. The check button uses Microsoft Store on Windows or GitHub on Mac. The dialog stays within smaller windows.
+Build 102 added optional feedback links in About and What’s New.
 
 ## New in 2.2.2 · build 101
 
-**App menu → What's new & updates** shows bundled notes offline and once after an
-upgrade. Mac builds check the latest stable GitHub release, including its build
-number and a matching Mac download. Store-installed Windows builds ask Microsoft
-Store about updates available to that installation. Installer and sideloaded
-Windows copies offer a Store link without claiming Store update eligibility.
-
-Manual checks run in the background. Optional daily checks are off by default;
-available updates appear as a dismissible notice. Downloads/installations remain
-explicit actions in the browser or Store. A failed check never means “up to date.”
+Build 101 introduced bundled release notes and optional background checks.
 
 `release-notes.json` is the source for bundled notes and release copy. Run
 `python3 scripts/release-notes.py github` or `python3 scripts/release-notes.py store`

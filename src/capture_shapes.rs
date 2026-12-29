@@ -94,14 +94,8 @@ impl ShapeDraft {
             palette.ink,
             16.,
         );
-        egui::Popup::menu(&button)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        crate::capture_panel::capture_menu(ui, &button, palette)
             .width(310.)
-            .frame(
-                egui::Frame::popup(ui.style())
-                    .fill(palette.surface)
-                    .stroke(Stroke::new(1., palette.border)),
-            )
             .show(|ui| {
                 ui.set_width(296.);
                 crate::capture_panel::menu_hint(

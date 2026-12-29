@@ -619,13 +619,10 @@ fn launcher_content(
     );
     display_ui.spacing_mut().combo_width = FIELD_W;
     let name = crate::capture_panel::selected_display_label(settings, displays);
-    let popup_visuals = display_ui.visuals().clone();
     egui::ComboBox::from_id_salt("launcher-display")
         .selected_text(egui::RichText::new(name).size(12.))
         .width(FIELD_W)
-        .popup_style(egui::style::StyleModifier::new(move |style| {
-            style.visuals = popup_visuals.clone()
-        }))
+        .popup_style(crate::capture_panel::popup_style(&display_ui))
         .show_ui(&mut display_ui, |ui| {
             changed |= crate::capture_panel::display_choices(ui, settings, displays);
         })

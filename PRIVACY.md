@@ -125,19 +125,19 @@ folders you use are governed by those services and your settings.
 
 ## Update checks
 
-What's new & updates displays bundled release notes without a network request.
-Manual update checks on macOS contact GitHub's public release API. GitHub receives
+What's New displays bundled release notes without a network request.
+Direct downloads on macOS and Windows check GitHub's public release API. GitHub receives
 ordinary connection information such as your IP address and the app's update-check
 user agent. Store-installed Windows copies query Microsoft Store services using
 their package identity. Images, project contents, recognized text and file paths
 are not sent with these checks. Optional daily background checks are off by default.
-You can enable or disable them in What's new & updates. Check times, the last
+You can enable or disable them in Check for Updates. Check times, the last
 viewed release and dismissed update notices are stored locally.
 
 The Mac App Store edition contains no update check; updates arrive through the
 App Store.
 
-Update buttons open a GitHub Mac download in your browser, the Microsoft Store
+Update buttons open a GitHub download or release page in your browser, the Microsoft Store
 listing or the Mac App Store listing. Bediz does not automatically download or install an update itself.
 
 ## External links

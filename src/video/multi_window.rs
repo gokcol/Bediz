@@ -348,6 +348,7 @@ impl WindowSetup {
                         .hover_hint("Crop the edges to fill this window’s tile");
                     ui.weak("Detail");
                     egui::ComboBox::from_id_salt("window-detail")
+                        .popup_style(crate::capture_panel::popup_style(ui))
                         .selected_text(source.detail.label())
                         .show_ui(ui, |ui| {
                             for detail in [Detail::Original, Detail::Medium, Detail::Low] {
