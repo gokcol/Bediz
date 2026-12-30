@@ -20,6 +20,9 @@ const MAX_PENDING: usize = 16;
 const MAX_TEXTURES: usize = 128;
 const MAX_TEXTURE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REPLIES_PER_FRAME: usize = 2;
+#[path = "library_organizer.rs"]
+mod organizer;
+pub(crate) use organizer::{Organizer, SmartAlbum};
 #[path = "library_actions.rs"]
 mod actions;
 #[path = "album_browser.rs"]
@@ -52,6 +55,7 @@ pub enum LibraryAction {
     Copy(PathBuf),
     Storage,
     Trash(Vec<PathBuf>),
+    ReviewTrash(PathBuf),
     MoveToAlbum(Vec<PathBuf>),
     Duplicate(Vec<PathBuf>),
     Rename(PathBuf),
@@ -317,10 +321,18 @@ impl BrowseIndex {
         collection: Collection,
         prefs: &library::BrowserPreferences,
     ) -> Self {
+        let today = chrono::Local::now().date_naive();
+        let rule = collection.rule(prefs);
         let mut order: Vec<_> = entries
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| collection.includes(e, prefs).then_some(i))
+            .filter_map(|(i, e)| {
+                rule.map_or_else(
+                    || collection.includes(e, prefs),
+                    |r| r.matches(e, prefs, today),
+                )
+                .then_some(i)
+            })
             .collect();
         library::sort_entries(entries, &mut order, prefs.sort, prefs.descending);
         // Stable grouping keeps the requested order inside each day.
@@ -386,6 +398,9 @@ impl BrowseIndex {
 }
 
 pub struct LibraryPanel {
+    pub(crate) organizer: Option<Organizer>,
+    smart_day: Option<NaiveDate>,
+    storage_usage: Option<organizer::Usage>,
     pub(crate) thumbnails: library::Thumbnails,
     album_index: Option<albums::AlbumIndex>,
     root: Option<PathBuf>,
@@ -441,6 +456,9 @@ impl Default for LibraryPanel {
     fn default() -> Self {
         Self {
             thumbnails: Default::default(),
+            organizer: None,
+            smart_day: None,
+            storage_usage: None,
             album_index: None,
             root: None,
             preferences: Default::default(),
@@ -957,6 +975,7 @@ impl LibraryPanel {
     // Only membership and favorite edits affect the sidebar totals.
     // Searching, sorting and scrolling all reuse them.
     fn collections_changed(&mut self) {
+        self.storage_usage = None;
         self.album_index = None;
         self.collection_counts = None;
         self.browse_index = None;
@@ -1270,6 +1289,14 @@ impl LibraryPanel {
     }
 
     fn update_filter(&mut self) {
+        if matches!(self.collection, Collection::Smart(_)) {
+            let day = chrono::Local::now().date_naive();
+            if self.smart_day != Some(day) {
+                self.smart_day = Some(day);
+                self.browse_index = None;
+                self.filter_dirty = true;
+            }
+        }
         if !self.filter_dirty {
             return;
         }

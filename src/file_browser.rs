@@ -183,6 +183,7 @@ impl MyImageApp {
         }
         self.albums.remap(&prepared);
         self.undo_trash = None;
+        self.deleted.clear();
         self.settings = next;
         self.library = LibraryPanel::with_preferences(self.settings.library.clone());
         if let Some(loader) = &self.image_loader {
@@ -211,6 +212,12 @@ impl MyImageApp {
                 self.file_dialog = Some(FileDialog::MoveToAlbum {
                     paths,
                     picker: MovePicker::default(),
+                });
+            }
+            LibraryAction::ReviewTrash(path) => {
+                self.file_dialog = Some(FileDialog::Trash {
+                    paths: vec![path],
+                    skip_confirmation: false,
                 });
             }
             LibraryAction::Trash(paths) => {
@@ -677,6 +684,7 @@ mod tests {
                 if app.view == View::Album {
                     egui::CentralPanel::default().show(ctx, |ui| app.workspace_ui(ui, ctx));
                 }
+                app.organizer_ui(ctx);
                 app.file_dialog_ui(ctx);
                 app.appearance_ui(ctx);
             },
@@ -1031,12 +1039,41 @@ mod tests {
     }
 
     #[test]
+    fn library_tools_support_cancel_without_file_changes() {
+        use crate::library_panel::Organizer;
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        app.view = View::Library;
+        app.guide_open = false;
+        app.library.organizer = Some(Organizer::Smart);
+        click(&mut app, &ctx, "New smart album");
+        assert!(matches!(app.library.organizer, Some(Organizer::Edit(_))));
+        click(&mut app, &ctx, "Cancel");
+        assert!(matches!(app.library.organizer, Some(Organizer::Smart)));
+        click(&mut app, &ctx, "Close");
+        for page in [Organizer::Storage, Organizer::Deleted] {
+            assert!(app.library.organizer.is_none());
+            app.library.organizer = Some(page);
+            click(&mut app, &ctx, "Done");
+        }
+        assert!(app.library.organizer.is_none() && app.file_dialog.is_none() && !app.busy);
+        assert!(app.settings.library.smart_albums.is_empty());
+    }
+
+    #[test]
     fn trash_checkbox_commits_only_on_confirm_and_settings_can_restore_the_prompt() {
         let dir = tempfile::tempdir().unwrap();
         // Missing paths exercise the worker without moving any real files to Trash.
         let missing = dir.path().join("already-removed.myimage");
         let ctx = egui::Context::default();
         let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(false)), true);
+        let saved_confirmation = app.settings.confirm_trash;
+        app.settings.confirm_trash = false;
+        app.library_action(&ctx, LibraryAction::ReviewTrash(missing.clone()));
+        assert!(
+            matches!(app.file_dialog.take(),Some(FileDialog::Trash{paths,skip_confirmation:false}) if paths == [missing.clone()])
+        );
+        app.settings.confirm_trash = saved_confirmation;
         app.library_action(&ctx, LibraryAction::Trash(vec![missing.clone()]));
         click(&mut app, &ctx, "Don’t ask again");
         assert!(app.settings.confirm_trash);

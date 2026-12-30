@@ -159,6 +159,32 @@ impl Stitcher {
         Ok(())
     }
 
+    pub(crate) fn review_positions(&self, transposed: bool) -> ([Vec<u32>; 2], super::FixedEdges) {
+        let mut marks = self.joins.clone();
+        if let Some((origin, _)) = self.strips.pieces.front() {
+            marks[0].extend(
+                self.strips
+                    .pieces
+                    .iter()
+                    .skip(1)
+                    .map(|(x, _)| (x - origin) as u32),
+            );
+        }
+        if transposed {
+            marks.swap(0, 1);
+        }
+        if let Some(edges) = self.grid_edges() {
+            return (marks, edges);
+        }
+        let edges = self.bands.as_ref().map(|b| b.edges).unwrap_or_default();
+        for x in &mut marks[0] {
+            *x += edges.left;
+        }
+        for y in &mut marks[1] {
+            *y += edges.top;
+        }
+        (marks, edges)
+    }
     pub(crate) fn finish(mut self, transposed: bool) -> Result<RgbaImage, String> {
         let bands = self.bands.take();
         if !self.strips.pieces.is_empty() {
@@ -233,6 +259,10 @@ mod tests {
                 }
             }
             let start = if left { x } else { 0 };
+            let ([joins, rows], _) = s.review_positions(false);
+            assert_eq!(joins.len(), 64);
+            assert!(rows.is_empty() && joins.windows(2).all(|w| w[0] < w[1]));
+            assert_eq!(joins[0], if left { 25 } else { WIDTH });
             let expected = RgbaImage::from_fn(extent, HEIGHT, |col, y| scene(start + col, y));
             assert!(s.finish(false).unwrap() == expected);
         }
@@ -301,6 +331,9 @@ mod tests {
             s.observe_window(transpose(&edges.crop(sample(y, 181))))
                 .unwrap();
         }
+        let ([cols, rows], _) = s.review_positions(true);
+        assert!(cols.is_empty());
+        assert_eq!(rows, [63, 223, 273]);
         assert!(s.finish(true).unwrap() == sample(0, 331));
     }
 }

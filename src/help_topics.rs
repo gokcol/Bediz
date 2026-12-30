@@ -156,6 +156,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 },
             ),
             step(
+                "Correct a repeated strip",
+                "Turn on Review joins before saving in Scroll Capture. After Done, choose Rows or Columns. Select a join with Previous or Next, or click the image to inspect it. Set Remove in pixels, check After and choose Trim strip. Use Undo trim to retry. Save trimmed applies all trims. Keep original skips them. Missing content needs a fresh capture.",
+            ),
+            step(
                 "Keep the result",
                 "Review the preview and click Done. If Bediz only collected the initial view, choose Resume to keep scrolling or Keep visible area to save the current result.",
             ),
@@ -295,7 +299,7 @@ pub(super) const LESSONS: &[Lesson] = &[
     Lesson {
         chapter: Capture,
         title: "Record a walkthrough",
-        overview: "Step Recorder turns primary clicks on one display into editable screenshots.",
+        overview: "Build an editable walkthrough from clicks or choose each screenshot yourself.",
         steps: &[
             step(
                 "Set up",
@@ -303,7 +307,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Walk through the task",
-                "Click once per step. Wait for the count to advance. Pause and Resume from the floating bar or with your capture shortcut. Rapid clicks may be skipped.",
+                "Choose On click for numbered markers. In Manual, only Add step takes a screenshot. Add step works in either mode and leaves the image unmarked. Use a short delay to let menus open. Wait for the step count before continuing. Pause cancels a pending delay.",
             ),
             step(
                 "Finish and review",
@@ -457,6 +461,14 @@ pub(super) const LESSONS: &[Lesson] = &[
             step(
                 "Recolor a connected area",
                 "Choose Fill, pick a color, then click the area. Adjust the edge controls to include similar nearby colors or get a smoother boundary.",
+            ),
+            step(
+                "Remove a background",
+                if cfg!(target_os = "macos") {
+                    "Choose Fill → Keep subject to separate subjects from a photo on your Mac. For flat backgrounds, use Match edges and adjust Tolerance. To limit the change, select an area first. Run either method again on the selected fill to refine it. Export as PNG to keep transparency."
+                } else {
+                    "Choose Fill → Match edges to remove background colors connected to the border. To limit the change, select an area first. Adjust Tolerance and click Match edges again to refine the selected fill. Export as PNG to keep transparency."
+                },
             ),
             step(
                 "Crop or resize the composition",
@@ -636,6 +648,10 @@ pub(super) const LESSONS: &[Lesson] = &[
                 "Mark the range start and end, then choose Cut, Copy, or Delete range. To move or repeat a range, move the playhead and use Paste range at playhead. Use Split at playhead to make two clips.",
             ),
             step(
+                "Share just one section",
+                "Mark the start and end. Open the three dots for Range and clip actions. Export marked range creates a separate movie. You can also keep or repeat the range or move the selected clip earlier or later.",
+            ),
+            step(
                 "Insert a designed page or a freeze frame",
                 "Use Add page to place a page at the beginning, at the playhead, after a clip, or at the end. Pick a design, enter text or add an image, then set its duration. Use Freeze frame to hold the current video image for a set time.",
             ),
@@ -662,6 +678,10 @@ pub(super) const LESSONS: &[Lesson] = &[
             step(
                 "Trim or split",
                 "Use Trim start to playhead or Trim end to playhead to shorten that clip. Use Split at an interior point to make two clips.",
+            ),
+            step(
+                "Export a section",
+                "Use Range → Mark start and Mark end at two playhead positions. Export marked range creates a separate MP4. You can also export the selected clip, keep only the range or undo a clip edit.",
             ),
             step(
                 "Remove an unwanted section",
@@ -794,6 +814,10 @@ pub(super) const LESSONS: &[Lesson] = &[
         overview: "Find a capture, check it at a larger size, and recover files you just moved to Trash.",
         steps: &[
             step(
+                "Create a Smart album",
+                "Choose Smart albums in Library or Albums, then New smart album. Give it a name and combine rules such as favorite videos from the last 30 days. Save and view opens the matching Library files. Edit rules to change the results. Removing rules leaves all files in place.",
+            ),
+            step(
                 "Filter the Library",
                 "Under Collections, choose All files, Images, Videos, Step Captures or Favorites. Images includes editable projects. Each Step Recorder walkthrough counts as one item. Choose a capture date or search to narrow the results.",
             ),
@@ -811,7 +835,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Recover a deleted file",
-                "After moving files to Trash, click Undo delete in the status bar within 20 seconds. In Library you can also press Command+Z on Mac or Ctrl+Z on Windows. If the original filename is in use, move the other file aside and retry.",
+                "After moving files to Trash, click Undo delete in the status bar within 20 seconds. In Library you can also press Command+Z on Mac or Ctrl+Z on Windows. After that, open Library → Recently deleted to restore an earlier batch during this session. Bediz retains up to 50 earlier files in complete batches. If the filename is in use, move the other file aside and retry.",
             ),
         ],
         tip: Some(
@@ -897,7 +921,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             step(
                 "Check the current folder",
-                "Open the calico App menu → Storage folder or Library → Storage. Use the reveal action to see the current location in Finder or File Explorer.",
+                "Open Library → Storage to review totals by type and the largest indexed files. Review a file, reveal it or choose Move to Trash and confirm. Choose Storage folder to change where you save new work.",
             ),
             step(
                 "Choose a new storage folder",

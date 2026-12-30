@@ -30,6 +30,8 @@ mod frame_annotation;
 mod help_ui;
 #[path = "screen_text.rs"]
 mod screen_text;
+#[path = "scroll_review.rs"]
+mod scroll_review;
 #[path = "step_recorder.rs"]
 mod step_recorder;
 #[path = "updates_ui.rs"]
@@ -103,6 +105,7 @@ enum WorkEvent {
         Result<bool, String>,
         bool,
     ),
+    ScrollReview(Result<Box<scroll_review::Review>, String>),
     CaptureFinished(Result<CaptureOutput, String>),
     #[cfg(test)]
     Opened(PathBuf, bool, Result<Document, String>),
@@ -268,6 +271,7 @@ pub struct MyImageApp {
     capture_copy_retry: Option<CaptureOutput>,
     captures_awaiting_save: VecDeque<CaptureOutput>,
     selection: Option<SelectionSession>,
+    scroll_review: Option<Box<scroll_review::Review>>,
     scroll_session: Option<ScrollSession>,
     recording: Option<video_session::Recording>,
     frame_reference: Option<frame_annotation::Reference>,
@@ -299,6 +303,7 @@ pub struct MyImageApp {
     library: LibraryPanel,
     image_loader: Option<crate::image_loading::Loader>,
     remaining_recents_after_trash: Option<std::collections::VecDeque<PathBuf>>,
+    deleted: Vec<trash_history::Undo>,
     undo_trash: Option<trash_history::Undo>,
     create_panel: crate::templates::CreatePanel,
     albums: album_workspace::State,
@@ -450,6 +455,7 @@ impl MyImageApp {
             capture_copy_retry: None,
             captures_awaiting_save: VecDeque::new(),
             selection: None,
+            scroll_review: None,
             scroll_session: None,
             recording: None,
             frame_reference: None,
@@ -481,6 +487,7 @@ impl MyImageApp {
             library,
             image_loader: None,
             remaining_recents_after_trash: None,
+            deleted: Vec::new(),
             undo_trash: None,
             create_panel: Default::default(),
             albums: Default::default(),
@@ -716,11 +723,16 @@ impl MyImageApp {
     }
 
     fn begin_capture(&mut self, ctx: &egui::Context) {
+        if self.scroll_review.is_some() {
+            self.show(ctx);
+            return;
+        }
         if self.steps.active() {
             self.steps.pause();
             ctx.request_repaint();
             return;
         }
+        self.library.organizer = None;
         self.steps.setup = false;
         self.commands.open = false;
         if self.discovery.open {
@@ -1772,6 +1784,19 @@ impl MyImageApp {
                         self.request_quit(ctx);
                     }
                 }
+                WorkEvent::ScrollReview(result) => {
+                    self.busy = false;
+                    match result {
+                        Ok(review) => {
+                            self.scroll_review = Some(review);
+                            self.status = "Review the joins before saving".into();
+                        }
+                        Err(error) => {
+                            self.finish_capture_output(ctx, Err(error));
+                        }
+                    }
+                    self.restore_window(ctx, false);
+                }
                 WorkEvent::CaptureFinished(output) => self.finish_capture_output(ctx, output),
                 WorkEvent::Album(event) => self.album_event(ctx, event),
                 WorkEvent::MissingOpen(path) => {
@@ -1960,6 +1985,11 @@ impl MyImageApp {
     }
 
     fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.scroll_review.is_some() {
+            self.show(ctx);
+            self.status = "Finish reviewing your scroll capture before quitting.".into();
+            return;
+        }
         if self.steps.active() {
             self.steps.quit_when_done = true;
             self.steps.stop();
@@ -2489,7 +2519,9 @@ impl MyImageApp {
     }
 
     fn workspace_unobscured(&self) -> bool {
-        !self.discovery.open
+        self.scroll_review.is_none()
+            && self.library.organizer.is_none()
+            && !self.discovery.open
             && !self.commands.open
             && !self.steps.setup
             && !self.steps.active()
@@ -3121,6 +3153,7 @@ impl MyImageApp {
         self.workspace_panels(ctx);
         self.commands_ui(ctx);
         self.discovery_ui(ctx);
+        self.scroll_review_ui(ctx);
         self.step_setup_ui(ctx);
         self.album_move_shortcut(ctx);
         if let Some(document) = &self.document {
@@ -3143,6 +3176,7 @@ impl MyImageApp {
                 }
             }
         }
+        self.organizer_ui(ctx);
         self.file_dialog_ui(ctx);
         self.recovery_ui(ctx);
         self.about_ui(ctx, frame);

@@ -15,13 +15,32 @@ Run `cargo test --locked --workspace --all-targets` on Mac and Windows. The regu
 Run the heavier benchmarks separately on an idle machine. Use the same profile and drive to compare two builds.
 
 ```sh
-cargo test --locked --bin myimage -- --ignored --nocapture --test-threads=1 benchmark_album_metadata_save benchmark_large_scroll
+cargo test --locked --bin myimage -- --ignored --nocapture --test-threads=1 benchmark_album_metadata_save benchmark_large_scroll benchmark_smart_album_storage measure_thumbnail_reuse
 cargo test --locked --bin myimage -- --nocapture --test-threads=1 large_library_reuses_order
+cargo test --locked --bin myimage -- --ignored --nocapture --test-threads=1 measure_opening_pipeline measure_strip_prefetch measure_library_frame_cost
 ```
+
+The Smart Album workload combines type, age and filename filters on 50,000 entries. It checks exact membership, storage ranking and index reuse across 1,000 updates. The thumbnail workload generates a 3,200 × 2,000 project and compares its first lookup with 20 cached reads. Record the build profile and avoid comparing debug and release timings.
+
+On Mac run `cargo test --locked --bin myimage -- --ignored calico_foreground_uses_on_device_vision` with access to Apple Vision. The fixture uses bundled artwork. The regular suite also checks transparent fills, retained pixels, delayed steps, restoring two deletion batches out of order, storage confirmation, empty or missing rules, two-axis seam corrections and excerpts spanning video cuts.
 
 The album benchmark compares a full archive rewrite to changing the title on a 256-capture album. On APFS the temporary copy can share original blocks. Other volumes may need space for another full album. No extra copy is retained on success.
 
 The scroll benchmark begins after overlap detection. It adds 30 strips and checks the 12,000 × 2,000 result. The strip byte count excludes the viewport, final output, allocator overhead and GPU memory. The Library timer includes seven cached filters and excludes initial indexing, thumbnail loading and drawing.
+
+### Bediz 6.0 local measurements
+
+This Apple Silicon run used synthetic files and the Cargo test profile. Other builds were active, especially during the redraw test. Use the figures to choose which operations to profile again on an idle machine. They do not set speed targets for the installed app.
+
+| Workload | Observation |
+|---|---|
+| 50,000 indexed files | Smart Album query 10.0 ms, storage breakdown and ranking 3.4 ms, seven cached searches 53.1 ms total |
+| 10,000 projects and 100 favorites | Library redraw 28.5 ms with recount, 12.8 ms with cached counts |
+| 256 captures, 39.5 MB album | Title update 18.3 ms, full rewrite 134.6 ms |
+| 3,200 × 2,000 project | First thumbnail 1.95 s, cached average 9.2 ms over 20 reads |
+| 30 extra strips at 320 pixels each | Growth 527 ms, assembly 468 ms, 96 MB of retained strip pixels |
+
+First-time image processing and recounts take much longer than warm browsing. Measure those separately when changing the cache. Real capture latency, operating system graphics allocations and video synchronization require the desktop checks below.
 
 ## Desktop checks
 

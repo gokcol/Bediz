@@ -21,6 +21,10 @@ impl TrashUndo {
         self.0.push(file);
     }
 
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&Path, u64)> {
+        self.0.iter().map(|item| (item.path.as_path(), item.bytes))
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }

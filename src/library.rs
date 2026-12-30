@@ -195,6 +195,7 @@ pub struct BrowserPreferences {
     pub layout: LibraryLayout,
     pub day_style: DayStyle,
     pub tile_size: TileSize,
+    pub smart_albums: Vec<crate::library_panel::SmartAlbum>,
     pub favorites: std::collections::BTreeSet<PathBuf>,
     pub hidden_recents: std::collections::BTreeSet<PathBuf>,
 }
@@ -208,6 +209,7 @@ impl Default for BrowserPreferences {
             layout: LibraryLayout::default(),
             day_style: DayStyle::default(),
             tile_size: TileSize::Medium,
+            smart_albums: Vec::new(),
             favorites: Default::default(),
             hidden_recents: Default::default(),
         }

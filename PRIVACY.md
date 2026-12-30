@@ -9,8 +9,10 @@ editions. Where an edition differs, the difference is stated.
 ## Step Recorder and search
 
 Step Recorder starts only when you choose a display and start recording.
-It samples the primary mouse button and pointer location. Each recorded click
-saves the entire selected display and editable markers in a local album.
+On click mode samples the primary mouse button and pointer location. Each
+recorded click saves the entire selected display and editable markers in a
+local album. In Manual mode only Add step captures a screenshot. An optional
+delay can capture what appears after the click. Pause cancels a pending delay.
 It does not log keystrokes. Screenshots can include messages, notifications
 and anything typed on screen. Pause before showing private content. Done
 ends the session and keeps saved steps in the Albums folder.
@@ -73,6 +75,14 @@ selected window.
 
 ## On-device processing
 
+Background removal processes your image locally. Keep subject uses Apple
+Vision on Mac. Match edges uses the colors around the selected area.
+The project retains the underlying pixels, so someone with the editable
+project can remove the mask. Export a flattened image to share the result.
+
+Smart album rules, including any filename terms, are saved in local preferences.
+Storage totals use local Library information.
+
 Bediz processes screen captures, images, editable projects, SVG stamps and
 signature artwork on your computer. Screen content can contain personal or
 confidential information. You choose what to capture, open, copy, save or export.
@@ -95,6 +105,13 @@ The SVG stamp designer copies a prompt for you to use with an AI service of your
 choice; Bediz does not send that prompt or your images to an AI service itself.
 
 ## Local files and recovery
+
+For Recently deleted, Bediz can keep read handles for the current Undo batch
+and up to 50 previous files from this session. The handles can keep file data
+on disk even after you empty the system Trash. Clear history, change the
+storage folder or quit Bediz to release them. Restoration copies data back
+to its original location and leaves any system Trash copy in place.
+Bediz does not scan the system Trash.
 
 Bediz stores preferences, recent paths, favorites, custom stamps, signature
 artwork and presets locally. Autosave stores separate recovery copies of

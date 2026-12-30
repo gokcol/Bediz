@@ -150,6 +150,13 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
             ("Open Video Project…", #selector(openProjectDialog)),
             ("Save Video Project…", #selector(saveProjectDialog)),
         ])
+        let edits = menuButton("Range and clip actions", "ellipsis.circle", choices: [
+            ("Export marked range…", #selector(exportRange)),
+            ("Keep only marked range", #selector(keepRange)),
+            ("Repeat marked range", #selector(repeatRange)),
+            ("Move clip earlier", #selector(moveEarlier)),
+            ("Move clip later", #selector(moveLater)),
+        ])
         let pages = menuButton("Add page", "rectangle.badge.plus", text: true, choices: [
             ("At beginning…", #selector(pageAtStart)),
             ("At playhead…", #selector(pageAtPlayhead)),
@@ -193,7 +200,7 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
             VideoEditUI.button("Copy range", "doc.on.doc", self, #selector(copyRange)),
             pasteButton,
             VideoEditUI.button("Delete range", "trash", self, #selector(deleteRange)),
-            VideoEditUI.gap(), clips, settingsButton, pages,
+            edits, VideoEditUI.gap(), clips, settingsButton, pages,
             artButton, annotations, editArtButton, deleteArtButton,
         ], spacing: 5)
         let content = VideoEditUI.column([header, strip, timeRow, rangeRow], spacing: 6)
@@ -491,6 +498,31 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         show(bytes == nil ? VideoTime.format(next.length)
                           : reference.layer == nil ? "Frame annotations added." : "Frame annotations updated.")
         return .accepted
+    }
+
+    @objc private func keepRange() {
+        guard let range, let next = project?.excerpt(range) else { return show("Set a range start and end first.") }
+        guard commit(next, at: 0) == nil else { return }
+        markIn.stringValue = VideoTime.format(0)
+        markOut.stringValue = VideoTime.format(next.length)
+        updateRange()
+    }
+
+    @objc private func repeatRange() {
+        guard var next = project, let range else { return show("Set a range start and end first.") }
+        guard next.repeatRange(range) else { return show("This repeat would exceed the timeline limit.") }
+        guard commit(next, at: range.upperBound) == nil else { return }
+        markIn.stringValue = VideoTime.format(range.upperBound)
+        markOut.stringValue = VideoTime.format(range.upperBound + range.upperBound - range.lowerBound)
+        updateRange()
+    }
+
+    @objc private func moveEarlier() { moveSelected(by: -1) }
+    @objc private func moveLater() { moveSelected(by: 1) }
+    private func moveSelected(by delta: Int) {
+        guard var next = project, let index = displayedClip, next.moveClip(index, by: delta)
+        else { return show("The clip is already at that end of the timeline.") }
+        commit(next, at: next.entries()[index + delta].offset)
     }
 
     @objc private func cutRange() { removeRange(copy: true) }
@@ -839,22 +871,33 @@ final class VideoTimelineEditor: NSObject, NSTextFieldDelegate {
         }
     }
 
+    @objc private func exportRange() {
+        guard let range, let part = project?.excerpt(range)
+        else { return show("Set a range start and end first.") }
+        export(part, label: "Excerpt")
+    }
+
     @objc private func exportMovie() {
+        guard let project else { return }
+        export(project, label: "Edited")
+    }
+
+    private func export(_ project: VideoEditProject, label: String) {
         guard let media, let window = view.window, window.attachedSheet == nil, !exporting else { return }
         let settings = VideoExportPanel(source: media.size, hasAudio: !media.audio.isEmpty,
-                                        hasSubtitles: project?.hasSubtitles == true, previous: lastExport)
+                                        hasSubtitles: project.hasSubtitles, previous: lastExport)
         settings.show(in: window) { [weak self] options in
             guard let options else { return }
-            self?.chooseExportDestination(options)
+            self?.chooseExportDestination(options, project: project, label: label)
         }
     }
 
-    private func chooseExportDestination(_ options: VideoExportOptions) {
-        guard let project, let media else { return }
+    private func chooseExportDestination(_ options: VideoExportOptions, project: VideoEditProject, label: String) {
+        guard let media else { return }
         let dialog = NSSavePanel()
         let suffix = options.container.suffix
         dialog.allowedContentTypes = [options.container.contentType]
-        dialog.nameFieldStringValue = (file ?? project.source).deletingPathExtension().lastPathComponent + " — Edited." + suffix
+        dialog.nameFieldStringValue = (file ?? project.source).deletingPathExtension().lastPathComponent + " — " + label + "." + suffix
         guard dialog.runModal() == .OK, let destination = dialog.url else { return }
         guard destination.pathExtension.lowercased() == suffix else {
             return show("Use the .\(suffix) extension for this export.")

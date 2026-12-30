@@ -8,6 +8,9 @@ pub(super) struct Timeline {
     file: Option<PathBuf>,
     changed: bool,
     clip: usize,
+    mark_in: Option<i64>,
+    mark_out: Option<i64>,
+    cuts: Vec<Vec<Clip>>,
     layer: Option<usize>,
     frame_request: Option<u64>,
     next_reference: u64,
@@ -26,6 +29,7 @@ enum RenderKind {
     Quick,
     Full,
     Export,
+    Excerpt(i64, i64),
 }
 
 struct Render {
@@ -49,6 +53,9 @@ enum Action {
     Trim(Clip),
     Split,
     RemoveClip,
+    KeepRange(i64, i64),
+    ExportRange(i64, i64),
+    UndoCut,
     Save,
     QuickPreview,
     Preview,
@@ -224,7 +231,7 @@ impl MyImageApp {
                         match render.kind {
                             RenderKind::Quick => "Rendering quick preview…",
                             RenderKind::Full => "Rendering preview…",
-                            RenderKind::Export => "Exporting MP4…",
+                            RenderKind::Export | RenderKind::Excerpt(..) => "Exporting MP4…",
                         },
                     ));
                     if appearance::icon_button(ui, "Cancel render", Icon::Close).clicked() {
@@ -306,6 +313,63 @@ impl MyImageApp {
                 {
                     action = Some(Action::RemoveClip);
                 }
+                ui.menu_button("Range", |ui| {
+                    let edited = source.map(|p| project.output_time(p));
+                    let mark = |v: Option<i64>| v.map(time).unwrap_or_else(|| "—".to_owned());
+                    ui.label(format!(
+                        "{} → {}",
+                        mark(timeline.mark_in),
+                        mark(timeline.mark_out)
+                    ));
+                    for (name, slot) in [
+                        ("Mark start", &mut timeline.mark_in),
+                        ("Mark end", &mut timeline.mark_out),
+                    ] {
+                        if ui
+                            .add_enabled(edited.is_some(), egui::Button::new(name))
+                            .clicked()
+                        {
+                            *slot = edited;
+                            ui.close();
+                        }
+                    }
+                    let range = timeline
+                        .mark_in
+                        .zip(timeline.mark_out)
+                        .filter(|&(a, b)| a < b && b <= project.length());
+                    ui.separator();
+                    if ui
+                        .add_enabled(range.is_some(), egui::Button::new("Export marked range…"))
+                        .clicked()
+                        && let Some((a, b)) = range
+                    {
+                        action = Some(Action::ExportRange(a, b));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(range.is_some(), egui::Button::new("Keep only marked range"))
+                        .clicked()
+                        && let Some((a, b)) = range
+                    {
+                        action = Some(Action::KeepRange(a, b));
+                        ui.close();
+                    }
+                    if ui.button("Export selected clip…").clicked() {
+                        let start = project.output_time(clip.start);
+                        action = Some(Action::ExportRange(start, start + clip.duration()));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            !timeline.cuts.is_empty(),
+                            egui::Button::new("Undo clip edit"),
+                        )
+                        .clicked()
+                    {
+                        action = Some(Action::UndoCut);
+                        ui.close();
+                    }
+                });
                 let selected = timeline.layer.and_then(|index| {
                     project
                         .layers
@@ -421,13 +485,26 @@ impl MyImageApp {
             Action::QuickPreview => self.start_windows_video_render(ctx, time, RenderKind::Quick),
             Action::Preview => self.start_windows_video_render(ctx, time, RenderKind::Full),
             Action::Export => self.start_windows_video_render(ctx, time, RenderKind::Export),
+            Action::ExportRange(a, b) => {
+                self.start_windows_video_render(ctx, time, RenderKind::Excerpt(a, b))
+            }
             Action::Source => self.return_to_windows_source(time),
             action => {
                 let timeline = &mut self.windows_timeline;
                 let Some(project) = &mut timeline.project else {
                     return;
                 };
+                let previous = project.clips.clone();
                 let changed = project.try_edit(timeline.file.as_deref(), |project| match action {
+                    Action::KeepRange(a, b) => project.keep_range(a..b),
+                    Action::UndoCut => {
+                        if let Some(clips) = timeline.cuts.last() {
+                            project.clips.clone_from(clips);
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     Action::Trim(range) => project.trim(timeline.clip, range),
                     Action::Split => project.split(timeline.clip, time),
                     Action::RemoveClip => project.remove(timeline.clip),
@@ -445,14 +522,32 @@ impl MyImageApp {
                     Ok(false) => return,
                     Ok(true) => {}
                 }
+                if project.clips != previous {
+                    if matches!(action, Action::UndoCut) {
+                        timeline.cuts.pop();
+                    } else {
+                        if timeline.cuts.len() >= 16 {
+                            timeline.cuts.remove(0);
+                        }
+                        timeline.cuts.push(previous);
+                    }
+                    timeline.mark_in = None;
+                    timeline.mark_out = None;
+                }
                 match action {
+                    Action::KeepRange(..) | Action::UndoCut => timeline.clip = 0,
                     Action::Split => timeline.clip += 1,
                     Action::Delete(_) => timeline.layer = None,
                     _ => {}
                 }
                 timeline.clip = timeline.clip.min(project.clips.len() - 1);
                 timeline.changed = true;
-                self.return_to_windows_source(time);
+                let seek = if matches!(action, Action::KeepRange(..) | Action::UndoCut) {
+                    project.clips[0].start
+                } else {
+                    time
+                };
+                self.return_to_windows_source(seek);
             }
         }
     }
@@ -567,12 +662,21 @@ impl MyImageApp {
         let Some(mut project) = self.windows_timeline.project.clone() else {
             return;
         };
+        let excerpt = if let RenderKind::Excerpt(a, b) = kind {
+            if !project.keep_range(a..b) {
+                self.error = Some("Mark a valid range first.".into());
+                return;
+            }
+            true
+        } else {
+            false
+        };
         let span = if kind == RenderKind::Quick {
             project.quick_preview(position)
         } else {
             0..project.length()
         };
-        let destination = if kind != RenderKind::Export {
+        let destination = if kind != RenderKind::Export && !excerpt {
             None
         } else {
             let name = project
@@ -583,7 +687,11 @@ impl MyImageApp {
             let Some(path) = rfd::FileDialog::new()
                 .set_title("Export edited video")
                 .add_filter("H.264 video", &["mp4"])
-                .set_file_name(format!("{name} - edited.mp4"))
+                .set_file_name(if excerpt {
+                    format!("{name} - excerpt.mp4")
+                } else {
+                    format!("{name} - edited.mp4")
+                })
                 .save_file()
             else {
                 return;

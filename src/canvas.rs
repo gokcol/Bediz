@@ -15,6 +15,20 @@ pub fn fill_region(
     tolerance: u8,
     global: bool,
 ) -> Result<crate::fill::FillRegion, String> {
+    make_mask(document, annotation, seed, |pixels, a, seed| {
+        crate::fill::build(pixels, a, seed, tolerance, global)
+    })
+}
+pub(crate) fn make_mask(
+    document: &Document,
+    annotation: &crate::document::Annotation,
+    seed: Point,
+    build: impl FnOnce(
+        &RgbaImage,
+        &crate::document::Annotation,
+        Point,
+    ) -> Result<crate::fill::FillRegion, String>,
+) -> Result<crate::fill::FillRegion, String> {
     let mut source = if document.geometry.canvas.is_some() {
         render_document(document)?
     } else {
@@ -33,7 +47,7 @@ pub fn fill_region(
         ..Default::default()
     };
     let pixels = crate::render::flatten(&source)?;
-    crate::fill::build(&pixels, &annotation, seed, tolerance, global)
+    build(&pixels, &annotation, seed)
 }
 
 pub fn prepare_image(

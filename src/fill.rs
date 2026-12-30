@@ -1,5 +1,7 @@
 //! Original-resolution, four-connected flood fill. Saved scanline masks keep
 //! preview downsampling from bridging thin solid boundaries.
+#[path = "background.rs"]
+pub(crate) mod background;
 use crate::document::{Annotation, Point};
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};

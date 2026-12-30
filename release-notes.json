@@ -1,64 +1,116 @@
 {
-  "version": "5.2.0",
-  "build": 284,
-  "store_version": "5.2.4.0",
+  "version": "6.0.0",
+  "build": 286,
+  "store_version": "6.0.0.0",
   "changes": {
     "new": [
-      "Copy your version and build in About Bediz. Expand earlier releases here, even when you’re offline."
+      "Save Smart Album rules and see matching Library files as you capture.",
+      "Find large files in Storage and restore recent deletions during the current session.",
+      "Use Fill to remove backgrounds and review scroll joins to trim repeated rows or columns.",
+      "Keep or export a marked section of a video without changing the original recording."
     ],
     "improved": [
-      "Read What’s New separately from updates. A small dot on the Calico icon signals news without interrupting your work."
-    ],
-    "fixed": [
-      "Capture menus keep their headings and hints readable across light and dark themes."
+      "Choose each Step Recorder screenshot yourself or delay a step until the screen settles.",
+      "Library → Storage keeps names, counts, sizes and actions aligned in wide and narrow windows."
     ]
   },
   "macos": {
-    "new": ["Open Settings from the Bediz menu or press ⌘, from the workspace."]
+    "new": [
+      "Keep a photo subject with Apple Vision. Repeat marked video sections and move clips earlier or later."
+    ]
   },
   "windows": {
-    "improved": ["Direct downloads now check GitHub for updates. Store installations continue to use Microsoft Store."],
-    "fixed": ["Move to Trash handles older and newly saved projects in dated folders."]
+    "new": [
+      "Use the Range menu to export a single clip or undo a clip edit."
+    ]
   },
   "history": [
     {
       "version": "5.2.0",
-      "build": 283,
+      "build": 284,
       "changes": {
-        "improved": ["Albums check for changes before removing an entry. Reconnect a drive and refresh Albums to re-enable a destination."],
-        "fixed": ["Panorama keeps the last capture if Restart fails. Library copies include saved annotations and privacy covers."]
+        "new": [
+          "Copy your version and build in About Bediz. Expand earlier releases here, even when you’re offline."
+        ],
+        "improved": [
+          "Read What’s New separately from updates. A small dot on the Calico icon signals news without interrupting your work."
+        ],
+        "fixed": [
+          "Capture menus keep their headings and hints readable across light and dark themes."
+        ]
       },
       "macos": {
-        "fixed": ["The presenter camera can return after a temporary interruption without stopping screen recording."]
+        "new": [
+          "Open Settings from the Bediz menu or press ⌘, from the workspace."
+        ]
       },
       "windows": {
-        "fixed": ["Bediz checks for the HEIF codec before offering export and warns you if recording loses its audio source."]
+        "improved": [
+          "Direct downloads now check GitHub for updates. Store installations continue to use Microsoft Store."
+        ],
+        "fixed": [
+          "Move to Trash handles older and newly saved projects in dated folders."
+        ]
+      }
+    },
+    {
+      "version": "5.2.0",
+      "build": 283,
+      "changes": {
+        "improved": [
+          "Albums check for changes before removing an entry. Reconnect a drive and refresh Albums to re-enable a destination."
+        ],
+        "fixed": [
+          "Panorama keeps the last capture if Restart fails. Library copies include saved annotations and privacy covers."
+        ]
+      },
+      "macos": {
+        "fixed": [
+          "The presenter camera can return after a temporary interruption without stopping screen recording."
+        ]
+      },
+      "windows": {
+        "fixed": [
+          "Bediz checks for the HEIF codec before offering export and warns you if recording loses its audio source."
+        ]
       }
     },
     {
       "version": "5.2.0",
       "build": 282,
       "changes": {
-        "fixed": ["The Shapes button keeps its icon when you select a different shape. Properties shows the selected shape."]
+        "fixed": [
+          "The Shapes button keeps its icon when you select a different shape. Properties shows the selected shape."
+        ]
       }
     },
     {
       "version": "5.2.0",
       "build": 281,
       "changes": {
-        "new": ["Pinch to resize thumbnails in Library and Albums."],
-        "improved": ["Hover cards show dimensions, file size and dates together and stay steady between thumbnails."]
+        "new": [
+          "Pinch to resize thumbnails in Library and Albums."
+        ],
+        "improved": [
+          "Hover cards show dimensions, file size and dates together and stay steady between thumbnails."
+        ]
       }
     },
     {
       "version": "5.2.0",
       "build": 277,
       "changes": {
-        "new": ["Filter Library by file type or Favorites. Choose a layout for day groups and resize thumbnails with a slider."],
-        "improved": ["Large libraries reuse search results and long scroll captures finish in the background."]
+        "new": [
+          "Filter Library by file type or Favorites. Choose a layout for day groups and resize thumbnails with a slider."
+        ],
+        "improved": [
+          "Large libraries reuse search results and long scroll captures finish in the background."
+        ]
       },
       "macos": {
-        "fixed": ["Returning from the Dock keeps your current view, selection and scroll position."]
+        "fixed": [
+          "Returning from the Dock keeps your current view, selection and scroll position."
+        ]
       }
     }
   ]

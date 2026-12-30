@@ -11,6 +11,17 @@ struct StorageAndPresenter {
                                frameReference: .init(picture: picture, objects: Data([1, 2])))
         precondition(project.addOverlay(art, over: 1_000..<8_000))
         precondition(project.split(at: 3_000))
+        let original = project
+        let excerpt = project.excerpt(2_000..<4_000)!
+        precondition(excerpt.length == 2_000 && excerpt.clips.count == 2)
+        precondition(excerpt.clips.first?.sourceStart == 2_000)
+        precondition(excerpt.clips.last?.overlays.first?.end == 1_000)
+        precondition(project.excerpt(4_000..<4_000) == nil && project == original)
+        var longer = project
+        precondition(longer.repeatRange(2_000..<4_000) && longer.length == original.length + 2_000)
+        precondition(longer.moveClip(0, by: 1) && !longer.moveClip(0, by: -1))
+        try longer.validate(sourceDuration: 12_000)
+        try excerpt.validate(sourceDuration: 12_000)
         var card = VideoCard(style: .photo)
         card.image = picture
         precondition(project.insert([.init(length: 2_000, card: card),

@@ -80,17 +80,28 @@ impl LibraryPanel {
                             {
                                 action = Some(AlbumAction::New);
                             }
+                            if appearance::action_button(
+                                ui,
+                                "Smart albums",
+                                Icon::Album,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                self.organizer = Some(Organizer::Smart);
+                            }
                             if appearance::document_icon_button(ui, "Refresh albums", Icon::Refresh)
                                 .clicked()
                             {
                                 self.refresh();
                             }
-                            if width >= 520. {
+                            if width >= 680. {
                                 ui.weak(&tally);
                             }
                         });
                     });
-                    if width < 520. {
+                    if width < 680. {
                         ui.weak(&tally);
                     }
                     ui.add_space(9.);

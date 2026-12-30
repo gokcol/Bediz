@@ -61,6 +61,8 @@ pub struct Stitcher {
     strips: strips::Strips,
     last: RgbaImage,
     pub sections: usize,
+    // Source pixels at accepted joins, [columns, rows].
+    joins: [Vec<u32>; 2],
     window_size: Option<(u32, u32)>,
     window_area: Option<crate::selection::PixelRect>,
     pending: Option<RgbaImage>,
@@ -81,6 +83,7 @@ impl Stitcher {
             image,
             strips: strips::Strips::default(),
             sections: 1,
+            joins: Default::default(),
             window_size: None,
             window_area: None,
             pending: None,
@@ -249,6 +252,8 @@ impl Stitcher {
                 }
                 self.last = candidate.last;
                 self.sections = candidate.sections;
+                let offset = if self.preserve_bounds { rect.y } else { 0 };
+                self.joins[1] = candidate.joins[1].iter().map(|y| y + offset).collect();
                 self.window_area = Some(rect);
                 return Ok(true);
             }
@@ -309,6 +314,7 @@ impl Stitcher {
         }
         let inset = JOIN_INSET.min(overlap / 2);
         let insertion = (old_height - self.footer_height - inset) as usize * stride;
+        self.joins[1].push(old_height - self.footer_height);
         bytes.truncate(insertion);
         bytes.extend_from_slice(&next.as_raw()[(overlap - inset) as usize * stride..]);
         // join_window supplies the current fixed footer immediately afterward.

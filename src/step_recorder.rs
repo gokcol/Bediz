@@ -11,11 +11,16 @@ pub(super) struct Steps {
     title: String,
     display: Option<u32>,
     session: Option<Session>,
+    manual: bool,
+    delay_ms: u64,
 }
-type StepFrame = (image::RgbaImage, Vec2, DateTime<Local>);
+type StepFrame = (image::RgbaImage, Option<Vec2>, DateTime<Local>);
 
 struct Session {
     display: DisplayInfo,
+    manual: bool,
+    delay_ms: u64,
+    pending: Option<(Instant, Option<Vec2>)>,
     frames: u8,
     ready: Instant,
     down: bool,
@@ -35,11 +40,13 @@ impl Steps {
     }
     pub fn stop(&mut self) {
         if let Some(s) = &mut self.session {
+            s.pending = None;
             s.finishing = true;
         }
     }
     pub fn pause(&mut self) {
         if let Some(s) = &mut self.session {
+            s.pending = None;
             s.paused = !s.paused;
         }
     }
@@ -93,7 +100,14 @@ impl Session {
             for (i, (pixels, point, at)) in rx.into_iter().enumerate() {
                 let result = (|| {
                     let n = i as u32 + 1;
-                    let doc = marked(pixels, point, n);
+                    let doc = match point {
+                        Some(point) => marked(pixels, point, n),
+                        None => Document {
+                            image: Arc::new(pixels),
+                            annotations: vec![],
+                            geometry: Default::default(),
+                        },
+                    };
                     if path.is_none() {
                         path = Some(album::create_step_recording(&folder, &name)?);
                     }
@@ -109,6 +123,9 @@ impl Session {
         });
         Self {
             display,
+            manual: false,
+            delay_ms: 0,
+            pending: None,
             frames: 0,
             ready: Instant::now() + Duration::from_secs(3),
             down: true,
@@ -172,7 +189,26 @@ impl Session {
         }
         false
     }
-    fn sample(&mut self, point: Vec2) {
+    fn schedule(&mut self, now: Instant, point: Option<Vec2>) {
+        if self.paused || self.finishing || now < self.ready {
+            return;
+        }
+        if self.pending.is_some() || self.captured.is_some() {
+            self.skipped += 1;
+            return;
+        }
+        self.pending = Some((now + Duration::from_millis(self.delay_ms), point));
+    }
+    fn due(&mut self, now: Instant, visible: bool) -> Option<Option<Vec2>> {
+        if !visible || self.paused || self.finishing {
+            self.pending = None;
+        }
+        if self.pending.is_some_and(|(deadline, _)| now >= deadline) {
+            return self.pending.take().map(|(_, p)| p);
+        }
+        None
+    }
+    fn sample(&mut self, point: Option<Vec2>) {
         if self.captured.is_some() {
             self.skipped += 1;
             return;
@@ -221,7 +257,16 @@ impl MyImageApp {
                 self.refresh_displays(ctx);
             }
             ui.separator();
-            ui.label("After a 3-second countdown, each primary click on this display saves a full screenshot with a numbered marker. Rapid clicks may be skipped.");
+            ui.horizontal_wrapped(|ui|{
+                ui.selectable_value(&mut self.steps.manual,false,"On click");
+                ui.selectable_value(&mut self.steps.manual,true,"Manual");
+            });
+            ui.label(if self.steps.manual {"After the countdown, use Add step to save a full screenshot without a click marker. Other clicks are ignored."}else{"Every primary click saves a full screenshot with an editable step number. You can also add an unmarked step. Rapid clicks may be skipped."});
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Wait before each step");
+                for (ms,label) in [(0,"None"),(350,"0.35 s"),(1000,"1 s"),(3000,"3 s")]{ui.selectable_value(&mut self.steps.delay_ms,ms,label);}
+            });
+            ui.weak("Recording starts in 3 seconds. Pause or Done cancels a waiting step.");
             ui.strong("Close sensitive windows and notifications first. Pause before entering private information.");
             ui.weak("Saved locally in Albums. Use Done to review, add captions, remove steps or export PDF. The capture hotkey pauses and resumes.");
             dialogs::actions(ui, |ui| {
@@ -255,11 +300,11 @@ impl MyImageApp {
             };
             self.finish_edit();
             self.hide_during_capture(ctx);
-            self.steps.session = Some(Session::start(
-                display,
-                self.settings.output_dir.join("Albums"),
-                name,
-            ));
+            let mut session =
+                Session::start(display, self.settings.output_dir.join("Albums"), name);
+            session.manual = self.steps.manual;
+            session.delay_ms = self.steps.delay_ms;
+            self.steps.session = Some(session);
             ctx.request_repaint();
         }
     }
@@ -294,8 +339,9 @@ impl MyImageApp {
         );
         let controls = Rect::from_center_size(
             screen.center_top() + Vec2::new(0., 72.),
-            Vec2::new(466., 56.),
+            Vec2::new(595_f32.min(screen.width()), 56.),
         );
+        let mut snapshot = false;
         let placing = s.frames < 4;
         let mut visible = false;
         let mut actual = controls;
@@ -320,6 +366,8 @@ impl MyImageApp {
                         ("Saving", Color32::GRAY)
                     } else if s.paused {
                         ("Paused", Color32::from_rgb(220, 148, 20))
+                    } else if s.pending.is_some() {
+                        ("Waiting", Color32::from_rgb(218, 142, 30))
                     } else if seconds > 0 {
                         ("Ready", Color32::GRAY)
                     } else {
@@ -335,6 +383,21 @@ impl MyImageApp {
                         ui.small(format!("{} skipped", s.skipped));
                     }
                     if !s.finishing {
+                        if appearance::action_button(
+                            ui,
+                            "Add step",
+                            Icon::Create,
+                            !s.paused
+                                && seconds == 0
+                                && s.pending.is_none()
+                                && s.captured.is_none(),
+                            s.manual,
+                        )
+                        .hover_hint("Save a full screen without a click marker")
+                        .clicked()
+                        {
+                            snapshot = true;
+                        }
                         if dialogs::secondary(
                             ui,
                             if s.paused { "Resume" } else { "Pause" },
@@ -365,6 +428,18 @@ impl MyImageApp {
             s.finishing = true;
         }
         s.frames = s.frames.saturating_add(1);
+        if snapshot && visible && s.frames > 5 {
+            s.schedule(Instant::now(), None);
+        }
+        if let Some(p) = s.due(Instant::now(), visible) {
+            s.sample(p);
+        }
+        if s.manual || s.paused || s.finishing {
+            s.down = true;
+            ctx.request_repaint_after(Duration::from_millis(40));
+            return;
+        }
+        let d = &s.display;
         let Some(down) = capture_window::primary_button_down() else {
             s.error = Some("Bediz could not read the primary button state.".into());
             s.finishing = true;
@@ -384,15 +459,65 @@ impl MyImageApp {
             && !actual.expand(3.).contains(pointer / scale)
             && let Some(point) = capture_session::display_pointer_fraction(pointer, d)
         {
-            s.sample(point);
+            s.schedule(Instant::now(), Some(point));
+            if let Some(p) = s.due(Instant::now(), visible) {
+                s.sample(p);
+            }
         }
-        ctx.request_repaint_after(Duration::from_millis(if s.paused { 80 } else { 12 }));
+        ctx.request_repaint_after(Duration::from_millis(12));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_manual_steps_cancel_on_pause_and_save_without_click_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::start(
+            DisplayInfo {
+                id: 1,
+                name: "demo".into(),
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 80,
+                scale_factor: 1.,
+                is_primary: true,
+            },
+            dir.path().into(),
+            "Manual".into(),
+        );
+        let at = s.ready;
+        s.delay_ms = 350;
+        s.schedule(at, None);
+        assert!(s.due(at, true).is_none());
+        s.paused = true;
+        assert!(s.due(at + Duration::from_secs(1), true).is_none());
+        s.paused = false;
+        s.schedule(at, Some(Vec2::ZERO));
+        assert!(s.due(at, false).is_none());
+        s.schedule(at, None);
+        let step = s.due(at + Duration::from_millis(350), true).unwrap();
+        assert!(step.is_none());
+        s.writes
+            .take()
+            .unwrap()
+            .send((image::RgbaImage::new(80, 80), step, Local::now()))
+            .unwrap();
+        let path = s
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let mut a = album::Reader::open(&path).unwrap();
+        assert!(
+            a.document(a.album.entries[0].id)
+                .unwrap()
+                .annotations
+                .is_empty()
+        );
+    }
     #[test]
     fn walkthrough_roundtrips_editable_click_layers_and_preserves_earlier_steps() {
         let dir = tempfile::tempdir().unwrap();
@@ -413,7 +538,7 @@ mod tests {
                 .writes
                 .as_ref()
                 .unwrap()
-                .send((image::RgbaImage::new(200, 160), pos, at))
+                .send((image::RgbaImage::new(200, 160), Some(pos), at))
                 .unwrap();
         }
         session.finishing = true;

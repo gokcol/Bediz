@@ -430,6 +430,9 @@ impl Stitcher {
         }
     }
 
+    pub(super) fn grid_edges(&self) -> Option<FixedEdges> {
+        self.grid.as_ref().map(|g| g.config.edges)
+    }
     pub(crate) fn grid_progress(&self) -> Option<GridProgress> {
         self.grid.as_ref().map(|grid| grid.progress)
     }
@@ -534,7 +537,14 @@ impl Stitcher {
             ))?;
         let delta = grid.edge_delta(&self.image, frame, delta);
         let next = grid.next(frame.dimensions(), delta)?;
+        let (w, h) = self.image.dimensions();
         grid.grow(&mut self.image, next.size)?;
+        if next.size.0 > w {
+            self.joins[0].push(w - grid.config.edges.right);
+        }
+        if next.size.1 > h {
+            self.joins[1].push(h - grid.config.edges.bottom);
+        }
         grid.place(&mut self.image, frame, next);
         if next.setting_width() {
             let columns = grid.config.edges.left..frame.width() - grid.config.edges.right;

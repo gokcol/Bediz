@@ -166,6 +166,16 @@ impl Project {
         let length = self.length();
         let start = (self.output_time(source) - 2_000).clamp(0, (length - QUICK_PREVIEW_MS).max(0));
         let end = (start + QUICK_PREVIEW_MS).min(length);
+        self.keep_range(start..end);
+        start..end
+    }
+
+    // Span endpoints are edited time, while layers stay anchored in source time.
+    pub(super) fn keep_range(&mut self, span: std::ops::Range<i64>) -> bool {
+        let (start, end) = (span.start, span.end);
+        if start < 0 || end > self.length() || start >= end {
+            return false;
+        }
         let mut offset = 0;
         self.clips.retain_mut(|clip| {
             let from = (start - offset).max(0);
@@ -178,7 +188,7 @@ impl Project {
             clip.start += from;
             true
         });
-        start..end
+        true
     }
 
     pub(super) fn try_edit(
@@ -494,6 +504,29 @@ mod tests {
         assert_eq!(short.quick_preview(1_000), 0..4000);
     }
 
+    #[test]
+    fn excerpt_spans_cuts_without_changing_the_source_timeline() {
+        let mut project = Project::new("test.mp4".into(), 12000);
+        project.clips = vec![
+            Clip {
+                start: 500,
+                end: 4000,
+            },
+            Clip {
+                start: 7000,
+                end: 12000,
+            },
+        ];
+        let mut part = project.clone();
+        assert!(!part.keep_range(2000..9000));
+        assert_eq!(part.clips, project.clips);
+        assert!(part.keep_range(3000..5000));
+        assert_eq!(part.length(), 2000);
+        assert_eq!(part.source_time(499), 3999);
+        assert_eq!(part.source_time(500), 7000);
+        assert_eq!(part.source_time(1999), 8499);
+        assert_eq!(project.length(), 8500);
+    }
     #[test]
     fn trim_and_split_keep_source_times_and_round_trip_the_editable_project() {
         let folder = tempfile::tempdir().unwrap();

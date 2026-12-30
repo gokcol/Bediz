@@ -14,6 +14,7 @@ pub(super) enum Collection {
     Videos,
     Steps,
     Favorites,
+    Smart(u64),
 }
 
 pub(super) type CollectionCounts = [usize; Collection::ROWS.len()];
@@ -27,6 +28,25 @@ impl Collection {
         Self::Favorites,
     ];
 
+    fn slot(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Images => 1,
+            Self::Videos => 2,
+            Self::Steps => 3,
+            Self::Favorites => 4,
+            Self::Smart(_) => unreachable!("Smart albums use the filtered index"),
+        }
+    }
+
+    pub(super) fn rule(self, prefs: &BrowserPreferences) -> Option<&SmartAlbum> {
+        if let Self::Smart(id) = self {
+            prefs.smart_albums.iter().find(|r| r.id == id)
+        } else {
+            None
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::All => "All files",
@@ -34,6 +54,7 @@ impl Collection {
             Self::Videos => "Videos",
             Self::Steps => "Step Captures",
             Self::Favorites => "Favorites",
+            Self::Smart(_) => "Smart album",
         }
     }
 
@@ -45,6 +66,7 @@ impl Collection {
             Self::Videos => Icon::Film,
             Self::Steps => Icon::List,
             Self::Favorites => Icon::Favorite,
+            Self::Smart(_) => Icon::Album,
         }
     }
 
@@ -63,6 +85,7 @@ impl Collection {
         };
         match self {
             Self::All => true,
+            Self::Smart(_) => false, // BrowseIndex resolves the rule once per scan.
             Self::Favorites => preferences.favorites.contains(&entry.path),
             _ => self == category,
         }
@@ -311,7 +334,17 @@ impl LibraryPanel {
     fn breadcrumbs(&mut self, ui: &mut egui::Ui) {
         let mut date = None;
         if ui
-            .add(egui::Button::new(RichText::new(self.collection.label()).strong()).frame(false))
+            .add(
+                egui::Button::new(
+                    RichText::new(
+                        self.collection
+                            .rule(&self.preferences)
+                            .map_or(self.collection.label(), |r| &r.name),
+                    )
+                    .strong(),
+                )
+                .frame(false),
+            )
             .clicked()
         {
             date = Some(DateFilter::All);
@@ -358,9 +391,9 @@ impl LibraryPanel {
             let mut counts = CollectionCounts::default();
             for entry in &self.entries {
                 if let Some(category) = Collection::category(entry.kind) {
-                    counts[Collection::All as usize] += 1;
-                    counts[category as usize] += 1;
-                    counts[Collection::Favorites as usize] +=
+                    counts[Collection::All.slot()] += 1;
+                    counts[category.slot()] += 1;
+                    counts[Collection::Favorites.slot()] +=
                         usize::from(self.preferences.favorites.contains(&entry.path));
                 }
             }
@@ -397,12 +430,13 @@ impl LibraryPanel {
                     if navigation_row(
                         ui,
                         collection.label(),
-                        counts[collection as usize],
+                        counts[collection.slot()],
                         self.collection == collection,
                         Some(collection.icon()),
                         classic,
                     )
                     .hover_hint(match collection {
+                        Collection::Smart(_) => unreachable!(),
                         Collection::All => "All images, videos and Step Recorder walkthroughs",
                         Collection::Images => "Screenshots, editable Bediz projects and image files",
                         Collection::Videos => "MP4 and MOV videos in your Library folder",
@@ -416,6 +450,14 @@ impl LibraryPanel {
                             date: DateFilter::All,
                         });
                     }
+                }
+                ui.separator();
+                for (title,icon,page) in [
+                    ("Smart albums", appearance::Icon::Album, Organizer::Smart),
+                    ("Storage", appearance::Icon::Save, Organizer::Storage),
+                    ("Recently deleted", appearance::Icon::Trash, Organizer::Deleted),
+                ] {
+                    if appearance::action_button(ui,title,icon,true,false).clicked() {self.organizer=Some(page);}
                 }
                 ui.add_space(6.);
                 let (divider, _) = ui
@@ -470,7 +512,11 @@ impl LibraryPanel {
         }
         if self.filtered.is_empty() {
             self.clear_desk_preview();
-            let (title, hint) = if self.collection_counts()[self.collection as usize] > 0 {
+            let (title, hint) = if self
+                .browse_index
+                .as_ref()
+                .is_some_and(|i| !i.order.is_empty())
+            {
                 (
                     "No matching files",
                     "Try another date or change your search.",
@@ -492,6 +538,10 @@ impl LibraryPanel {
                     Collection::Steps => (
                         "No step captures yet",
                         "Choose Step Recorder in Home or Capture. Each walkthrough appears here as one item.",
+                    ),
+                    Collection::Smart(_) => (
+                        "No matching files yet",
+                        "Change your Smart Album rules or add matching files.",
                     ),
                     Collection::Favorites => (
                         "No favorites yet",

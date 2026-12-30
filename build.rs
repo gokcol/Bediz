@@ -9,6 +9,7 @@ fn main() {
         println!("cargo:rustc-cfg=mac_app_store");
     }
     let sources = [
+        "src/Background.swift",
         "src/video/Recorder.swift",
         "src/video/Player.swift",
         "src/video/EditProject.swift",

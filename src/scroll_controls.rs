@@ -465,6 +465,11 @@ pub(super) fn setup(
             };
             ui.separator();
             let valid = fixed_options(ui, setup, look);
+            let key=egui::Id::new("review-scroll-joins");
+            let mut review=ui.ctx().data(|d|d.get_temp::<bool>(key)).unwrap_or_default();
+            if ui.checkbox(&mut review,"Review joins before saving").hover_hint("Inspect seams and remove repeated strips. Remembers this choice until you quit.").changed(){
+                ui.ctx().data_mut(|d|d.insert_temp(key,review));
+            }
             if ui
                 .add_enabled_ui(valid, |ui| {
                     action_button(ui, width, icon, &label, true, look)

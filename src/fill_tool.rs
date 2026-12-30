@@ -1,4 +1,5 @@
 use super::*;
+use crate::fill::background::{self, Method};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -292,9 +293,20 @@ impl EditorState {
         &mut self,
         ctx: &egui::Context,
         document: &Document,
+        annotation: Annotation,
+        seed: Point,
+        index: Option<usize>,
+    ) {
+        self.run_fill_job(ctx, document, annotation, seed, index, None);
+    }
+    fn run_fill_job(
+        &mut self,
+        ctx: &egui::Context,
+        document: &Document,
         mut annotation: Annotation,
         seed: Point,
         index: Option<usize>,
+        method: Option<Method>,
     ) {
         if self.fill_tool.busy() {
             return;
@@ -337,13 +349,13 @@ impl EditorState {
                     source.annotations.pop();
                     above
                 });
-                annotation.fill_region = Some(crate::canvas::fill_region(
-                    &source,
-                    &annotation,
-                    seed,
-                    tolerance,
-                    global,
-                )?);
+                annotation.fill_region = Some(if let Some(method) = method {
+                    crate::canvas::make_mask(&source, &annotation, seed, |image, a, _| {
+                        background::remove(image, a, method, tolerance)
+                    })?
+                } else {
+                    crate::canvas::fill_region(&source, &annotation, seed, tolerance, global)?
+                });
                 source.annotations.push(annotation.clone());
                 if let Some(above) = above {
                     source.annotations.extend(above);
@@ -362,6 +374,15 @@ impl EditorState {
         });
     }
     pub(super) fn place_fill(&mut self, ctx: &egui::Context, at: Point, document: &Document) {
+        self.fill_at(ctx, Some(at), document, None);
+    }
+    fn fill_at(
+        &mut self,
+        ctx: &egui::Context,
+        at: Option<Point>,
+        document: &Document,
+        method: Option<Method>,
+    ) {
         if self.selected.is_some() {
             self.restore_fill_preferences();
         }
@@ -371,7 +392,8 @@ impl EditorState {
             egui::vec2(crop.width as f32, crop.height as f32),
         );
         let region = self.area.unwrap_or(canvas).intersect(canvas);
-        if !region.contains(point(at)) {
+        let at = at.unwrap_or_else(|| from_pos(region.center()));
+        if !region.is_positive() || !region.contains(point(at)) {
             self.fill_tool.error = Some(
                 "Click inside the selected area. Use Clear selection to fill elsewhere.".into(),
             );
@@ -402,7 +424,11 @@ impl EditorState {
         if self.area.is_some() {
             annotation.pixel_mask = self.pixel_mask.clone();
         }
-        self.start_fill_job(ctx, document, annotation, at, None);
+        if method.is_some() {
+            annotation.color = [0; 4];
+            annotation.layer.name = "Background removal".into();
+        }
+        self.run_fill_job(ctx, document, annotation, at, None, method);
     }
     pub(super) fn set_fill_color(
         &mut self,
@@ -440,6 +466,46 @@ impl EditorState {
                 && self.additional.is_empty()
         });
         let enabled = selected.is_none_or(|i| !document.annotations[i].locked());
+        ui.strong("Remove background");
+        ui.add_enabled_ui(enabled && !self.fill_tool.busy(), |ui| {
+            let mut choice = None;
+            ui.horizontal_wrapped(|ui| {
+                #[cfg(target_os = "macos")]
+                if ui
+                    .button("Keep subject")
+                    .hover_hint("Identify the foreground locally with Apple Vision")
+                    .clicked()
+                {
+                    choice = Some(Method::Subject);
+                }
+                if ui
+                    .button("Match edges")
+                    .hover_hint("Remove colors connected to the border. Adjust Tolerance below.")
+                    .clicked()
+                {
+                    choice = Some(Method::Edges);
+                }
+            });
+            if let Some(method) = choice {
+                if let Some(index) = selected {
+                    let mut layer = document.annotations[index].clone();
+                    layer.color = [0; 4];
+                    let seed =
+                        from_pos(Rect::from_min_max(point(layer.start), point(layer.end)).center());
+                    self.run_fill_job(ui.ctx(), document, layer, seed, Some(index), Some(method));
+                } else {
+                    self.fill_at(ui.ctx(), None, document, Some(method));
+                }
+            }
+        });
+        ui.small(if selected.is_some() {
+            "Replaces the selected fill mask"
+        } else if self.area.is_some() {
+            "Selection only · editable mask"
+        } else {
+            "Whole canvas · editable mask"
+        });
+        ui.separator();
         ui.strong(if selected.is_some() {
             "Selected fill"
         } else {
@@ -534,7 +600,7 @@ impl EditorState {
                 use crate::appearance::{Icon, icon_button};
                 ui.horizontal(|ui| {
                     if icon_button(ui, "Update fill region", Icon::Refresh)
-                        .hover_hint("Recalculate the fill using current tolerance, matching and edge settings")
+                        .hover_hint("Recalculate a regular color fill. For background removal, use the buttons above.")
                         .clicked()
                     {
                         let annotation = &document.annotations[index];

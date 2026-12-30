@@ -12,6 +12,18 @@ Open the Calico app menu or the **Bediz** menu on Mac. **About Bediz** lets you 
 
 See the [shared desktop app standard](docs/APP-EXPERIENCE-STANDARD.md) for the six apps.
 
+## New in Bediz 6.0
+
+- **Smart albums** in Library and Albums save a set of rules for file type, name, capture date, size and favorites. Save and view opens a live Library collection. Matching files stay in their original folders.
+- **Library → Storage** shows indexed sizes by category. Review the 12 largest items, reveal one in its folder or confirm a move to Trash.
+- **Library → Recently deleted** restores complete batches to their original locations without overwriting other files. The quick Undo still lasts 20 seconds. During this session, Bediz can also keep up to 50 previous files in whole batches. Use the system Trash or Recycle Bin after quitting.
+- **Fill → Remove background** makes an editable transparent fill. Use Match edges on a graphic or Keep subject on a Mac for a photo. Select a smaller area first to limit the change.
+- **Step Recorder** offers Manual and On click modes. Add step captures a screen without a marker. A delay of up to three seconds lets the screen settle.
+- **Scroll Capture → Review joins before saving** lets you inspect seams, trim repeated rows and columns, undo trims and compare the result. Unchecked by default. Use a new capture if pixels were missed.
+- **Video** lets you keep or export a marked range across cuts. Mac also offers repeat and clip reordering in Range and clip actions. On Windows, use Range to export an individual clip or undo a clip edit.
+
+See [performance and stability checks](docs/PERFORMANCE.md) for the repeatable workloads.
+
 ## New in Bediz 5.2
 
 - **Library and Albums.** Filter by file type, resize thumbnails with the slider and choose how to group captures by day. Cards show dimensions and file size together. Hover over a thumbnail to see the original and modified times when available.

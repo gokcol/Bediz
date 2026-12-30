@@ -10,6 +10,7 @@ pub(super) struct Undo {
     receipt: TrashUndo,
     before: Box<Before>,
     expires: Instant,
+    removed_at: DateTime<Local>,
 }
 
 struct Before {
@@ -49,6 +50,89 @@ impl Before {
 }
 
 impl MyImageApp {
+    // Keep receipts only, never a second Library or an index of the system bin.
+    fn archive_undo(&mut self) {
+        if let Some(undo) = self.undo_trash.take() {
+            if undo.receipt.len() > 50 {
+                return;
+            }
+            self.deleted.push(undo);
+            while self.deleted.iter().map(|u| u.receipt.len()).sum::<usize>() > 50 {
+                self.deleted.remove(0);
+            }
+        }
+    }
+
+    pub(super) fn organizer_ui(&mut self, ctx: &egui::Context) {
+        use crate::library_panel::Organizer;
+        if !matches!(self.library.organizer, Some(Organizer::Deleted)) {
+            if self.library.organizer.is_none() {
+                return;
+            }
+            let (switch, action) = self.library.show_organizer(ctx);
+            if switch {
+                self.view = View::Library;
+            }
+            self.sync_library_references();
+            if let Some(a) = action {
+                self.library_action(ctx, a);
+            }
+            return;
+        }
+        let mut restore = None;
+        let mut clear = false;
+        let response=Dialog::new("Recently deleted","Restore a deletion to its original folder.",Icon::Trash,525.).modal(ctx,egui::Id::new("recently-deleted"),|ui|{
+            ui.label("This session only · up to 50 previous files plus the current Undo. The system Trash keeps its own copy.");
+            if self.deleted.is_empty() && self.undo_trash.is_none(){
+                ui.strong("No recent deletions");
+            }
+            egui::ScrollArea::vertical().max_height(295.).show(ui,|ui|{
+                for (index,undo) in self.deleted.iter().enumerate().chain(self.undo_trash.iter().map(|u|(self.deleted.len(),u))).rev(){
+                    ui.push_id(index, |ui|{
+                        let n=undo.receipt.len();
+                        let size=undo.receipt.files().map(|(_,b)|b).fold(0u64,u64::saturating_add);
+                        ui.separator();
+                        ui.horizontal(|ui|{
+                            ui.vertical(|ui|{
+                                ui.set_width((ui.available_width()-128.).max(100.));
+                                let first=undo.receipt.files().next().unwrap().0;
+                                ui.add(egui::Label::new(egui::RichText::new(first.file_name().unwrap_or_default().to_string_lossy()).strong()).truncate()).hover_hint(first.display().to_string());
+                                ui.weak(format!("{}  ·  {}  ·  {} {}",undo.removed_at.format("%b %d %H:%M"),crate::gallery_details::size_text(size),n,if n==1{"file"}else{"files"}));
+                            });
+                            if appearance::action_button(ui,if n>1{"Restore all"}else{"Restore"},Icon::Back,!self.busy && !self.quit_after_work,true).clicked(){restore=Some(index);}
+                        });
+                        if n>1{ui.collapsing("Show files", |ui|{ for (p,_) in undo.receipt.files(){ui.add(egui::Label::new(p.display().to_string()).truncate());} });}
+                    });
+                }
+            });
+            dialogs::actions(ui,|ui|{
+                if dialogs::secondary(ui,"Clear history",Icon::Close).hover_hint("Release restore handles. Does not empty the system Trash.").clicked(){clear=true;}
+                if dialogs::primary(ui,"Done",Icon::Back).clicked(){ui.close();}
+            });
+        });
+        if clear {
+            self.deleted.clear();
+            self.undo_trash = None;
+        }
+        if response.should_close() || restore.is_some() {
+            self.library.organizer = None;
+        }
+        if let Some(index) = restore {
+            self.restore_deleted(ctx, index);
+        }
+    }
+
+    fn restore_deleted(&mut self, ctx: &egui::Context, index: usize) {
+        if index <= self.deleted.len() && self.can_restore_trash() {
+            if index < self.deleted.len() {
+                let mut old = self.deleted.remove(index);
+                self.archive_undo();
+                old.expires = Instant::now() + UNDO_WINDOW;
+                self.undo_trash = Some(old);
+            }
+            self.restore_trash(ctx);
+        }
+    }
     pub(super) fn offer_trash_undo(
         &mut self,
         ctx: &egui::Context,
@@ -79,7 +163,9 @@ impl MyImageApp {
                 .any(|p| crate::album::is_album(p))
                 .then(|| self.settings.album_capture.clone()),
         });
+        self.archive_undo();
         self.undo_trash = Some(Undo {
+            removed_at: Local::now(),
             receipt,
             before,
             expires: Instant::now() + UNDO_WINDOW,
@@ -91,7 +177,7 @@ impl MyImageApp {
         if let Some(undo) = &self.undo_trash {
             let remaining = undo.expires.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                self.undo_trash = None;
+                self.archive_undo();
             } else {
                 ctx.request_repaint_after(remaining);
             }
@@ -117,7 +203,7 @@ impl MyImageApp {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let enabled = self.can_restore_trash();
         if appearance::icon_button(ui, "Dismiss Undo", Icon::Close).clicked() {
-            self.undo_trash = None;
+            self.archive_undo();
             return;
         }
         if appearance::action_button(ui, "Undo delete", Icon::Back, enabled, true)
@@ -222,7 +308,9 @@ impl MyImageApp {
             self.persist_settings();
         }
         if let Some(receipt) = result.undo_trash {
+            self.archive_undo();
             self.undo_trash = Some(Undo {
+                removed_at: Local::now(),
                 receipt,
                 before,
                 expires: Instant::now() + UNDO_WINDOW,
@@ -321,6 +409,35 @@ mod tests {
             Some((other.as_path(), "B"))
         );
         assert_eq!(app.settings.recent_files, [new, photo, album, clip]);
+    }
+
+    #[test]
+    fn archived_deletions_restore_out_of_order_without_losing_the_newer_batch() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let mut app = browser(&ctx, dir.path());
+        let paths = ["first.myimage", "second.myimage"].map(|name| dir.path().join(name));
+        for (i, path) in paths.iter().enumerate() {
+            fs::write(path, [i as u8; 32]).unwrap();
+            app.file_operation_finished(
+                &ctx,
+                crate::library_files::trash_for_test(vec![path.clone()], bin.path()),
+            );
+            if i == 0 {
+                app.undo_trash.as_mut().unwrap().expires = Instant::now();
+                app.expire_trash_undo(&ctx);
+            }
+        }
+        assert_eq!(app.deleted.len(), 1);
+        app.restore_deleted(&ctx, 42);
+        assert!(!app.busy);
+        for (i, path) in paths.iter().enumerate() {
+            app.restore_deleted(&ctx, 0);
+            complete_restore(&mut app);
+            assert_eq!(fs::read(path).unwrap(), vec![i as u8; 32]);
+        }
+        assert!(app.deleted.is_empty() && app.undo_trash.is_none());
     }
 
     #[test]

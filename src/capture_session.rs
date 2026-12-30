@@ -2702,6 +2702,30 @@ impl MyImageApp {
         self.generation += 1;
         if let Some(stitcher) = session.stitcher {
             let transposed = session.vertical_auto_track;
+            if ctx
+                .data(|d| d.get_temp::<bool>(egui::Id::new("review-scroll-joins")))
+                .unwrap_or_default()
+                && stitcher.sections > 1
+            {
+                self.busy = true;
+                self.status = "Preparing seam review…".into();
+                let tx = self.work_tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let (marks, edges) = stitcher.review_positions(transposed);
+                    let result = stitcher.finish(transposed).map(|pixels| {
+                        Box::new(super::scroll_review::Review::new(
+                            pixels,
+                            marks,
+                            edges,
+                            session.captured_at,
+                        ))
+                    });
+                    let _ = tx.send(WorkEvent::ScrollReview(result));
+                    crate::runtime::wake_root(&ctx);
+                });
+                return;
+            }
             // Assemble strips, restore edges and rotate back on the existing
             // output worker so a large capture doesn't block the UI thread.
             self.queue_capture_output(ctx, session.captured_at, move || {
@@ -4180,6 +4204,40 @@ mod tests {
                 assert_eq!(session.stitcher.as_ref().unwrap().sections, 1);
                 app.cancel_capture(&ctx);
             }
+        }
+    }
+
+    #[test]
+    fn review_waits_for_a_decision_after_both_scroll_directions() {
+        for mode in [ScrollMode::Horizontal, ScrollMode::Vertical] {
+            let ctx = egui::Context::default();
+            let mut app =
+                MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+            app.guide_open = false;
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("review-scroll-joins"), true));
+            let screen = test_screens(&ctx, CaptureMode::Region).screens.remove(0);
+            app.start_scroll_session(
+                &ctx,
+                screen,
+                selection::PixelRect {
+                    x: 100,
+                    y: 100,
+                    width: 180,
+                    height: 150,
+                },
+                ScrollPlan::Manual(mode),
+            );
+            app.capture_scroll_section(&ctx);
+            wait_for_scroll_sample(&mut app, &ctx);
+            app.finish_scroll_capture(&ctx);
+            wait_for_scroll_sample(&mut app, &ctx);
+            assert!(app.scroll_session.is_none());
+            for _ in 0..3 {
+                let _ = ctx.run(egui::RawInput::default(), |ctx| app.scroll_review_ui(ctx));
+            }
+            assert!(app.scroll_review.is_some() && app.document.is_none() && !app.busy);
+            app.begin_capture(&ctx);
+            assert!(app.scroll_review.is_some() && app.selection.is_none());
         }
     }
 

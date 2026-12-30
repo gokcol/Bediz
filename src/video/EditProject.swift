@@ -375,6 +375,28 @@ struct VideoEditProject: Codable, Equatable {
         }
     }
 
+    // The timeline uses edited milliseconds. Slicing also rebases subtitle
+    // cues, frame annotations, transitions, animation and audio fade offsets.
+    func excerpt(_ span: Range<Int64>) -> Self? {
+        guard span.lowerBound >= 0, span.upperBound <= length, !span.isEmpty else { return nil }
+        var result = self
+        result.clips = portion(span)
+        result.clips[0].transition = .cut
+        return result
+    }
+
+    mutating func repeatRange(_ span: Range<Int64>) -> Bool {
+        guard let excerpt = excerpt(span) else { return false }
+        return insert(excerpt.clips, at: span.upperBound)
+    }
+
+    mutating func moveClip(_ index: Int, by delta: Int) -> Bool {
+        guard clips.indices.contains(index), [-1, 1].contains(delta),
+              clips.indices.contains(index + delta) else { return false }
+        clips.swapAt(index, index + delta)
+        return true
+    }
+
     mutating func split(at time: Int64) -> Bool {
         guard clips.count < 10_000, time > 0, time < length,
               let (index, offset) = location(at: time), offset != time else { return false }
