@@ -34,8 +34,11 @@ try {
     # This explicit unsigned channel matches MyPDF. Do not describe these
     # downloads as Microsoft-signed; Store signing applies only to Store delivery.
     if ($signature.Status -ne 'NotSigned') { throw 'Review signing policy before shipping a signed or invalidly signed binary through the unsigned channel.' }
-    $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-    if (-not (Test-Path $iscc)) { throw 'Install Inno Setup 6 before packaging.' }
+    $iscc = @("${env:ProgramFiles(x86)}", "$env:ProgramFiles", "$env:LOCALAPPDATA\Programs") |
+        ForEach-Object { Join-Path $_ 'Inno Setup 6\ISCC.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+    if (!$iscc) { throw 'Install Inno Setup 6 before packaging.' }
     $work = Join-Path $out ('.work-' + [guid]::NewGuid().ToString('N'))
     $layout = Join-Path $work 'Bediz'
     $null = New-Item -ItemType Directory -Force $layout

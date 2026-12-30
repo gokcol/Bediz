@@ -342,20 +342,10 @@ Public Windows downloads are intentionally **unsigned** under the user's decisio
 
 - Setup uses Inno Setup; relevant files are `packaging/windows/MyImage.iss`, `scripts/package-windows.ps1`, `scripts/test-windows-installer.ps1`.
 - Store uses `scripts/package-msix.ps1`, `scripts/test-msix.ps1`, `scripts/test-msix-install.ps1`, `packaging/windows/msix/`.
-- `packaging/windows/msix/version.txt` currently reads **2.1.2.0**. Store version must increase monotonically and end with `.0`; it is independent of the app build counter.
-- Prefer a manually pushed annotated release tag at the exact source SHA, then create the GitHub draft, dispatch workflows, attach Mac files/checksums, verify all artifacts, and publish. Use a full SHA, not an abbreviated SHA, when a GitHub API requires a target commit. A draft release alone is not proof the tag was pushed.
-- GitHub CLI network/auth may need execution outside the sandbox; a sandbox failure does not prove the token is invalid. Do not print credentials.
-
-For a **future** tag/package version, adapt these commands rather than rerunning build 74:
-
-```sh
-gh workflow run windows-release.yml --repo gokcol/MyImage --ref main \
-  -f release_tag=<new-tag>
-gh workflow run windows-msix.yml --repo gokcol/MyImage --ref main \
-  -f ref=<new-tag> -f mode=store -f package_version=<new-store-version>
-```
-
-Verify exact source SHA, PE architecture, version, Store identity and hashes, installer lifecycle and package checks. Attach Setup, portable ZIP, DMG, Mac ZIP, checksums and validation evidence before publishing. Current checksums are in `release-validation.json`; no need to recompute or rebuild merely to resume this project.
+- Default to the [Parallels Windows x64 release workflow](../packaging/windows/README.md). Use the same tagged commit as the Mac build. The Store version in `packaging/windows/msix/version.txt` must increase and end in `.0`.
+- Verify that the pushed tag resolves to the intended full commit SHA. Confirm the draft includes the verified Mac and Windows downloads and their checksums before publication. Do not print credentials.
+- Run `python3 scripts/windows-release.py prepare "$tag"` on the Mac, start **Build-Bediz.cmd** in the shared Desktop folder in Windows, then run `python3 scripts/windows-release.py collect "$tag"` on the Mac. Verify both sets of files before submitting and publishing.
+- GitHub Actions provides additional checks. Let queued jobs run independently and investigate actual failures. The installer workflow checks the published Windows files and has no release write access. Keep the installer and MSIX lifecycle tests on disposable runners.
 
 ## Microsoft Partner Center
 

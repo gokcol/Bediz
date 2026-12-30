@@ -231,14 +231,14 @@ MyPDF's direct-download approach. Windows may show an unknown publisher or
 SmartScreen warning. Installation/update/removal are checked on a disposable
 Windows runner; interactive capture, clipboard and device testing remain pending.
 The installer is per-user, offers Open with integration without changing defaults,
-and preserves projects/settings on uninstall. See the [installer guide](packaging/windows/README.md).
-Store packaging is a separate MSIX
-pipeline modeled on MyPDF, with identity validation, installation checks and
-calico assets. Microsoft signs Store packages after certification; an unsigned
-submission artifact is not a signed end-user installer. See the
+and preserves projects/settings on uninstall.
+
+We build Windows x64 releases in Parallels and use GitHub Actions for
+independent checks. The [Windows release guide](packaging/windows/README.md)
+covers the local launcher, verification and packaging. Microsoft signs the
+Store package after certification. See the
 [Store preparation guide](packaging/windows/msix/README.md) and
-[privacy policy](PRIVACY.md). Bediz build 127 uses MSIX version 3.1.4.0, preserving upgrade ordering
-from earlier MyImage and SkyImage Store packages.
+[privacy policy](PRIVACY.md).
 
 ## Run
 

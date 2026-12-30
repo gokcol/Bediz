@@ -21,9 +21,11 @@ release signatures.
 
 ## Product identity and build
 
-Reserve **Bediz** for the existing Partner Center product, retaining its SkyImage
-and MyImage (OG) names. Copy these **public identity values**
-from Product management → Product identity to the repository's Actions variables:
+Use the [Parallels release workflow](../README.md) for Store packages.
+The Mac helper reads the version from the release tag and uses Bediz's public
+Partner Center identity. Windows builds and validates the package offline.
+
+For independent GitHub validation, the workflow uses these repository variables.
 
 | Variable | Exact Partner Center value |
 | --- | --- |
@@ -32,10 +34,10 @@ from Product management → Product identity to the repository's Actions variabl
 | `MSIX_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
 | `MSIX_DISPLAY_NAME` | `Bediz` for the Start menu and startup settings |
 
-Do not reuse MyPDF's package identity or invent a publisher. In Actions, run
-**Microsoft Store MSIX — validation**, select the release tag and `store` mode.
-Without identity values use `test` mode, which deliberately produces TEST-ONLY
-artifacts. The workflow does not submit to Partner Center.
+The **Microsoft Store MSIX — validation** workflow defaults to `test` mode.
+Only the disposable runner should install the test identity. An optional
+`store` run produces a separate upload artifact for comparison. Neither mode
+submits to Partner Center.
 
 The registered MyImage identity supplied from Partner Center is:
 
@@ -43,18 +45,13 @@ The registered MyImage identity supplied from Partner Center is:
 - Publisher: `CN=A9F0208B-CC43-472D-AE82-9FE4556DC935`
 - Publisher display name: `Orhan Gökçöl`
 
-These public values are configured as GitHub Actions variables. For 5.2,
-the packager sets the package display name to **Bediz – Screenshot & Screen Recorder**.
+Use the same values for local packaging and Actions. The packager sets the package display name to **Bediz – Screenshot & Screen Recorder**.
 Verify this exact title in the English Store listing after uploading the package.
 The Start menu and startup settings continue to use **Bediz**.
 
-The current app version is **5.2.0**, build **284**, with MSIX version **5.2.4.0**.
-Windows display branding is Bediz; the registered package identity remains MyImage. See [rename compatibility](../../../docs/SKYIMAGE-STORE.md).
-Set the GitHub Actions variable `MSIX_DISPLAY_NAME` to `Bediz` before packaging
-the Store release; an older variable value overrides the script's new default.
-This source version includes Store-aware update checks; Microsoft approval of a previous version does not approve this new package.
-This preserves increasing package order after the earlier 1.x packages.
-Increase `version.txt` for subsequent Store releases. Revision (fourth field)
+The registered package identity remains MyImage. See [rename compatibility](../../../docs/SKYIMAGE-STORE.md).
+The Store version is independent of the app build number. Keep it in sync
+with `release-notes.json`. Increase `version.txt` for subsequent Store releases. Revision (fourth field)
 must remain zero; each component must fit 16 bits.
 
 The script requires the Windows SDK and produces an x64 package for Windows 10

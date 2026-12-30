@@ -4,12 +4,61 @@ The app and its executable are named **Bediz**. The installer keeps the
 existing installation directory and AppId so upgrades can find the existing
 installation and saved data.
 
-The **Windows installer and portable ZIP** workflow builds the app from the
-specified existing release tag, then attaches `Bediz-<version>-build<N>-Setup.exe`,
-the portable ZIP, SHA-256 checksums and a source/signing manifest. Leave the tag
-empty for Actions artifacts only. Packaging tools come from the workflow commit;
-the manifest records both application and packaging commits. Existing assets
-are never overwritten silently.
+## Default release workflow
+
+Build the Windows x64 app in **Windows 11 in Parallels**. Prepare it alongside
+the Mac build. Both Windows packages use one compiled executable. GitHub
+Actions runs independent checks, so a runner queue does not delay publication.
+
+1. Commit the intended source and create the release tag. Use a tag of the
+   form `vX.Y.Z-buildN`. Check the Store version in `msix/version.txt` against
+   the last submission. The script checks the tag against Cargo, the Mac bundle
+   version and build, and the bundled release notes.
+2. On the Mac, set `tag` to the intended tag and run
+   `python3 scripts/windows-release.py prepare "$tag"` with Python 3.11 or newer.
+   This creates `~/Desktop/Bediz-Windows/<tag>/` with a Git bundle, a release
+   manifest and the launcher. It uses committed source only. An existing
+   folder is left intact. Use `--share PATH` on both commands for a different
+   shared folder.
+3. In Windows, double-click **Build-Bediz.cmd** in that folder. Parallels
+   Standard requires this manual start. Follow `status.txt` and check
+   `build.log` after completion. The launcher tests native video export and
+   capture cleanup, validates the MSIX, then creates Setup and the portable
+   ZIP. It never installs or uninstalls Bediz on the VM.
+4. On the Mac, run `python3 scripts/windows-release.py collect "$tag"`.
+   Collection checks the source commit, versions, Windows architecture,
+   checksums, Store identity and matching executables. It refuses to replace
+   different files. Keep each output in its own channel.
+   - **GitHub** gets Setup, portable ZIP, both checksum files and the Windows
+     JSON manifest in `dist/release-<tag>/`, alongside the Mac downloads.
+   - **Partner Center** gets only the real-identity MSIX from
+     `dist/store-v<store-version>-build<N>/`. Keep its checksum and JSON locally.
+5. Verify the draft assets before publishing. The helper never uploads or
+   publishes. Investigate any failed local or hosted checks.
+
+### Windows VM prerequisites
+
+Keep the installed offline tools on the VM. The launcher recognizes the original
+build 286 installation. For a replacement kit set `BEDIZ_WINDOWS_TOOLS` to a
+local directory containing `rust/bin` (pinned Windows x64 Rust and Cargo),
+`git/cmd`, `ps/pwsh.exe` (PowerShell 7) and `cache` (offline Cargo home).
+Install Visual C++ x64 tools, the Windows SDK with MakePri and MakeAppx,
+and Inno Setup 6 in a standard location. The VM reuses the dedicated
+`%LOCALAPPDATA%\BedizBuild` checkout and build cache. If Rust or the lockfile
+changes, refresh missing offline tools or crates before retrying. The launcher
+does not fetch dependencies.
+
+### Independent GitHub validation
+
+After publication, **Windows installer checks** verifies the five Windows
+downloads against GitHub's digests and release metadata, then tests the
+published installer on a disposable runner. The manual workflow can still
+produce a separate validation build as an Actions artifact. It has read-only
+repository access and cannot attach release files. Native checks and MSIX
+validation continue independently. Keep installation, upgrade, certificate
+and removal tests off the personal VM.
+
+## Direct downloads
 
 These downloads are **unsigned**, as requested to match MyPDF. The earlier
 production-signature-only publishing rule was replaced explicitly for this

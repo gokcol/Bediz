@@ -1,19 +1,57 @@
-name: Windows installer and portable ZIP
+name: Windows installer checks
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag to package and attach installers to (empty builds current commit only)
+        description: Optional tag for a separate validation build (Actions artifacts only)
         required: false
         type: string
 permissions:
   contents: read
 jobs:
+  published:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') && contains(github.event.release.tag_name, '-build')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the published Windows downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+-build[0-9]+$') { throw 'Invalid release tag.' }
+          $base = 'Bediz-' + $tag.Substring(1)
+          $names = @("$base-Setup.exe", "$base-Setup.exe.sha256", "$base-windows-x64.zip", "$base-windows-x64.zip.sha256", "$base-windows.json")
+          $assets = (gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets | ConvertFrom-Json).assets
+          $files = @($assets | Where-Object { $_.name -cin $names })
+          if ($files.Count -ne $names.Count) { throw 'Missing Windows release files.' }
+          # Leave room for checkout and runner setup within the download budget.
+          if (($files | Measure-Object -Property size -Sum).Sum -gt 70000000) { throw 'Check total download size before running manually.' }
+          $patterns = foreach ($name in $names) { '--pattern'; $name }
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir dist/windows @patterns
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download release files.' }
+          foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath "dist/windows/$($file.name)" -Algorithm SHA256).Hash
+            if ("sha256:$hash" -ne $file.digest) { throw "GitHub checksum mismatch for $($file.name)" }
+          }
+          python scripts/windows-release.py verify-downloads $tag --downloads dist/windows
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release verification failed.' }
+      - name: Test installation, upgrade and uninstall of the published installer
+        shell: pwsh
+        run: '& ./scripts/test-windows-installer.ps1 -OutputDirectory ./dist/windows'
+
+  # Optional independent rebuild. It never changes a GitHub release.
   windows:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       CARGO_TERM_COLOR: always
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
@@ -64,14 +102,3 @@ jobs:
           name: Bediz-Windows-x64-installers
           path: dist/windows/*
           if-no-files-found: error
-      - name: Attach to release
-        if: inputs.release_tag != ''
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          $assets = @(Get-ChildItem dist/windows -File | ForEach-Object FullName)
-          gh release upload $env:RELEASE_TAG @assets --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }
-          "Windows downloads are unsigned; interactive device validation is pending. Installer lifecycle checks passed." >> $env:GITHUB_STEP_SUMMARY
