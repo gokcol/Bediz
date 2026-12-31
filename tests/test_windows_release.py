@@ -3,8 +3,10 @@ import hashlib
 import importlib.util
 import json
 import plistlib
+import re
 import struct
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -23,6 +25,13 @@ class ReleaseTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         self.tag = "v7.1.2-build301"
+
+    def test_actions_use_the_pinned_rust_version(self):
+        channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+        self.assertRegex(channel, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+            for version in re.findall(r"rustup toolchain install (\S+)", workflow.read_text(encoding="utf-8")):
+                self.assertEqual(version, channel, workflow.name)
 
     def test_bundle_uses_only_the_tag_and_handles_shared_paths(self):
         repo = self.path / "source"
@@ -59,6 +68,7 @@ class ReleaseTest(unittest.TestCase):
             release.prepare(tagged, folder)
             job = release.metadata(folder / "release.json")
             self.assertEqual(job["store"], "7.1.5.0")
+            self.assertEqual(job["rust"], "1.93.1")
             self.assertEqual(job["bundleHash"], release.digest(folder / "bediz.bundle"))
             self.assertIn(b"\r\n", (folder / "Build-Bediz.cmd").read_bytes())
             with self.assertRaisesRegex(ValueError, "Already prepared"):

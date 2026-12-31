@@ -91,7 +91,7 @@ fn tool_face(
             painter.rect_stroke(
                 rect,
                 8,
-                Stroke::new(1., day_ink.gamma_multiply(0.26)),
+                Stroke::new(1_f32, day_ink.gamma_multiply(0.26)),
                 StrokeKind::Inside,
             );
         }
@@ -100,7 +100,7 @@ fn tool_face(
         painter.rect_stroke(
             rect.shrink(0.5),
             8,
-            Stroke::new(1., p.highlight()),
+            Stroke::new(1_f32, p.highlight()),
             StrokeKind::Inside,
         );
     }
@@ -199,7 +199,7 @@ fn paint_menu_row(ui: &egui::Ui, rect: Rect, response: &egui::Response, selected
             rect,
             7,
             palette.accent.gamma_multiply(0.15),
-            Stroke::new(1.25, palette.accent),
+            Stroke::new(1.25_f32, palette.accent),
             StrokeKind::Inside,
         );
     } else if response.hovered() || response.is_pointer_button_down_on() {
@@ -209,7 +209,7 @@ fn paint_menu_row(ui: &egui::Ui, rect: Rect, response: &egui::Response, selected
         painter.rect_stroke(
             rect.shrink(2.),
             5,
-            Stroke::new(1., palette.ink),
+            Stroke::new(1_f32, palette.ink),
             StrokeKind::Inside,
         );
     }
@@ -650,7 +650,7 @@ impl EditorState {
                             dock,
                             16,
                             p.surface.lerp_to_gamma(p.muted, 0.05),
-                            Stroke::new(1., p.border.lerp_to_gamma(p.muted, 0.2)),
+                            Stroke::new(1_f32, p.border.lerp_to_gamma(p.muted, 0.2)),
                             StrokeKind::Inside,
                         );
                         ui.scope_builder(

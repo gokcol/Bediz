@@ -138,13 +138,13 @@ pub fn set_finish(ctx: &egui::Context, finish: GuiFinish) {
     v.weak_text_color = Some(p.muted);
     v.panel_fill = p.paper;
     v.window_fill = p.paper;
-    v.window_stroke = Stroke::new(1., p.border);
+    v.window_stroke = Stroke::new(1_f32, p.border);
     v.extreme_bg_color = if p.is_dark() { p.navy } else { p.surface };
     v.faint_bg_color = p.base;
     v.hyperlink_color = p.highlight();
     v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(7);
     v.selection.bg_fill = p.cream;
-    v.selection.stroke = Stroke::new(1., p.highlight());
+    v.selection.stroke = Stroke::new(1_f32, p.highlight());
     v.widgets.noninteractive.bg_stroke.color = p.border;
     v.widgets.noninteractive.fg_stroke.color = p.muted;
     for (widget, fill, stroke) in [
@@ -206,7 +206,7 @@ pub fn satin_with_palette(
     painter.rect_stroke(
         rect,
         radius as u8,
-        Stroke::new(1., if selected { p.accent } else { p.border }),
+        Stroke::new(1_f32, if selected { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
     painter.line_segment(
@@ -215,7 +215,7 @@ pub fn satin_with_palette(
             rect.right_top() + Vec2::new(-radius, 1.),
         ],
         Stroke::new(
-            1.,
+            1_f32,
             Color32::from_white_alpha(if selected {
                 50
             } else if p.is_dark() {
@@ -372,13 +372,13 @@ pub fn apply(ctx: &egui::Context) {
     style.visuals.extreme_bg_color = Color32::from_rgb(242, 237, 229);
     style.visuals.faint_bg_color = Color32::from_rgb(246, 240, 230);
     style.visuals.selection.bg_fill = palette(ctx).cream;
-    style.visuals.selection.stroke = Stroke::new(1.0, palette(ctx).accent);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, palette(ctx).accent);
     style.visuals.widgets.inactive.bg_fill = Color32::WHITE;
     style.visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette(ctx).border);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette(ctx).border);
     style.visuals.widgets.hovered.bg_fill = palette(ctx).cream;
     style.visuals.widgets.hovered.weak_bg_fill = palette(ctx).cream;
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, palette(ctx).accent);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette(ctx).accent);
     for widget in [
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,
@@ -537,7 +537,7 @@ fn slider_track<N: egui::emath::Numeric>(
             p.highlight(),
         );
         if response.has_focus() {
-            painter.circle_stroke(center, 10., Stroke::new(1.5, palette(ui.ctx()).accent));
+            painter.circle_stroke(center, 10., Stroke::new(1.5_f32, palette(ui.ctx()).accent));
         }
         let radius = if thumbnail { 7. } else { 6. };
         painter.circle_filled(
@@ -547,11 +547,11 @@ fn slider_track<N: egui::emath::Numeric>(
         );
         painter.circle_filled(center, radius, Color32::WHITE);
         let stroke = if thumbnail {
-            Stroke::new(2., p.highlight())
+            Stroke::new(2_f32, p.highlight())
         } else if response.hovered() || response.dragged() {
-            Stroke::new(1.25, p.accent)
+            Stroke::new(1.25_f32, p.accent)
         } else {
-            Stroke::new(1.25, p.muted)
+            Stroke::new(1.25_f32, p.muted)
         };
         painter.circle_stroke(center, radius, stroke);
         // Keep focus for arrow-key adjustments without pinning the readout.
@@ -695,7 +695,7 @@ pub(crate) fn sculpted_tile(painter: &egui::Painter, center: Pos2, tone: TileTon
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(1., Color32::from_white_alpha(65)),
+        Stroke::new(1_f32, Color32::from_white_alpha(65)),
         egui::StrokeKind::Inside,
     );
 }
@@ -743,7 +743,7 @@ pub(crate) fn satin_button(
         painter.rect_stroke(
             rect.shrink(1.),
             5,
-            Stroke::new(1., ink),
+            Stroke::new(1_f32, ink),
             egui::StrokeKind::Inside,
         );
     }
@@ -774,7 +774,7 @@ pub(crate) fn sculpted_icon(
             rect,
             radius,
             badge,
-            Stroke::new(1., Color32::from_white_alpha(155)),
+            Stroke::new(1_f32, Color32::from_white_alpha(155)),
             egui::StrokeKind::Inside,
         );
         icon(
@@ -1093,7 +1093,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                     r.translate(Vec2::new(-size * 0.12, -size * 0.12))
                         .shrink(size * 0.08),
                     1.,
-                    Stroke::new(1.2, color),
+                    Stroke::new(1.2_f32, color),
                     egui::StrokeKind::Inside,
                 );
                 r.translate(Vec2::splat(size * 0.06)).shrink(size * 0.08)
@@ -1104,7 +1104,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
             p.rect_stroke(
                 calendar,
                 1.,
-                Stroke::new(1.2, color),
+                Stroke::new(1.2_f32, color),
                 egui::StrokeKind::Inside,
             );
             let header_y = calendar.top() + size * 0.28;
@@ -1113,7 +1113,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                     Pos2::new(calendar.left(), header_y),
                     Pos2::new(calendar.right(), header_y),
                 ],
-                Stroke::new(1., color),
+                Stroke::new(1_f32, color),
             );
             if matches!(kind, Icon::CalendarDay) {
                 p.text(
@@ -1166,7 +1166,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
             p.rect_stroke(
                 r.shrink(size * 0.25),
                 1,
-                Stroke::new(1., color),
+                Stroke::new(1_f32, color),
                 egui::StrokeKind::Inside,
             );
         }
@@ -1411,7 +1411,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                         r.right_bottom() - Vec2::new(3., 0.),
                         r.right_bottom() + Vec2::new(3., -6.),
                     ],
-                    Stroke::new(2.5, color),
+                    Stroke::new(2.5_f32, color),
                 );
             }
         }
@@ -1564,7 +1564,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, kind: Icon, color: Color32, size: f
                         center + Vec2::new(dx, -0.35) * size,
                         center + Vec2::new(dx, 0.35) * size,
                     ],
-                    Stroke::new(3., color),
+                    Stroke::new(3_f32, color),
                 );
             }
         }
@@ -1693,7 +1693,7 @@ pub fn nav_button(ui: &mut egui::Ui, label: &str, kind: Icon, selected: bool) ->
         ui.painter().rect_stroke(
             rect,
             8,
-            Stroke::new(1., p.highlight()),
+            Stroke::new(1_f32, p.highlight()),
             egui::StrokeKind::Inside,
         );
     }
@@ -1764,7 +1764,7 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Respons
             ui.painter().rect_stroke(
                 rect.expand(2.),
                 6,
-                Stroke::new(1.5, p.accent),
+                Stroke::new(1.5_f32, p.accent),
                 egui::StrokeKind::Inside,
             );
         }
@@ -1834,7 +1834,7 @@ pub(crate) fn segmented_track<T: PartialEq + Copy>(
         track,
         8,
         p.base,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     let mut cells = Vec::with_capacity(items.len());
@@ -1914,7 +1914,7 @@ pub(crate) fn segmented_track<T: PartialEq + Copy>(
             ui.painter().rect_stroke(
                 rect,
                 6,
-                Stroke::new(1.5, p.accent),
+                Stroke::new(1.5_f32, p.accent),
                 egui::StrokeKind::Inside,
             );
         }
@@ -2067,7 +2067,7 @@ pub fn capture_button_with_icon(
             ui.painter().rect_stroke(
                 rect.expand(2.),
                 11,
-                Stroke::new(1.5, p.ginger),
+                Stroke::new(1.5_f32, p.ginger),
                 egui::StrokeKind::Outside,
             );
         }

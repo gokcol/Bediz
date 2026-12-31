@@ -120,7 +120,7 @@ pub(in crate::app) fn show_video_panel(
         crate::capture_panel::apply_look(ui, &look);
         egui::Frame::new()
             .fill(look.palette.paper)
-            .stroke(Stroke::new(1., look.palette.border))
+            .stroke(Stroke::new(1_f32, look.palette.border))
             .corner_radius(13.)
             .inner_margin(12)
             .shadow(egui::Shadow {
@@ -349,7 +349,7 @@ impl WebcamSetup {
                     appearance::icon(p, c, icon, ink, 16.);
                 } else {
                     let frame = Rect::from_center_size(c, egui::vec2(20., 15.));
-                    p.rect_stroke(frame, 2., Stroke::new(1., ink), egui::StrokeKind::Inside);
+                    p.rect_stroke(frame, 2., Stroke::new(1_f32, ink), egui::StrokeKind::Inside);
                     let place = frame.shrink(4.);
                     let point = place.min + place.size() * mode.position(Vec2::ZERO, Vec2::ZERO);
                     p.circle_filled(point, 2.5, ink);

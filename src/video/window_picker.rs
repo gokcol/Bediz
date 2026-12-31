@@ -116,7 +116,7 @@ impl WindowPicker {
             .frame(
                 egui::Frame::new()
                     .fill(look.palette.paper)
-                    .stroke(Stroke::new(1., look.palette.border))
+                    .stroke(Stroke::new(1_f32, look.palette.border))
                     .inner_margin(16)
                     .corner_radius(14.)
                     .shadow(egui::Shadow {
@@ -303,7 +303,7 @@ impl WindowPicker {
                 rect,
                 9,
                 if response.hovered() { p.cream } else { p.paper },
-                Stroke::new(if emphasized { 2. } else { 1. }, edge),
+                Stroke::new(if emphasized { 2. } else { 1_f32 }, edge),
                 StrokeKind::Inside,
             );
             let photo = Rect::from_min_max(rect.min + vec2(6., 6.), rect.max - vec2(6., 28.));

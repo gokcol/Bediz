@@ -961,15 +961,15 @@ impl EditorState {
         });
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let accent = crate::appearance::palette(ui.ctx()).accent;
-        painter.line_segment([a, b], Stroke::new(4., Color32::WHITE));
-        painter.line_segment([a, b], Stroke::new(2., accent));
+        painter.line_segment([a, b], Stroke::new(4_f32, Color32::WHITE));
+        painter.line_segment([a, b], Stroke::new(2_f32, accent));
         let normal = if a.distance(b) > 0.01 {
             (b - a).normalized().rot90() * 6.
         } else {
             egui::vec2(0., 6.)
         };
         for p in [a, b] {
-            painter.line_segment([p - normal, p + normal], Stroke::new(2., accent));
+            painter.line_segment([p - normal, p + normal], Stroke::new(2_f32, accent));
             painter.circle_filled(p, 3., accent);
         }
         let (_, length) = measured(document, ends);

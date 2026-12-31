@@ -823,7 +823,7 @@ impl EditorState {
                     painter.rect_stroke(
                         handle,
                         1,
-                        Stroke::new(1., crate::appearance::palette(painter.ctx()).accent),
+                        Stroke::new(1_f32, crate::appearance::palette(painter.ctx()).accent),
                         StrokeKind::Inside,
                     );
                 }
@@ -852,7 +852,7 @@ impl EditorState {
                 painter.rect_stroke(
                     screen,
                     0,
-                    Stroke::new(1.5, Color32::from_rgb(235, 70, 60)),
+                    Stroke::new(1.5_f32, Color32::from_rgb(235, 70, 60)),
                     StrokeKind::Inside,
                 );
                 return;
@@ -1036,11 +1036,11 @@ fn paint_selection_outline(painter: &egui::Painter, mut points: Vec<Pos2>) {
         points.push(first);
         painter.add(egui::Shape::line(
             points.clone(),
-            Stroke::new(2., Color32::WHITE),
+            Stroke::new(2_f32, Color32::WHITE),
         ));
         painter.extend(egui::Shape::dashed_line(
             &points,
-            Stroke::new(1.5, Color32::from_rgb(24, 32, 44)),
+            Stroke::new(1.5_f32, Color32::from_rgb(24, 32, 44)),
             5.,
             5.,
         ));

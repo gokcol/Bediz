@@ -92,9 +92,9 @@ impl Gallery {
                 gallery.row_starts.push(gallery.expanded.len());
                 let stop = (start + columns).min(end);
                 gallery.expanded.extend(start..stop);
-                for index in start..stop {
-                    gallery.cards[index] = Rect::from_min_size(
-                        origin + egui::vec2((index - start) as f32 * (card.x + gap.x), 0.),
+                for (column, slot) in gallery.cards[start..stop].iter_mut().enumerate() {
+                    *slot = Rect::from_min_size(
+                        origin + egui::vec2(column as f32 * (card.x + gap.x), 0.),
                         card,
                     );
                 }

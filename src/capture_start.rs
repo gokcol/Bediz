@@ -16,6 +16,10 @@ const MONITOR_GRACE: Duration = Duration::from_millis(1500);
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 struct Call;
 impl Call {
+    #[allow(
+        deprecated,
+        reason = "try_update requires Rust 1.95, above our minimum version"
+    )]
     fn reserve() -> Result<Self, String> {
         CALLS
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {

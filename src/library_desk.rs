@@ -114,7 +114,7 @@ impl LibraryPanel {
             rect,
             10.,
             palette.base,
-            Stroke::new(1., palette.border),
+            Stroke::new(1_f32, palette.border),
             egui::StrokeKind::Inside,
         );
         paint_preview(ui, rect.shrink(9.), preview);

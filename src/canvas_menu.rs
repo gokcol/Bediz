@@ -13,7 +13,7 @@ pub(super) enum MenuIcon {
 }
 pub(super) fn paint(ui: &egui::Ui, center: Pos2, icon: MenuIcon, color: Color32) {
     let p = ui.painter();
-    let stroke = Stroke::new(1.5, color);
+    let stroke = Stroke::new(1.5_f32, color);
     match icon {
         MenuIcon::App(icon) => crate::appearance::icon(p, center, icon, color, 16.),
         MenuIcon::Glyph(glyph) => inspector_widgets::paint_glyph(p, center, glyph, color, 16.),
@@ -43,7 +43,7 @@ pub(super) fn paint(ui: &egui::Ui, center: Pos2, icon: MenuIcon, color: Color32)
             };
             p.line_segment(
                 [at(0., -8.), at(0., 8.)],
-                Stroke::new(1., color.gamma_multiply(0.5)),
+                Stroke::new(1_f32, color.gamma_multiply(0.5)),
             );
             for side in [-1., 1.] {
                 p.add(egui::Shape::convex_polygon(
@@ -139,7 +139,7 @@ fn menu_panel(ui: &mut egui::Ui, width: f32, contents: impl FnOnce(&mut egui::Ui
                     center - Vec2::Y * sign * 1.5,
                     center + Vec2::new(4., sign * 1.5),
                 ],
-                Stroke::new(1.4, palette.muted),
+                Stroke::new(1.4_f32, palette.muted),
             ));
         }
     }
@@ -383,7 +383,7 @@ impl EditorState {
         painter.rect_stroke(
             badge,
             7.,
-            Stroke::new(1., Color32::from_white_alpha(65)),
+            Stroke::new(1_f32, Color32::from_white_alpha(65)),
             StrokeKind::Inside,
         );
         painter.galley(badge.min + Vec2::new(12., 7.), text, Color32::WHITE);

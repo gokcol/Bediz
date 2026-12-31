@@ -30,7 +30,7 @@ pub(crate) fn settings_choice(
             palette.base
         },
         Stroke::new(
-            if selected { 1.5 } else { 1. },
+            if selected { 1.5 } else { 1_f32 },
             if highlighted {
                 palette.highlight()
             } else {
@@ -103,7 +103,7 @@ fn paint_dock_preview(
         frame,
         4,
         p.surface,
-        Stroke::new(1., p.muted.gamma_multiply(0.55)),
+        Stroke::new(1_f32, p.muted.gamma_multiply(0.55)),
         egui::StrokeKind::Inside,
     );
     let (x, y, w, h) = match dock {
@@ -123,7 +123,7 @@ fn paint_dock_preview(
         for x in [-2.5, 2.5] {
             painter.line_segment(
                 [tip, tip + Vec2::new(x, 2.)],
-                Stroke::new(1.3, p.on_highlight()),
+                Stroke::new(1.3_f32, p.on_highlight()),
             );
         }
     } else {

@@ -437,7 +437,7 @@ impl WindowSetup {
             painter.rect_stroke(
                 cell,
                 0,
-                egui::Stroke::new(1., palette.border),
+                egui::Stroke::new(1_f32, palette.border),
                 egui::StrokeKind::Inside,
             );
         }

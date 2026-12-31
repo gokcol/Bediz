@@ -122,14 +122,14 @@ impl CaptureMagnifier {
         let image_rect = Rect::from_center_size(center, display_size);
         painter.circle_filled(center, radius + 2., Color32::from_gray(24));
         painter.add(egui::Shape::mesh(circular_lens(texture.id(), image_rect)));
-        painter.circle_stroke(center, radius, Stroke::new(1.5, CAPTURE_ACCENT));
+        painter.circle_stroke(center, radius, Stroke::new(1.5_f32, CAPTURE_ACCENT));
 
         let pixel = display_size / Vec2::new(sample.size[0] as f32, sample.size[1] as f32);
         let focus = Rect::from_center_size(center, pixel * 5.)
             .intersect(Rect::from_center_size(center, Vec2::splat(diameter * 0.6)));
         // Show the closest pixels without covering the whole preview in grid lines.
         let grid = painter.with_clip_rect(focus);
-        let line = Stroke::new(0.5, Color32::from_white_alpha(100));
+        let line = Stroke::new(0.5_f32, Color32::from_white_alpha(100));
         for step in [-1.5, -0.5, 0.5, 1.5] {
             let x = center.x + step * pixel.x;
             let y = center.y + step * pixel.y;
@@ -147,20 +147,20 @@ impl CaptureMagnifier {
                 center + direction * 5.,
                 center + direction * (radius * 0.32),
             ];
-            painter.line_segment(segment, Stroke::new(3., Color32::from_black_alpha(190)));
-            painter.line_segment(segment, Stroke::new(1., CAPTURE_ACCENT));
+            painter.line_segment(segment, Stroke::new(3_f32, Color32::from_black_alpha(190)));
+            painter.line_segment(segment, Stroke::new(1_f32, CAPTURE_ACCENT));
         }
         let target_pixel = Rect::from_center_size(center, pixel);
         painter.rect_stroke(
             target_pixel,
             0,
-            Stroke::new(1.5, Color32::from_gray(24)),
+            Stroke::new(1.5_f32, Color32::from_gray(24)),
             egui::StrokeKind::Outside,
         );
         painter.rect_stroke(
             target_pixel,
             0,
-            Stroke::new(0.75, CAPTURE_ACCENT),
+            Stroke::new(0.75_f32, CAPTURE_ACCENT),
             egui::StrokeKind::Outside,
         );
         let caption_rect = Rect::from_center_size(
@@ -292,13 +292,13 @@ pub fn paint_color(
     painter.rect_stroke(
         center.expand(1.),
         0.,
-        Stroke::new(3., Color32::BLACK),
+        Stroke::new(3_f32, Color32::BLACK),
         egui::StrokeKind::Outside,
     );
     painter.rect_stroke(
         center.expand(1.),
         0.,
-        Stroke::new(1., Color32::WHITE),
+        Stroke::new(1_f32, Color32::WHITE),
         egui::StrokeKind::Outside,
     );
     let [r, g, b, _] = image.get_pixel(sample.pixel[0], sample.pixel[1]).0;

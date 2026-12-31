@@ -23,11 +23,11 @@ fn preview(ui: &egui::Ui, rect: Rect, stroke: [u8; 4], fill: Option<ShapeFill>) 
         brush.decorate(ui.ctx(), &mut mesh, inside);
         painter.add(egui::Shape::mesh(mesh));
     }
-    painter.rect_stroke(rect, 2, Stroke::new(2., border), StrokeKind::Inside);
+    painter.rect_stroke(rect, 2, Stroke::new(2_f32, border), StrokeKind::Inside);
     painter.rect_stroke(
         rect.expand(0.5),
         2,
-        Stroke::new(0.7, p.muted.gamma_multiply(0.55)),
+        Stroke::new(0.7_f32, p.muted.gamma_multiply(0.55)),
         StrokeKind::Outside,
     );
 }
@@ -52,7 +52,7 @@ fn choice(
     appearance::satin_button(ui, rect, &r, selected, p.accent);
     if selected {
         ui.painter()
-            .rect_stroke(rect, 6, Stroke::new(1., p.accent), StrokeKind::Inside);
+            .rect_stroke(rect, 6, Stroke::new(1_f32, p.accent), StrokeKind::Inside);
     }
     paint(
         ui,
@@ -119,13 +119,17 @@ fn color_controls(
                         )
                     });
                     let p = appearance::palette(ui.ctx());
-                    ui.painter()
-                        .circle(rect.center(), 8., rgb(swatch), Stroke::new(0.7, p.border));
+                    ui.painter().circle(
+                        rect.center(),
+                        8.,
+                        rgb(swatch),
+                        Stroke::new(0.7_f32, p.border),
+                    );
                     if selected || r.hovered() {
                         ui.painter().circle_stroke(
                             rect.center(),
                             10.,
-                            Stroke::new(1.4, if selected { p.accent } else { p.muted }),
+                            Stroke::new(1.4_f32, if selected { p.accent } else { p.muted }),
                         );
                     }
                     if r.hover_hint(name).clicked() {
@@ -199,12 +203,12 @@ fn stop_button(ui: &mut egui::Ui, name: &str, enabled: bool, add: bool) -> bool 
         ui.painter().rect_stroke(
             rect.shrink(1.),
             6,
-            Stroke::new(1., p.border),
+            Stroke::new(1_f32, p.border),
             StrokeKind::Inside,
         );
         for d in [Vec2::X, Vec2::Y].into_iter().take(if add { 2 } else { 1 }) {
             ui.painter()
-                .line_segment([c - d * 5., c + d * 5.], Stroke::new(1.6, ink));
+                .line_segment([c - d * 5., c + d * 5.], Stroke::new(1.6_f32, ink));
         }
         r.hover_hint(name).clicked()
     })
@@ -235,7 +239,7 @@ fn stops(ui: &mut egui::Ui, brush: &mut ShapeFill) -> usize {
         }
         .decorate(ui.ctx(), &mut mesh, rail);
         ui.painter().add(egui::Shape::mesh(mesh));
-        for i in 0..n {
+        for (i, &color) in brush.colors[..n].iter().enumerate() {
             let c = rail
                 .left_center()
                 .lerp(rail.right_center(), i as f32 / (n - 1) as f32);
@@ -263,13 +267,13 @@ fn stops(ui: &mut egui::Ui, brush: &mut ShapeFill) -> usize {
                 ui.painter().circle_stroke(
                     c,
                     11.6,
-                    Stroke::new(1.8, if active == i { p.accent } else { p.muted }),
+                    Stroke::new(1.8_f32, if active == i { p.accent } else { p.muted }),
                 );
             }
             ui.painter()
-                .circle(c, 9., rgb(brush.colors[i]), Stroke::new(1.5, p.paper));
+                .circle(c, 9., rgb(color), Stroke::new(1.5_f32, p.paper));
             ui.painter()
-                .circle_stroke(c, 9.5, Stroke::new(0.7, p.border));
+                .circle_stroke(c, 9.5, Stroke::new(0.7_f32, p.border));
             if r.on_hover_cursor(egui::CursorIcon::PointingHand)
                 .hover_hint(name)
                 .clicked()
@@ -421,13 +425,13 @@ pub(super) fn border_icon(ui: &egui::Ui, rect: Rect, stroke: [u8; 4]) {
     ui.painter().rect_stroke(
         rect,
         4,
-        Stroke::new(4., Color32::from_rgba_unmultiplied(r, g, b, a)),
+        Stroke::new(4_f32, Color32::from_rgba_unmultiplied(r, g, b, a)),
         StrokeKind::Inside,
     );
     ui.painter().rect_stroke(
         rect,
         4,
-        Stroke::new(0.75, appearance::palette(ui.ctx()).border),
+        Stroke::new(0.75_f32, appearance::palette(ui.ctx()).border),
         StrokeKind::Outside,
     );
 }

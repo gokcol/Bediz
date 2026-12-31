@@ -166,7 +166,7 @@ fn template_card(ui: &mut egui::Ui, layout: Layout, selected: bool, width: f32) 
         rect,
         12,
         Stroke::new(
-            if selected { 1.7 } else { 1. },
+            if selected { 1.7 } else { 1_f32 },
             if emphasis { accent } else { p.border },
         ),
         StrokeKind::Inside,
@@ -195,7 +195,7 @@ fn setup_card(ui: &egui::Ui) -> egui::Frame {
     let p = appearance::palette(ui.ctx());
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1., p.border))
+        .stroke(Stroke::new(1_f32, p.border))
         .corner_radius(13)
         .inner_margin(14)
 }
@@ -342,7 +342,7 @@ fn page_preview(painter: &egui::Painter, bounds: Rect, layout: Layout, accent: C
         page,
         2,
         white,
-        Stroke::new(1., Color32::from_rgb(201, 212, 226)),
+        Stroke::new(1_f32, Color32::from_rgb(201, 212, 226)),
         StrokeKind::Inside,
     );
     painter.rect_filled(

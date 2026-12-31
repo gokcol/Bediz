@@ -46,7 +46,7 @@ pub(super) fn draw(image: &mut RgbaImage, origin_x: i32, origin_y: i32) -> Resul
                     return Err("The pointer drawing surface has no pixels.".into());
                 }
                 let bytes = std::slice::from_raw_parts_mut(bits.cast::<u8>(), image.as_raw().len());
-                for (dst, src) in bytes.chunks_exact_mut(4).zip(image.pixels()) {
+                for (dst, src) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(image.pixels()) {
                     dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
                 }
                 let old = SelectObject(dc, bitmap.into());
@@ -64,7 +64,7 @@ pub(super) fn draw(image: &mut RgbaImage, origin_x: i32, origin_y: i32) -> Resul
                 let _ = GdiFlush();
                 SelectObject(dc, old);
                 drawn.map_err(|e| e.to_string())?;
-                for (src, dst) in bytes.chunks_exact(4).zip(image.pixels_mut()) {
+                for (src, dst) in bytes.as_chunks::<4>().0.iter().zip(image.pixels_mut()) {
                     dst[0] = src[2];
                     dst[1] = src[1];
                     dst[2] = src[0];

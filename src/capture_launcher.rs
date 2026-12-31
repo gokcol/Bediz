@@ -281,7 +281,7 @@ fn switch(ui: &mut egui::Ui, rect: Rect, value: &mut bool, label: &str, help: &s
         ui.painter().rect_stroke(
             rect.expand2(Vec2::new(3., 0.)),
             6,
-            Stroke::new(1.5, p.ginger),
+            Stroke::new(1.5_f32, p.ginger),
             egui::StrokeKind::Inside,
         );
     }
@@ -304,7 +304,7 @@ fn segmented(
         track,
         8,
         p.navy,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     let inner = track.shrink(2.);
@@ -368,7 +368,7 @@ fn segmented(
             ui.painter().rect_stroke(
                 rect,
                 6,
-                Stroke::new(1.5, p.ginger),
+                Stroke::new(1.5_f32, p.ginger),
                 egui::StrokeKind::Inside,
             );
         }
@@ -404,7 +404,7 @@ fn pearl_icon_button(ui: &mut egui::Ui, rect: Rect, label: &str, icon: Icon) -> 
         ui.painter().rect_stroke(
             rect,
             7,
-            Stroke::new(1.5, p.ginger),
+            Stroke::new(1.5_f32, p.ginger),
             egui::StrokeKind::Inside,
         );
     }
@@ -443,7 +443,7 @@ fn launcher_content(
     ui.painter().rect_stroke(
         body,
         16,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     let tip = outer.center_top();
@@ -462,7 +462,7 @@ fn launcher_content(
             tip,
             tip + Vec2::new(NOTCH, NOTCH),
         ],
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
     );
     for (from, to) in [(16., W * 0.5 - NOTCH - 2.), (W * 0.5 + NOTCH + 2., W - 16.)] {
         ui.painter().line_segment(
@@ -470,7 +470,10 @@ fn launcher_content(
                 bounds.min + Vec2::new(from, 1.5),
                 bounds.min + Vec2::new(to, 1.5),
             ],
-            Stroke::new(1., Color32::from_white_alpha(if dark { 26 } else { 200 })),
+            Stroke::new(
+                1_f32,
+                Color32::from_white_alpha(if dark { 26 } else { 200 }),
+            ),
         );
     }
     // Scope the dropdown and popup colors to this panel; never alter the editor theme.
@@ -484,7 +487,7 @@ fn launcher_content(
     ui.painter()
         .circle_filled(mark, 10., p.accent.gamma_multiply(0.35));
     ui.painter()
-        .circle_stroke(mark, 6.5, Stroke::new(1.2, p.ginger));
+        .circle_stroke(mark, 6.5, Stroke::new(1.2_f32, p.ginger));
     for i in 0..6 {
         let angle = i as f32 * std::f32::consts::TAU / 6.;
         ui.painter().line_segment(
@@ -492,7 +495,7 @@ fn launcher_content(
                 mark + Vec2::angled(angle) * 6.5,
                 mark + Vec2::angled(angle + 1.4) * 2.8,
             ],
-            Stroke::new(1., p.ginger),
+            Stroke::new(1_f32, p.ginger),
         );
     }
     let title = ui.painter().text(
@@ -560,7 +563,7 @@ fn launcher_content(
         mode_track,
         11,
         p.navy,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     let mut modes = ui.new_child(
@@ -636,7 +639,7 @@ fn launcher_content(
             send_track,
             8,
             p.navy,
-            Stroke::new(1., p.border),
+            Stroke::new(1_f32, p.border),
             egui::StrokeKind::Inside,
         );
         appearance::icon(
@@ -764,7 +767,7 @@ fn launcher_content(
             bounds.min + Vec2::new(336., 106.),
             bounds.min + Vec2::new(336., 257.),
         ],
-        Stroke::new(1., p.border.gamma_multiply(0.7)),
+        Stroke::new(1_f32, p.border.gamma_multiply(0.7)),
     );
     let capture_rect = at(356., 102., 92., 92.);
     let capture = ui
@@ -816,7 +819,7 @@ fn launcher_content(
                 ui.painter().rect_stroke(
                     capture_rect,
                     46,
-                    Stroke::new(1., Color32::from_rgb(255, 150, 132)),
+                    Stroke::new(1_f32, Color32::from_rgb(255, 150, 132)),
                     egui::StrokeKind::Inside,
                 );
             } else {
@@ -859,7 +862,7 @@ fn launcher_content(
                 ui.painter().rect_stroke(
                     capture_rect.expand(3.),
                     49,
-                    Stroke::new(1.5, p.ginger),
+                    Stroke::new(1.5_f32, p.ginger),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -939,7 +942,7 @@ fn launcher_content(
                 key,
                 5,
                 Stroke::new(
-                    if highlighted { 1.5 } else { 1. },
+                    if highlighted { 1.5 } else { 1_f32 },
                     if highlighted {
                         p.ginger
                     } else {

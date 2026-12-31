@@ -242,7 +242,7 @@ Store package after certification. See the
 
 ## Run
 
-Install rustup (the repository pins Rust 1.93.1). On Mac, use Xcode 26 or later to build with the Speech framework. On Windows, install the Visual Studio C++ build tools and a Windows SDK.
+Install rustup (the repository pins Rust 1.100.1). On Mac, use Xcode 26 or later to build with the Speech framework. On Windows, install the Visual Studio C++ build tools and a Windows SDK.
 
 ```sh
 cargo run

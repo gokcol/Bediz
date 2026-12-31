@@ -406,7 +406,7 @@ impl EditorState {
                 ui.painter().rect_stroke(
                     response.rect.expand(3.),
                     0.,
-                    Stroke::new(1., Color32::from_gray(55)),
+                    Stroke::new(1_f32, Color32::from_gray(55)),
                     StrokeKind::Outside,
                 );
                 draft.focus_editor(&response, &annotation.text);
@@ -651,7 +651,7 @@ fn paint_alignment(p: &egui::Painter, rect: Rect, alignment: Alignment, ink: Col
         let y = rect.center().y - 6. + row as f32 * 4.;
         p.line_segment(
             [egui::pos2(x, y), egui::pos2(x + width, y)],
-            Stroke::new(1.5, ink),
+            Stroke::new(1.5_f32, ink),
         );
     }
 }
@@ -732,7 +732,7 @@ fn inline_color_button(
         p.rect_stroke(
             chip,
             4,
-            Stroke::new(0.7, appearance::palette(p.ctx()).muted),
+            Stroke::new(0.7_f32, appearance::palette(p.ctx()).muted),
             StrokeKind::Inside,
         );
     });

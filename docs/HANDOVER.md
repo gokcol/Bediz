@@ -290,7 +290,7 @@ The user explicitly rejected managing a captured PNG and a separate edited proje
 
 ## Source orientation and validation
 
-This is a **native Rust/egui/winit/wgpu app**, not a web app. Rust is pinned to **1.93.1**. Supported targets are macOS 14+ and Windows.
+This is a **native Rust/egui/winit/wgpu app**, not a web app. Rust is pinned to **1.100.1**. Supported targets are macOS 14+ and Windows.
 
 - App/workers/state: `src/app.rs`, `src/runtime.rs`, `src/desktop.rs` and `src/desktop/`.
 - Editor/canvas/annotations: `src/editor.rs`, `src/canvas.rs`, `src/document.rs`, `src/object_properties.rs`, `src/render.rs`, related split modules.

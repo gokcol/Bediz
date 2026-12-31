@@ -91,7 +91,7 @@ pub(super) fn palette(ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
                 rect.center(),
                 if selected { 10.5 } else { 8. },
                 Stroke::new(
-                    1.,
+                    1_f32,
                     if selected {
                         crate::appearance::palette(ui.ctx()).accent
                     } else {
@@ -173,7 +173,7 @@ fn paint_endpoint(ui: &egui::Ui, rect: Rect, cap: Endpoint, start: bool) {
     let center = rect.center();
     let left = Pos2::new(rect.left() + 4., center.y);
     let right = Pos2::new(rect.right() - 4., center.y);
-    p.line_segment([left, right], Stroke::new(2., color));
+    p.line_segment([left, right], Stroke::new(2_f32, color));
     let tip = if start { left } else { right };
     let dir = if start { -1. } else { 1. };
     let base = tip - Vec2::new(dir * 9., 0.);
@@ -191,7 +191,7 @@ fn paint_endpoint(ui: &egui::Ui, rect: Rect, cap: Endpoint, start: bool) {
         Endpoint::Open => {
             p.add(egui::Shape::line(
                 vec![top, tip, bottom],
-                Stroke::new(2., color),
+                Stroke::new(2_f32, color),
             ));
         }
         Endpoint::Circle => {
@@ -212,7 +212,7 @@ fn paint_endpoint(ui: &egui::Ui, rect: Rect, cap: Endpoint, start: bool) {
         Endpoint::Bar => {
             p.line_segment(
                 [tip + Vec2::new(0., -5.), tip + Vec2::new(0., 5.)],
-                Stroke::new(2.5, color),
+                Stroke::new(2.5_f32, color),
             );
         }
     }
@@ -228,7 +228,7 @@ fn paint_pattern(ui: &egui::Ui, rect: Rect, pattern: Pattern) {
         } else {
             ui.painter().line_segment(
                 [start + Vec2::new(lo, 0.), start + Vec2::new(hi, 0.)],
-                Stroke::new(2.5, color),
+                Stroke::new(2.5_f32, color),
             );
         }
     }
@@ -294,7 +294,7 @@ fn pattern_menu(ui: &mut egui::Ui, value: &mut Pattern) -> bool {
             response.rect.right_center() + Vec2::new(-11., 2.),
             response.rect.right_center() + Vec2::new(-7., -2.),
         ],
-        Stroke::new(1.5, ui.visuals().text_color()),
+        Stroke::new(1.5_f32, ui.visuals().text_color()),
     ));
     response.hover_hint("Line style");
     changed
@@ -343,7 +343,7 @@ fn endpoint_menu(ui: &mut egui::Ui, value: &mut Endpoint, start: bool) -> bool {
             response.rect.right_center() + Vec2::new(-11., 2.),
             response.rect.right_center() + Vec2::new(-7., -2.),
         ],
-        Stroke::new(1.5, ui.visuals().text_color()),
+        Stroke::new(1.5_f32, ui.visuals().text_color()),
     ));
     response.hover_hint(if start {
         "Start endpoint"
@@ -420,7 +420,7 @@ fn route_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool, i
             );
         }
         let color = ui.visuals().text_color();
-        let stroke = Stroke::new(1.7, color);
+        let stroke = Stroke::new(1.7_f32, color);
         let center = rect.center();
         let p = |x, y| center + Vec2::new(x, y);
         let arrowhead = |tip: Pos2, d: f32| {
@@ -449,7 +449,7 @@ fn route_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool, i
             4 => {
                 ui.painter().add(egui::Shape::line(
                     vec![p(-11., -5.), p(-4., -9.), p(4., -2.), p(11., -5.)],
-                    Stroke::new(1., ui.visuals().weak_text_color()),
+                    Stroke::new(1_f32, ui.visuals().weak_text_color()),
                 ));
                 ui.painter().line_segment([p(-12., 5.), p(12., 5.)], stroke);
             }
@@ -457,7 +457,7 @@ fn route_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool, i
                 ui.painter().circle_stroke(p(-6., 0.), 5., stroke);
                 ui.painter().circle_stroke(p(6., 0.), 5., stroke);
                 ui.painter()
-                    .line_segment([p(-4., 8.), p(4., -8.)], Stroke::new(2., color));
+                    .line_segment([p(-4., 8.), p(4., -8.)], Stroke::new(2_f32, color));
             }
         }
         response.hover_hint(label).clicked()
@@ -619,7 +619,7 @@ pub(super) fn quick_frame(ui: &egui::Ui) -> egui::Frame {
         .fill(p.surface)
         .corner_radius(11)
         .inner_margin(4)
-        .stroke(Stroke::new(1., p.border.lerp_to_gamma(p.muted, 0.12)))
+        .stroke(Stroke::new(1_f32, p.border.lerp_to_gamma(p.muted, 0.12)))
         .shadow(crate::appearance::floating_shadow(p))
 }
 
@@ -1013,7 +1013,7 @@ impl EditorState {
                 ui.painter().rect_stroke(
                     r.shrink(2.),
                     4,
-                    Stroke::new(0.7, crate::appearance::palette(ui.ctx()).border),
+                    Stroke::new(0.7_f32, crate::appearance::palette(ui.ctx()).border),
                     StrokeKind::Inside,
                 );
             });
@@ -1037,7 +1037,7 @@ impl EditorState {
             });
         }
         let response = quick_button(ui, "Stroke weight", |ui, r| {
-            for (offset, width) in [(-6., 1.), (0., 2.), (6., 3.5)] {
+            for (offset, width) in [(-6., 1.), (0., 2_f32), (6., 3.5)] {
                 ui.painter().line_segment(
                     [
                         r.left_center() + Vec2::new(2., offset),
@@ -1086,14 +1086,14 @@ impl EditorState {
                 let painter = ui.painter();
                 painter.line_segment(
                     [Pos2::new(center.x, top), Pos2::new(center.x, bottom)],
-                    Stroke::new(3., colors.border),
+                    Stroke::new(3_f32, colors.border),
                 );
                 painter.line_segment(
                     [center, Pos2::new(center.x, bottom)],
-                    Stroke::new(3., colors.accent),
+                    Stroke::new(3_f32, colors.accent),
                 );
                 painter.circle_filled(center, 6., colors.paper);
-                painter.circle_stroke(center, 6., Stroke::new(1.5, colors.accent));
+                painter.circle_stroke(center, 6., Stroke::new(1.5_f32, colors.accent));
                 changed |= response.hover_hint("Stroke weight").changed();
             });
         });
@@ -1533,7 +1533,7 @@ impl EditorState {
                             let center = rect.center() + Vec2::new(0., y);
                             ui.painter().line_segment(
                                 [center - Vec2::new(6., 0.), center + Vec2::new(6., 0.)],
-                                Stroke::new(1.15, ink),
+                                Stroke::new(1.15_f32, ink),
                             );
                             ui.painter()
                                 .circle_filled(center + Vec2::new(offset, 0.), 1.7, ink);

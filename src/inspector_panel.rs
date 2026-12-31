@@ -220,7 +220,7 @@ pub(super) fn toggle_button(ui: &mut egui::Ui, expanded: bool, size: Vec2) -> eg
             ink.gamma_multiply(0.28),
         );
     }
-    let stroke = Stroke::new(1.5, ink);
+    let stroke = Stroke::new(1.5_f32, ink);
     painter.rect_stroke(window, 3., stroke, egui::StrokeKind::Inside);
     painter.line_segment(
         [
@@ -477,7 +477,7 @@ pub(super) fn overlay<R>(ui: &egui::Ui, rect: Rect, contents: impl FnOnce(&mut e
             let frame = egui::Frame::new()
                 .fill(palette.paper)
                 .corner_radius(10)
-                .stroke(Stroke::new(1., palette.border))
+                .stroke(Stroke::new(1_f32, palette.border))
                 .inner_margin(PANEL_MARGIN);
             let size = (rect.size() - frame.total_margin().sum()).max(Vec2::ZERO);
             frame.show(ui, |ui| {
@@ -624,7 +624,7 @@ pub(super) fn dock<R>(
             Pos2::new(edge, workspace.bottom()),
         ],
         Stroke::new(
-            if active { 2. } else { 1. },
+            if active { 2. } else { 1_f32 },
             if active {
                 palette.highlight()
             } else {

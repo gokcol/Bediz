@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install 1.93.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Prepare native English recognition on the disposable runner
         shell: powershell
         run: |

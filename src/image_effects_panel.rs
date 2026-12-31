@@ -498,7 +498,7 @@ fn effect_style_tabs(ui: &mut egui::Ui, selected_tab: &mut u8) {
     let palette = appearance::palette(ui.ctx());
     egui::Frame::new()
         .fill(palette.base.lerp_to_gamma(palette.paper, 0.45))
-        .stroke(Stroke::new(1., palette.border))
+        .stroke(Stroke::new(1_f32, palette.border))
         .corner_radius(8)
         .inner_margin(4)
         .show(ui, |ui| {
@@ -548,7 +548,7 @@ fn effect_style_tabs(ui: &mut egui::Ui, selected_tab: &mut u8) {
                             ui.painter().rect_stroke(
                                 rect,
                                 5,
-                                Stroke::new(1., ink.gamma_multiply(0.52)),
+                                Stroke::new(1_f32, ink.gamma_multiply(0.52)),
                                 StrokeKind::Inside,
                             );
                         }
@@ -604,7 +604,7 @@ fn paint_effect_icon(p: &egui::Painter, center: Pos2, glyph: EffectIcon, ink: Co
             p.rect_stroke(
                 rect(-4.5, -2.5, 4.5, 2.5),
                 1.,
-                Stroke::new(1., ink),
+                Stroke::new(1_f32, ink),
                 StrokeKind::Inside,
             );
         }
@@ -633,11 +633,11 @@ fn paint_effect_icon(p: &egui::Painter, center: Pos2, glyph: EffectIcon, ink: Co
                 stroke,
                 StrokeKind::Inside,
             );
-            p.line_segment([at(-8., 0.), at(8., 0.)], Stroke::new(1., ink));
+            p.line_segment([at(-8., 0.), at(8., 0.)], Stroke::new(1_f32, ink));
             p.rect_stroke(
                 rect(-6., 2., 6., 7.),
                 1.,
-                Stroke::new(1.2, ink.gamma_multiply(0.55)),
+                Stroke::new(1.2_f32, ink.gamma_multiply(0.55)),
                 StrokeKind::Inside,
             );
         }
@@ -649,7 +649,7 @@ fn paint_effect_icon(p: &egui::Painter, center: Pos2, glyph: EffectIcon, ink: Co
         }
         EffectIcon::Filters => {
             for (x, y) in [(0., -3.), (-3.5, 3.), (3.5, 3.)] {
-                p.circle(at(x, y), 3.8, tint, Stroke::new(1.25, ink));
+                p.circle(at(x, y), 3.8, tint, Stroke::new(1.25_f32, ink));
             }
         }
         EffectIcon::Adjust => appearance::icon(p, center, DialogIcon::Settings, ink, 15.),
@@ -721,7 +721,7 @@ fn effect_card(
             appearance::palette(ui.ctx()).paper
         },
         Stroke::new(
-            if selected { 2. } else { 1. },
+            if selected { 2. } else { 1_f32 },
             if selected {
                 appearance::palette(ui.ctx()).accent
             } else {
@@ -748,7 +748,7 @@ fn effect_card(
             preview,
             2.,
             Stroke::new(
-                2.,
+                2_f32,
                 if index == 3 {
                     appearance::palette(ui.ctx()).ink
                 } else {
@@ -774,7 +774,7 @@ fn effect_card(
                 preview.min + Vec2::new(34., y),
             ],
             Stroke::new(
-                2.,
+                2_f32,
                 if index == 5 {
                     Color32::from_gray(130)
                 } else {
@@ -860,7 +860,7 @@ fn edge_card(
             appearance::palette(ui.ctx()).paper
         },
         Stroke::new(
-            if selected { 2. } else { 1. },
+            if selected { 2. } else { 1_f32 },
             if selected {
                 appearance::palette(ui.ctx()).accent
             } else {
@@ -944,7 +944,7 @@ fn style_card(
             appearance::palette(ui.ctx()).paper
         },
         Stroke::new(
-            if selected { 2. } else { 1. },
+            if selected { 2. } else { 1_f32 },
             if selected {
                 appearance::palette(ui.ctx()).accent
             } else {

@@ -613,7 +613,9 @@ mod tests {
         audio.copy(AUDIO_RATE / 5, &mut buffer).unwrap();
         assert!(
             buffer
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .any(|byte| i16::from_le_bytes([byte[0], byte[1]]).unsigned_abs() > 500)
         );
     }

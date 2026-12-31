@@ -268,18 +268,18 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, style: CalloutStyle, color: Col
     });
     a.callout_style = style;
     for points in parts(&a) {
-        p.add(Shape::closed_line(points, Stroke::new(1.5, color)));
+        p.add(Shape::closed_line(points, Stroke::new(1.5_f32, color)));
     }
     if style == CalloutStyle::Note {
         let r = body(&a);
         let fold = r.min + r.size() * Vec2::new(0.8, 0.2);
         p.line_segment(
             [r.min + r.size() * Vec2::new(0.8, 0.), fold],
-            Stroke::new(1., color),
+            Stroke::new(1_f32, color),
         );
         p.line_segment(
             [fold, r.min + r.size() * Vec2::new(1., 0.2)],
-            Stroke::new(1., color),
+            Stroke::new(1_f32, color),
         );
     }
 }

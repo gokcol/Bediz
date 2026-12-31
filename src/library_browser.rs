@@ -184,7 +184,7 @@ impl LibraryPanel {
                 .fill(crate::appearance::surface(ui.ctx()))
                 .corner_radius(6)
                 .inner_margin(6)
-                .stroke(Stroke::new(1., crate::appearance::palette(ui.ctx()).border))
+                .stroke(Stroke::new(1_f32, crate::appearance::palette(ui.ctx()).border))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if icon_button(
@@ -275,7 +275,7 @@ impl LibraryPanel {
                     .corner_radius(6)
                     .inner_margin(10)
                     .stroke(Stroke::new(
-                        1.,
+                        1_f32,
                         if classic { rail_fill } else { palette.border },
                     ))
                     .show(ui, |ui| {
@@ -303,7 +303,7 @@ impl LibraryPanel {
             let p = appearance::palette(ui.ctx());
             egui::Frame::NONE
                 .fill(p.surface)
-                .stroke(Stroke::new(1., p.border))
+                .stroke(Stroke::new(1_f32, p.border))
                 .corner_radius(10)
                 .inner_margin(egui::Margin::symmetric(7, 4))
                 .show(ui, |ui| {
@@ -465,7 +465,7 @@ impl LibraryPanel {
                 ui.painter().line_segment(
                     [divider.left_center(), divider.right_center()],
                     Stroke::new(
-                        1.,
+                        1_f32,
                         if classic {
                             Color32::from_gray(68)
                         } else {
@@ -784,7 +784,7 @@ impl LibraryPanel {
                     rect,
                     2.,
                     accent.gamma_multiply(0.13),
-                    Stroke::new(1., accent),
+                    Stroke::new(1_f32, accent),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -848,11 +848,11 @@ impl LibraryPanel {
             )
         });
         let border = if selected {
-            Stroke::new(2., appearance::palette(ui.ctx()).highlight())
+            Stroke::new(2_f32, appearance::palette(ui.ctx()).highlight())
         } else if response.hovered() {
-            Stroke::new(1., appearance::palette(ui.ctx()).highlight())
+            Stroke::new(1_f32, appearance::palette(ui.ctx()).highlight())
         } else {
-            Stroke::new(1., crate::appearance::palette(ui.ctx()).border)
+            Stroke::new(1_f32, crate::appearance::palette(ui.ctx()).border)
         };
         ui.painter().rect_filled(
             rect.shrink(2.).translate(Vec2::new(0., 2.)),

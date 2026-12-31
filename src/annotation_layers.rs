@@ -103,7 +103,7 @@ pub(super) fn paint_layer_badge(ui: &egui::Ui, badge: Rect, annotation: &Annotat
     if annotation.kind.is_shape() {
         ui.painter().add(egui::Shape::closed_line(
             crate::shapes::outline(annotation.kind, badge.shrink(3.)),
-            Stroke::new(1.5, color),
+            Stroke::new(1.5_f32, color),
         ));
         return;
     }
@@ -159,7 +159,7 @@ fn layer_toggle(ui: &mut egui::Ui, label: &str, toggle: LayerToggle) -> egui::Re
     let painter = ui.painter();
     let center = rect.center();
     let at = |x, y| center + Vec2::new(x, y);
-    let stroke = Stroke::new(1.5, ink);
+    let stroke = Stroke::new(1.5_f32, ink);
     let curve = |points| {
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
             points,
@@ -177,7 +177,7 @@ fn layer_toggle(ui: &mut egui::Ui, label: &str, toggle: LayerToggle) -> egui::Re
                 painter.circle_filled(center, 2.65, ink);
                 painter.circle_filled(at(-0.8, -0.8), 0.8, palette.surface);
             } else {
-                painter.line_segment([at(-6.7, 6.1), at(6.7, -6.1)], Stroke::new(1.8, ink));
+                painter.line_segment([at(-6.7, 6.1), at(6.7, -6.1)], Stroke::new(1.8_f32, ink));
             }
         }
         LayerToggle::Lock(locked) => {
@@ -195,7 +195,7 @@ fn layer_toggle(ui: &mut egui::Ui, label: &str, toggle: LayerToggle) -> egui::Re
                 painter.line_segment([at(3.5, -3.7), at(3.5, -0.5)], stroke);
             }
             painter.circle_filled(at(0., 2.5), 1.0, ink);
-            painter.line_segment([at(0., 2.5), at(0., 4.8)], Stroke::new(1.15, ink));
+            painter.line_segment([at(0., 2.5), at(0., 4.8)], Stroke::new(1.15_f32, ink));
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -591,7 +591,7 @@ impl EditorState {
                     crate::appearance::palette(ui.ctx()).paper
                 })
                 .stroke(Stroke::new(
-                    1.,
+                    1_f32,
                     if selected {
                         crate::appearance::palette(ui.ctx()).accent
                     } else {

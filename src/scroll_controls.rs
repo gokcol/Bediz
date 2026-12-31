@@ -173,8 +173,8 @@ impl ScrollSetup {
         let ink = Color32::from_rgb(71, 239, 207);
         let guide = |a: Pos2, b: Pos2, corner: Pos2| {
             painter.rect_filled(Rect::from_two_pos(a, corner), 0, ink.gamma_multiply(0.18));
-            painter.line_segment([a, b], Stroke::new(3., Color32::from_black_alpha(175)));
-            painter.line_segment([a, b], Stroke::new(1.5, ink));
+            painter.line_segment([a, b], Stroke::new(3_f32, Color32::from_black_alpha(175)));
+            painter.line_segment([a, b], Stroke::new(1.5_f32, ink));
         };
         for (n, x, corner) in [
             (left, rect.left() + left as f32 * dx, rect.left_bottom()),
@@ -306,7 +306,7 @@ pub(super) fn setup(
         .frame(
             egui::Frame::popup(&button.ctx.style())
                 .fill(p.paper)
-                .stroke(Stroke::new(1., p.border))
+                .stroke(Stroke::new(1_f32, p.border))
                 .inner_margin(14)
                 .corner_radius(14),
         )
@@ -579,7 +579,7 @@ fn panorama_options(ui: &mut egui::Ui, setup: &mut ScrollSetup, look: &CaptureLo
 // Show the path, without implying a predetermined number of tiles.
 fn panorama_route(painter: &egui::Painter, rect: Rect, p: appearance::Palette) {
     let r = rect.shrink(6.);
-    let stroke = Stroke::new(2., p.accent);
+    let stroke = Stroke::new(2_f32, p.accent);
     let path = vec![
         r.left_top(),
         r.right_top(),
@@ -906,7 +906,7 @@ pub(super) fn paint_preview(
     if let Some(marker) = marker {
         for (width, color) in [
             (3., Color32::from_black_alpha(168)),
-            (1.5, Color32::from_rgb(71, 239, 207)),
+            (1.5_f32, Color32::from_rgb(71, 239, 207)),
         ] {
             painter.rect_stroke(
                 marker,

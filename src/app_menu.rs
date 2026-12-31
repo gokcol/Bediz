@@ -13,7 +13,7 @@ pub(super) fn config(ctx: &egui::Context) -> egui::containers::menu::MenuConfig 
             egui::containers::menu::menu_style(style);
             style.spacing.menu_margin = egui::Margin::ZERO;
             style.visuals.window_fill = palette.paper;
-            style.visuals.window_stroke = Stroke::new(1., palette.border);
+            style.visuals.window_stroke = Stroke::new(1_f32, palette.border);
             style.visuals.menu_corner_radius = egui::CornerRadius::same(8);
             style.visuals.popup_shadow = egui::Shadow {
                 offset: [0, 8],
@@ -43,7 +43,7 @@ pub(super) fn row(
                 rect,
                 5,
                 appearance::palette(ui.ctx()).cream,
-                Stroke::new(1., appearance::palette(ui.ctx()).border),
+                Stroke::new(1_f32, appearance::palette(ui.ctx()).border),
                 egui::StrokeKind::Inside,
             );
         }
@@ -115,7 +115,7 @@ impl MyImageApp {
             rect,
             6,
             palette.cream,
-            Stroke::new(1., palette.border),
+            Stroke::new(1_f32, palette.border),
             egui::StrokeKind::Inside,
         );
         for response in [&picker, &play] {
@@ -132,7 +132,7 @@ impl MyImageApp {
                 film.right_top() + Vec2::Y * 7.,
                 film.right_bottom() - Vec2::Y * 7.,
             ],
-            Stroke::new(1., palette.border),
+            Stroke::new(1_f32, palette.border),
         );
         appearance::icon(p, film.center(), Icon::Film, palette.highlight(), 18.);
         p.text(
@@ -509,7 +509,7 @@ fn capture_settings(ui: &mut egui::Ui, active: &mut crate::capture_panel::Captur
                     painter.rect_stroke(
                         card,
                         5,
-                        egui::Stroke::new(1., look.palette.border),
+                        egui::Stroke::new(1_f32, look.palette.border),
                         egui::StrokeKind::Inside,
                     );
                     appearance::gradient(
@@ -700,7 +700,7 @@ fn day_style_preview(painter: &egui::Painter, center: Pos2, style: DayStyle) {
                 rect(-24., -12., 48., 24.),
                 4,
                 palette.surface,
-                Stroke::new(1.5, accent),
+                Stroke::new(1.5_f32, accent),
                 egui::StrokeKind::Inside,
             );
             painter.rect_filled(rect(-20., -8., 16., 3.), 1, accent);
@@ -756,7 +756,7 @@ fn pointer_choice(
             palette.base
         },
         Stroke::new(
-            if selected { 1.5 } else { 1. },
+            if selected { 1.5 } else { 1_f32 },
             if selected || response.hovered() || response.has_focus() {
                 palette.highlight()
             } else {
@@ -829,9 +829,9 @@ fn workspace_picker(
                 )
             });
             let stroke = if selected || response.hovered() || response.has_focus() {
-                Stroke::new(if selected { 2. } else { 1. }, theme.highlight())
+                Stroke::new(if selected { 2. } else { 1_f32 }, theme.highlight())
             } else {
-                Stroke::new(1., theme.border)
+                Stroke::new(1_f32, theme.border)
             };
             ui.painter().rect(
                 rect,
@@ -927,7 +927,12 @@ fn workspace_preview(
             if i == 1 { p.highlight() } else { p.muted },
         );
     }
-    painter.rect_stroke(rect, 6, Stroke::new(1., p.border), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        6,
+        Stroke::new(1_f32, p.border),
+        egui::StrokeKind::Inside,
+    );
 }
 
 #[cfg(test)]

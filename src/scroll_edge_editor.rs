@@ -178,7 +178,7 @@ impl Editor {
             }
         }
         paint_capture_outline(&painter, outer, false);
-        for (width, color) in [(3.5, INK), (1.5, MINT)] {
+        for (width, color) in [(3.5, INK), (1.5_f32, MINT)] {
             painter.rect_stroke(body, 0, Stroke::new(width, color), egui::StrokeKind::Middle);
         }
         let pointer = ctx
@@ -206,7 +206,7 @@ impl Editor {
                 continue;
             }
             painter.rect_filled(grip, 6, if active[i] { Color32::WHITE } else { MINT });
-            painter.rect_stroke(grip, 6, Stroke::new(1.5, INK), egui::StrokeKind::Middle);
+            painter.rect_stroke(grip, 6, Stroke::new(1.5_f32, INK), egui::StrokeKind::Middle);
             let size = if i < 2 {
                 Vec2::new(2., grip.height() * 0.45)
             } else {
@@ -222,7 +222,7 @@ impl Editor {
                 body.right_bottom(),
             ] {
                 painter.circle_filled(corner, 5., MINT);
-                painter.circle_stroke(corner, 5., Stroke::new(1.5, INK));
+                painter.circle_stroke(corner, 5., Stroke::new(1.5_f32, INK));
             }
         }
     }
@@ -252,7 +252,7 @@ impl Editor {
                 apply_look(ui, look);
                 egui::Frame::popup(ui.style())
                     .fill(p.paper)
-                    .stroke(Stroke::new(1., p.border))
+                    .stroke(Stroke::new(1_f32, p.border))
                     .corner_radius(12)
                     .inner_margin(9)
                     .show(ui, |ui| {

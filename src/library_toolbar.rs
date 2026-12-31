@@ -21,7 +21,7 @@ impl LibraryPanel {
         let mut changed = false;
         egui::Frame::NONE
             .fill(p.surface)
-            .stroke(Stroke::new(1., p.border))
+            .stroke(Stroke::new(1_f32, p.border))
             .corner_radius(10)
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {

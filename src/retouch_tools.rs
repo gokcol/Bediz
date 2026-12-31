@@ -411,7 +411,7 @@ impl EditorState {
             ui.painter().rect_stroke(
                 screen,
                 0.,
-                Stroke::new(1.5, crate::appearance::palette(ui.ctx()).accent),
+                Stroke::new(1.5_f32, crate::appearance::palette(ui.ctx()).accent),
                 StrokeKind::Outside,
             );
         }

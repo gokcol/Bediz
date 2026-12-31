@@ -79,8 +79,10 @@ fn custom_pad(ui: &mut egui::Ui, path: &mut TextPath) {
     if path.closed {
         points.push(points[0]);
     }
-    ui.painter()
-        .add(egui::Shape::line(points.clone(), Stroke::new(2., accent)));
+    ui.painter().add(egui::Shape::line(
+        points.clone(),
+        Stroke::new(2_f32, accent),
+    ));
     let draw_id = ui.id().with("draw-text-path");
     let mut drawing = ui
         .ctx()

@@ -39,7 +39,12 @@ Actions runs independent checks, so a runner queue does not delay publication.
 ### Windows VM prerequisites
 
 Keep the installed offline tools on the VM. The launcher recognizes the original
-build 286 installation. For a replacement kit set `BEDIZ_WINDOWS_TOOLS` to a
+build 286 installation. Install updated Windows x64 compilers alongside it,
+for example in `rust-1.100.1/bin` under the same tools directory. The launcher
+first looks for `rust-<version>` matching the tag's `rust-toolchain.toml`, then
+falls back to `rust` and checks the compiler version before building.
+
+For a replacement kit set `BEDIZ_WINDOWS_TOOLS` to a
 local directory containing `rust/bin` (pinned Windows x64 Rust and Cargo),
 `git/cmd`, `ps/pwsh.exe` (PowerShell 7) and `cache` (offline Cargo home).
 Install Visual C++ x64 tools, the Windows SDK with MakePri and MakeAppx,

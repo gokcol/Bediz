@@ -128,7 +128,7 @@ impl Previews {
             }
             appearance::icon(painter, bounds.center(), Icon::View, p.muted, 20.);
         }
-        painter.rect_stroke(bounds, 6, Stroke::new(1., p.border), StrokeKind::Inside);
+        painter.rect_stroke(bounds, 6, Stroke::new(1_f32, p.border), StrokeKind::Inside);
     }
 }
 
@@ -268,7 +268,7 @@ pub(super) fn row(
         (p.surface, p.border)
     };
     ui.painter()
-        .rect(rect, 10, fill, Stroke::new(1., edge), StrokeKind::Inside);
+        .rect(rect, 10, fill, Stroke::new(1_f32, edge), StrokeKind::Inside);
     let inner = rect.shrink(9.);
     let width = inner.width();
     let center = rect.center().y;

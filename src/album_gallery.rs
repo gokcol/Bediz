@@ -328,9 +328,9 @@ impl Gallery {
                 palette.surface
             },
             if highlighted {
-                Stroke::new(if selected { 2. } else { 1. }, palette.accent)
+                Stroke::new(if selected { 2. } else { 1_f32 }, palette.accent)
             } else {
-                Stroke::new(1., palette.border)
+                Stroke::new(1_f32, palette.border)
             },
             egui::StrokeKind::Inside,
         );

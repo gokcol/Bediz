@@ -144,7 +144,7 @@ impl EditorState {
         painter.add(egui::Shape::convex_polygon(
             bucket,
             Color32::WHITE,
-            Stroke::new(4., Color32::WHITE),
+            Stroke::new(4_f32, Color32::WHITE),
         ));
         let color = self.fill_tool.color;
         for (x, y) in [(14., -19.), (17., -16.)] {
@@ -157,10 +157,13 @@ impl EditorState {
         painter.add(egui::Shape::convex_polygon(
             vec![p(6., -16.), p(17., -27.), p(28., -16.), p(17., -5.)],
             Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]),
-            Stroke::new(1.5, ink),
+            Stroke::new(1.5_f32, ink),
         ));
         let handle = vec![p(11., -19.), p(11., -29.), p(18., -29.), p(22., -24.)];
-        for stroke in [Stroke::new(4., Color32::WHITE), Stroke::new(1.5, ink)] {
+        for stroke in [
+            Stroke::new(4_f32, Color32::WHITE),
+            Stroke::new(1.5_f32, ink),
+        ] {
             painter.add(egui::Shape::line(handle.clone(), stroke));
             painter.line_segment([p(6., -16.), p(28., -16.)], stroke);
         }
@@ -175,15 +178,15 @@ impl EditorState {
         painter.add(egui::Shape::convex_polygon(
             drop.clone(),
             Color32::WHITE,
-            Stroke::new(4., Color32::WHITE),
+            Stroke::new(4_f32, Color32::WHITE),
         ));
         painter.add(egui::Shape::convex_polygon(
             drop,
             Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]),
-            Stroke::new(1.5, ink),
+            Stroke::new(1.5_f32, ink),
         ));
         if color[3] == 0 {
-            painter.line_segment([p(13., -12.), p(21., -20.)], Stroke::new(2., ink));
+            painter.line_segment([p(13., -12.), p(21., -20.)], Stroke::new(2_f32, ink));
         }
     }
 
@@ -536,7 +539,7 @@ impl EditorState {
                     ui.painter().circle_stroke(
                         rect.center(),
                         if chosen || response.has_focus() { 10. } else { 8. },
-                        Stroke::new(1., if chosen || response.has_focus() { palette.accent } else { palette.border }),
+                        Stroke::new(1_f32, if chosen || response.has_focus() { palette.accent } else { palette.border }),
                     );
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), chosen, name));
                     if response.hover_hint(name).clicked() {
@@ -553,7 +556,7 @@ impl EditorState {
                 pick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), picking, "Fill eyedropper"));
                 let ink = crate::appearance::satin_button(ui, rect, &pick, picking,
                     crate::appearance::satin_ink(ui.ctx(), crate::appearance::TileTone::Teal));
-                super::precision_tools::paint_icon(ui.painter(), rect.center(), Tool::ColorInspector, ink, Stroke::new(1.2, ink), 0.65);
+                super::precision_tools::paint_icon(ui.painter(), rect.center(), Tool::ColorInspector, ink, Stroke::new(1.2_f32, ink), 0.65);
                 if pick.hover_hint("Pick a fill color from the image · Esc to cancel").clicked() {
                     self.toggle_fill_picker();
                 }

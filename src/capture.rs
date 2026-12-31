@@ -912,10 +912,10 @@ mod macos {
             let row = &row[..row_bytes];
             // Avoid per-pixel alpha tests and division on solid display rows.
             // Copy only the active bytes; ScreenCaptureKit can pad the stride.
-            if opaque || !premultiplied || row.chunks_exact(4).all(|p| p[3] == 255) {
+            if opaque || !premultiplied || row.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
                 let start = rgba.len();
                 rgba.extend_from_slice(row);
-                for pixel in rgba[start..].chunks_exact_mut(4) {
+                for pixel in rgba[start..].as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                     if opaque {
                         pixel[3] = 255;
@@ -923,7 +923,7 @@ mod macos {
                 }
                 continue;
             }
-            for bgra in row.chunks_exact(4) {
+            for bgra in row.as_chunks::<4>().0 {
                 let alpha = bgra[3];
                 let straight = |component: u8| -> u8 {
                     if alpha > 0 && alpha < 255 {

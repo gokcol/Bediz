@@ -54,7 +54,9 @@ pub(crate) fn spans(
     }
     crossings.sort_unstable();
     crossings
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| {
             (
                 p[0].clamp(left as i64, right as i64) as u32,

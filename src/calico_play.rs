@@ -150,13 +150,7 @@ fn paint_yarn_act(p: &egui::Painter, bounds: egui::Rect, act: Act, t: f32) {
     let facing = match act {
         Act::Orbit => -phase.sin(),
         Act::Zoomies => phase.cos(),
-        Act::Peek => {
-            if x > 0.5 {
-                -1.
-            } else {
-                1.
-            }
-        }
+        Act::Peek if x > 0.5 => -1.,
         _ => 1.,
     }
     .signum();
@@ -171,7 +165,7 @@ fn paint_yarn_act(p: &egui::Painter, bounds: egui::Rect, act: Act, t: f32) {
                     ball + Vec2::new(-7., shift - 3.),
                     ball + Vec2::new(7., shift + 3.),
                 ],
-                Stroke::new(1.3, crate::appearance::palette(p.ctx()).accent),
+                Stroke::new(1.3_f32, crate::appearance::palette(p.ctx()).accent),
             );
         }
         for i in 0..3 {
@@ -180,11 +174,11 @@ fn paint_yarn_act(p: &egui::Painter, bounds: egui::Rect, act: Act, t: f32) {
             let r = 2. + (phase * 8. + i as f32).sin().abs() * 2.;
             p.line_segment(
                 [sparkle - Vec2::X * r, sparkle + Vec2::X * r],
-                Stroke::new(1.5, crate::appearance::palette(p.ctx()).accent),
+                Stroke::new(1.5_f32, crate::appearance::palette(p.ctx()).accent),
             );
             p.line_segment(
                 [sparkle - Vec2::Y * r, sparkle + Vec2::Y * r],
-                Stroke::new(1.5, crate::appearance::palette(p.ctx()).accent),
+                Stroke::new(1.5_f32, crate::appearance::palette(p.ctx()).accent),
             );
         }
     }
@@ -236,8 +230,8 @@ fn paint_cat(p: &egui::Painter, at: Pos2, facing: f32, seconds: f32, pose: Pose,
             )
         })
         .collect();
-    p.line(tail.clone(), Stroke::new(12., INK));
-    p.line(tail[..13].to_vec(), Stroke::new(8., GINGER));
+    p.line(tail.clone(), Stroke::new(12_f32, INK));
+    p.line(tail[..13].to_vec(), Stroke::new(8_f32, GINGER));
     p.circle_filled(tail[15], 6., INK);
     for i in 0..4 {
         let step = (seconds * 15. + (i % 2) as f32 * PI).sin();
@@ -249,13 +243,13 @@ fn paint_cat(p: &egui::Painter, at: Pos2, facing: f32, seconds: f32, pose: Pose,
             Pose::Pounce(lift) if i == 3 => pt(x + 25. * lift, 35. - 23. * lift),
             Pose::Pounce(lift) => pt(x + (i as f32 - 1.) * lift * 6., 35. - lift * 5.),
         };
-        p.line_segment([pt(x, 22.), foot], Stroke::new(9., INK));
+        p.line_segment([pt(x, 22.), foot], Stroke::new(9_f32, INK));
         ellipse(
             p,
             foot,
             Vec2::new(8., 5.),
             if i == 0 { GINGER } else { CREAM },
-            Stroke::new(1.3, INK),
+            Stroke::new(1.3_f32, INK),
         );
     }
     ellipse(
@@ -263,7 +257,7 @@ fn paint_cat(p: &egui::Painter, at: Pos2, facing: f32, seconds: f32, pose: Pose,
         pt(-2., 10.),
         Vec2::new(35., 24.),
         CREAM,
-        Stroke::new(2., INK),
+        Stroke::new(2_f32, INK),
     );
     ellipse(p, pt(-19., 3.), Vec2::new(15., 16.), GINGER, Stroke::NONE);
     ellipse(p, pt(5., 5.), Vec2::new(12., 16.), INK, Stroke::NONE);
@@ -276,7 +270,7 @@ fn face(p: &egui::Painter, center: Pos2, facing: f32, seconds: f32, look: Vec2, 
         p.add(egui::Shape::convex_polygon(
             vec![pt(a.0, a.1), pt(b.0, b.1), pt(c.0, c.1)],
             fill,
-            Stroke::new(2., INK),
+            Stroke::new(2_f32, INK),
         ));
     };
     triangle((8., -20.), (7., -47.), (27., -29.), GINGER);
@@ -288,7 +282,7 @@ fn face(p: &egui::Painter, center: Pos2, facing: f32, seconds: f32, look: Vec2, 
         pt(29., -15.),
         Vec2::new(27., 24.),
         CREAM,
-        Stroke::new(2., INK),
+        Stroke::new(2_f32, INK),
     );
     ellipse(p, pt(13., -24.), Vec2::new(11., 13.), GINGER, Stroke::NONE);
     ellipse(p, pt(43., -24.), Vec2::new(11., 13.), INK, Stroke::NONE);
@@ -300,8 +294,8 @@ fn face(p: &egui::Painter, center: Pos2, facing: f32, seconds: f32, look: Vec2, 
                 pt(x + 2., -17.),
                 pt(x + 4., -15.),
             ];
-            p.line(lid.clone(), Stroke::new(4., CREAM));
-            p.line(lid, Stroke::new(2., INK));
+            p.line(lid.clone(), Stroke::new(4_f32, CREAM));
+            p.line(lid, Stroke::new(2_f32, INK));
             continue;
         }
         ellipse(
@@ -309,7 +303,7 @@ fn face(p: &egui::Painter, center: Pos2, facing: f32, seconds: f32, look: Vec2, 
             pt(x, -16.),
             Vec2::new(5.8, 7.),
             Color32::WHITE,
-            Stroke::new(1., INK),
+            Stroke::new(1_f32, INK),
         );
         let pupil = pt(x + look.x, -16. + look.y);
         ellipse(p, pupil, Vec2::new(2.8, 4.5), INK, Stroke::NONE);
@@ -324,13 +318,13 @@ fn face(p: &egui::Painter, center: Pos2, facing: f32, seconds: f32, look: Vec2, 
             pt(32., 3.),
             pt(35., 1.),
         ],
-        Stroke::new(1.3, INK),
+        Stroke::new(1.3_f32, INK),
     );
     for sign in [-1., 1.] {
         for dy in [-4., 1., 6.] {
             p.line_segment(
                 [pt(29. + sign * 13., -2.), pt(29. + sign * 30., dy)],
-                Stroke::new(1., INK),
+                Stroke::new(1_f32, INK),
             );
         }
     }

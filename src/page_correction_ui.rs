@@ -163,13 +163,13 @@ impl PageDraft {
         let accent = appearance::palette(ui.ctx()).accent;
         painter.add(Shape::line(
             corners.clone(),
-            Stroke::new(4., Color32::BLACK),
+            Stroke::new(4_f32, Color32::BLACK),
         ));
-        painter.add(Shape::line(corners, Stroke::new(2., accent)));
+        painter.add(Shape::line(corners, Stroke::new(2_f32, accent)));
         for (i, point) in self.page.corners.map(point_at).into_iter().enumerate() {
             let focused = ui.memory(|memory| memory.has_focus(ui.id().with(("page-corner", i))));
             painter.circle_filled(point, 7., if focused { accent } else { Color32::WHITE });
-            painter.circle_stroke(point, 7., Stroke::new(1.5, Color32::from_gray(30)));
+            painter.circle_stroke(point, 7., Stroke::new(1.5_f32, Color32::from_gray(30)));
         }
     }
 

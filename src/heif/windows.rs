@@ -216,7 +216,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
 
 fn opaque_rgba(image: &RgbaImage, background: [u8; 3]) -> Vec<u8> {
     let mut rgba = image.as_raw().clone();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
         for channel in 0..3 {
             pixel[channel] = ((u32::from(pixel[channel]) * alpha

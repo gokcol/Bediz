@@ -1298,7 +1298,7 @@ fn album_card(
     let dragging = egui::DragAndDrop::has_payload_of_type::<EntryDrag>(ui.ctx());
     let card = egui::Frame::new()
         .fill(appearance::surface(ui.ctx()))
-        .stroke(Stroke::new(1., palette.border))
+        .stroke(Stroke::new(1_f32, palette.border))
         .corner_radius(10)
         .inner_margin(10)
         .show(ui, |ui| {
@@ -1423,7 +1423,7 @@ fn album_card(
         ui.painter().rect_stroke(
             card.response.rect,
             10,
-            Stroke::new(2., palette.accent),
+            Stroke::new(2_f32, palette.accent),
             egui::StrokeKind::Inside,
         );
     }

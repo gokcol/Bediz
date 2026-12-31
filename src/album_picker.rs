@@ -200,7 +200,7 @@ impl MovePicker {
             ui.painter().rect_stroke(
                 search_rect,
                 9,
-                Stroke::new(1.5, palette.accent),
+                Stroke::new(1.5_f32, palette.accent),
                 egui::StrokeKind::Inside,
             );
         }
@@ -479,7 +479,7 @@ fn source_stack(ui: &Ui, library: &mut LibraryPanel, rect: Rect, paths: &[PathBu
         ui.painter().rect_stroke(
             r.expand(2.),
             7,
-            Stroke::new(1., p.border),
+            Stroke::new(1_f32, p.border),
             egui::StrokeKind::Outside,
         );
         cover(ui, library, path, r, 5, Icon::View);
@@ -549,10 +549,10 @@ fn card(
             preview.expand(3.),
             14,
             if selected {
-                Stroke::new(2.3, accent(p))
+                Stroke::new(2.3_f32, accent(p))
             } else {
                 Stroke::new(
-                    1.,
+                    1_f32,
                     if response.has_focus() {
                         accent(p)
                     } else {
@@ -566,7 +566,7 @@ fn card(
     if selected {
         let center = preview.right_top() + vec2(-18., 18.);
         ui.painter()
-            .circle(center, 10., p.accent, Stroke::new(1.5, Color32::WHITE));
+            .circle(center, 10., p.accent, Stroke::new(1.5_f32, Color32::WHITE));
         appearance::icon(ui.painter(), center, Icon::Check, Color32::WHITE, 12.);
     }
     let pos = preview.left_bottom();

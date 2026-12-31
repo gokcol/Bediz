@@ -33,14 +33,14 @@ pub(crate) fn recents(ui: &mut egui::Ui, color: &mut [u8; 3]) -> bool {
                     swatch,
                     5,
                     Color32::from_rgb(r, g, b),
-                    Stroke::new(1., p.border),
+                    Stroke::new(1_f32, p.border),
                     StrokeKind::Inside,
                 );
                 if rgb == *color || response.hovered() || response.has_focus() {
                     ui.painter().rect_stroke(
                         swatch.expand(1.),
                         6,
-                        Stroke::new(1.4, p.accent),
+                        Stroke::new(1.4_f32, p.accent),
                         StrokeKind::Outside,
                     );
                 }

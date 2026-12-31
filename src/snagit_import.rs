@@ -825,20 +825,18 @@ fn import_object(
                 );
             }
         }
-        _ if kind.is_shape() => {
-            if background[3] > 0 {
-                a.fill = true;
-                a.color = background;
-                if foreground[3] > 0 && a.stroke_width > 0. && foreground != background {
-                    let mut outline = a.clone();
-                    outline.fill = false;
-                    outline.color = foreground;
-                    a.stroke_width = 0.1;
-                    return Ok(vec![a, outline]);
-                }
-                if foreground[3] == 0 {
-                    a.stroke_width = 0.1;
-                }
+        _ if kind.is_shape() && background[3] > 0 => {
+            a.fill = true;
+            a.color = background;
+            if foreground[3] > 0 && a.stroke_width > 0. && foreground != background {
+                let mut outline = a.clone();
+                outline.fill = false;
+                outline.color = foreground;
+                a.stroke_width = 0.1;
+                return Ok(vec![a, outline]);
+            }
+            if foreground[3] == 0 {
+                a.stroke_width = 0.1;
             }
         }
         _ => {}

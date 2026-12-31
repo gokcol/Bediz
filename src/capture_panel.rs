@@ -118,11 +118,11 @@ pub fn apply_look(ui: &mut egui::Ui, look: &CaptureLook) {
     v.weak_text_color = Some(p.muted);
     v.window_fill = p.paper;
     v.panel_fill = p.paper;
-    v.window_stroke = Stroke::new(1., p.border);
+    v.window_stroke = Stroke::new(1_f32, p.border);
     v.widgets.noninteractive.bg_stroke = v.window_stroke;
     v.extreme_bg_color = p.navy;
     v.selection.bg_fill = p.accent;
-    v.selection.stroke = Stroke::new(1., Color32::WHITE);
+    v.selection.stroke = Stroke::new(1_f32, Color32::WHITE);
     for (widget, fill, stroke) in [
         (&mut v.widgets.inactive, p.navy, p.border),
         (&mut v.widgets.hovered, p.cream, p.accent_top),
@@ -131,8 +131,8 @@ pub fn apply_look(ui: &mut egui::Ui, look: &CaptureLook) {
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
-        widget.bg_stroke = Stroke::new(1., stroke);
-        widget.fg_stroke = Stroke::new(1., p.ink);
+        widget.bg_stroke = Stroke::new(1_f32, stroke);
+        widget.fg_stroke = Stroke::new(1_f32, p.ink);
         widget.corner_radius = egui::CornerRadius::same(8);
         widget.expansion = 0.;
     }
@@ -158,7 +158,7 @@ pub(crate) fn capture_menu(
         .frame(
             egui::Frame::popup(ui.style())
                 .fill(palette.surface)
-                .stroke(Stroke::new(1., palette.border)),
+                .stroke(Stroke::new(1_f32, palette.border)),
         )
 }
 
@@ -486,7 +486,7 @@ fn card(palette: appearance::Palette) -> egui::Frame {
         .fill(palette.surface)
         .corner_radius(14)
         .inner_margin(16)
-        .stroke(Stroke::new(1., palette.border))
+        .stroke(Stroke::new(1_f32, palette.border))
         .shadow(egui::Shadow {
             offset: [0, 3],
             blur: 12,
@@ -696,7 +696,7 @@ pub(crate) fn capture_panel_shortcut(ui: &mut egui::Ui, in_background: bool) -> 
     painter.rect_stroke(
         rect,
         9,
-        Stroke::new(1., if highlighted { p.accent } else { p.border }),
+        Stroke::new(1_f32, if highlighted { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
 
@@ -706,7 +706,7 @@ pub(crate) fn capture_panel_shortcut(ui: &mut egui::Ui, in_background: bool) -> 
     painter.rect_stroke(
         preview,
         5,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     if in_background {
@@ -756,7 +756,7 @@ pub(crate) fn capture_panel_shortcut(ui: &mut egui::Ui, in_background: bool) -> 
             arrow,
             arrow + Vec2::new(-3., 3.),
         ],
-        Stroke::new(1.3, p.muted),
+        Stroke::new(1.3_f32, p.muted),
     ));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if in_background && !mac {
@@ -1051,7 +1051,7 @@ pub(crate) fn shortcut_keys(
             key,
             5,
             if focused { p.cream } else { p.surface },
-            Stroke::new(1., if focused { p.accent_top } else { p.border }),
+            Stroke::new(1_f32, if focused { p.accent_top } else { p.border }),
             egui::StrokeKind::Inside,
         );
         ui.painter()
@@ -1079,7 +1079,7 @@ fn capture_preview(ui: &mut egui::Ui, mode: CaptureMode, look: &CaptureLook) {
     painter.rect_stroke(
         rect,
         10,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     let accent = if look.dark { p.ginger } else { p.accent };
@@ -1090,7 +1090,7 @@ fn capture_preview(ui: &mut egui::Ui, mode: CaptureMode, look: &CaptureLook) {
         screen,
         8,
         p.base,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
     let window = Rect::from_min_max(at(-60., -25.), at(45., 22.));
@@ -1098,10 +1098,13 @@ fn capture_preview(ui: &mut egui::Ui, mode: CaptureMode, look: &CaptureLook) {
         window,
         5,
         p.paper,
-        Stroke::new(1., p.border),
+        Stroke::new(1_f32, p.border),
         egui::StrokeKind::Inside,
     );
-    painter.line_segment([at(-60., -14.), at(45., -14.)], Stroke::new(1., p.border));
+    painter.line_segment(
+        [at(-60., -14.), at(45., -14.)],
+        Stroke::new(1_f32, p.border),
+    );
     for x in [-53., -47., -41.] {
         painter.circle_filled(at(x, -19.5), 1.35 * scale, p.muted);
     }
@@ -1114,7 +1117,7 @@ fn capture_preview(ui: &mut egui::Ui, mode: CaptureMode, look: &CaptureLook) {
         painter.rect_stroke(
             bounds,
             3,
-            Stroke::new(1.5, accent),
+            Stroke::new(1.5_f32, accent),
             egui::StrokeKind::Inside,
         );
     };
@@ -1271,7 +1274,7 @@ fn mode_tile(ui: &mut egui::Ui, mode: CaptureMode, selected: bool, width: f32) -
         11,
         fill,
         Stroke::new(
-            if selected { 1.7 } else { 1. },
+            if selected { 1.7 } else { 1_f32 },
             if active { ink } else { p.border },
         ),
         egui::StrokeKind::Inside,
@@ -1356,7 +1359,7 @@ pub(super) fn compact_mode_tile(
         ui.painter().rect_stroke(
             rect,
             8,
-            Stroke::new(1.5, p.accent),
+            Stroke::new(1.5_f32, p.accent),
             egui::StrokeKind::Inside,
         );
     }

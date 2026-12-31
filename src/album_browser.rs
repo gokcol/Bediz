@@ -315,7 +315,7 @@ impl LibraryPanel {
             ui.painter().rect_stroke(
                 cover.expand(3.),
                 radius + 3,
-                Stroke::new(2., palette.highlight()),
+                Stroke::new(2_f32, palette.highlight()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -348,7 +348,7 @@ impl LibraryPanel {
                 11,
                 bg,
                 if off {
-                    Stroke::new(1., palette.border)
+                    Stroke::new(1_f32, palette.border)
                 } else {
                     Stroke::NONE
                 },
@@ -439,7 +439,7 @@ impl LibraryPanel {
             strip.expand(5.),
             11,
             palette.surface,
-            Stroke::new(1., palette.border),
+            Stroke::new(1_f32, palette.border),
             egui::StrokeKind::Inside,
         );
         let accept_label = if accepts {

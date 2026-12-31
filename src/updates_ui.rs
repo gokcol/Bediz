@@ -108,7 +108,7 @@ impl MyImageApp {
             .frame(
                 Frame::new()
                     .fill(palette.surface)
-                    .stroke(Stroke::new(1., palette.border))
+                    .stroke(Stroke::new(1_f32, palette.border))
                     .corner_radius(18)
                     .inner_margin(24)
                     .shadow(egui::Shadow {

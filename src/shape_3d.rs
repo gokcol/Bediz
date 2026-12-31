@@ -384,7 +384,13 @@ impl Projection {
                 }
             }
         }
-        for (pixel, l) in canvas.data_mut().chunks_exact_mut(4).zip(light) {
+        for (pixel, l) in canvas
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(light)
+        {
             if l == 0 {
                 pixel.fill(0);
                 continue;

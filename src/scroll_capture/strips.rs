@@ -277,9 +277,9 @@ mod tests {
         let mut capture = Stitcher::panorama(frame.clone(), false);
         let started = std::time::Instant::now();
         for n in 1..=30u8 {
-            for row in frame.chunks_exact_mut(2400 * 4) {
+            for row in frame.as_chunks_mut::<{ 2400 * 4 }>().0 {
                 row.copy_within(320 * 4.., 0);
-                for pixel in row[2080 * 4..].chunks_exact_mut(4) {
+                for pixel in row[2080 * 4..].as_chunks_mut::<4>().0 {
                     pixel[0] = n;
                 }
             }

@@ -32,7 +32,7 @@ impl Kind {
     }
 
     fn icon(self, painter: &egui::Painter, at: Pos2, ink: Color32, size: f32) {
-        let stroke = Stroke::new(1.6, ink);
+        let stroke = Stroke::new(1.6_f32, ink);
         let frame = Rect::from_center_size(at, Vec2::new(size, size * 0.72));
         match self {
             Self::Rectangle => {
@@ -134,7 +134,7 @@ impl ShapeDraft {
                             p.rect_stroke(
                                 tile,
                                 7,
-                                Stroke::new(1.3, palette.accent),
+                                Stroke::new(1.3_f32, palette.accent),
                                 egui::StrokeKind::Inside,
                             );
                         }
@@ -431,7 +431,10 @@ impl Preview<'_> {
         if path.len() < 2 {
             return;
         }
-        for stroke in [CAPTURE_GUIDE_STROKES[0], Stroke::new(1.8, CAPTURE_ACCENT)] {
+        for stroke in [
+            CAPTURE_GUIDE_STROKES[0],
+            Stroke::new(1.8_f32, CAPTURE_ACCENT),
+        ] {
             self.painter.add(if closed {
                 egui::Shape::closed_line(path.clone(), stroke)
             } else {
@@ -549,7 +552,7 @@ impl Preview<'_> {
                 p.circle_stroke(
                     point,
                     4.,
-                    Stroke::new(1., appearance::palette(p.ctx()).accent),
+                    Stroke::new(1_f32, appearance::palette(p.ctx()).accent),
                 );
             }
         }

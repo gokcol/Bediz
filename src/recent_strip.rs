@@ -63,7 +63,7 @@ impl Filter {
             ui.painter().rect_stroke(
                 rect,
                 6,
-                Stroke::new(1., ink.gamma_multiply(0.62)),
+                Stroke::new(1_f32, ink.gamma_multiply(0.62)),
                 egui::StrokeKind::Inside,
             );
         }

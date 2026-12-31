@@ -395,7 +395,13 @@ pub(super) fn scrollbar_change(a: &RgbaImage, b: &RgbaImage) -> bool {
         let mut first = w;
         let mut last = 0;
         let mut count = 0;
-        for (x, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+        for (x, (p, q)) in a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .enumerate()
+        {
             if color_changed(p, q, 14) {
                 first = first.min(x as u32);
                 last = x as u32 + 1;

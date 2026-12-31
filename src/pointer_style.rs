@@ -157,7 +157,7 @@ pub fn preview(painter: &egui::Painter, rect: Rect, style: PointerStyle) {
         // The arrow is concave, so outline its path instead of a convex fill.
         painter.add(egui::Shape::closed_line(
             points,
-            egui::Stroke::new(1.5, crate::appearance::palette(painter.ctx()).ink),
+            egui::Stroke::new(1.5_f32, crate::appearance::palette(painter.ctx()).ink),
         ));
     }
 }

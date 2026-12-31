@@ -1195,7 +1195,7 @@ impl EditorState {
                                 );
                                 ui.painter().line_segment(
                                     [rect.left_bottom(), rect.right_top()],
-                                    Stroke::new(1., palette.muted),
+                                    Stroke::new(1_f32, palette.muted),
                                 );
                                 response.hover_hint("Hidden layer");
                             }
@@ -2213,7 +2213,7 @@ impl EditorState {
                     painter.rect_stroke(
                         paint_rect,
                         0,
-                        Stroke::new(1., crate::appearance::palette(ui.ctx()).accent),
+                        Stroke::new(1_f32, crate::appearance::palette(ui.ctx()).accent),
                         StrokeKind::Inside,
                     );
                 }
@@ -2303,7 +2303,7 @@ impl EditorState {
                         screen,
                         0,
                         ui.visuals().selection.bg_fill.gamma_multiply(0.12),
-                        Stroke::new(1.2, ui.visuals().selection.stroke.color),
+                        Stroke::new(1.2_f32, ui.visuals().selection.stroke.color),
                         StrokeKind::Inside,
                     );
                 }
@@ -2333,7 +2333,7 @@ impl EditorState {
                     ui.painter().rect_stroke(
                         screen.expand(3.),
                         3.,
-                        Stroke::new(1., crate::appearance::palette(ui.ctx()).accent),
+                        Stroke::new(1_f32, crate::appearance::palette(ui.ctx()).accent),
                         StrokeKind::Inside,
                     );
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
@@ -2356,12 +2356,12 @@ impl EditorState {
                         painter.add(egui::Shape::ellipse_stroke(
                             center,
                             radii,
-                            Stroke::new(3.0, Color32::BLACK),
+                            Stroke::new(3.0_f32, Color32::BLACK),
                         ));
                         painter.add(egui::Shape::ellipse_stroke(
                             center,
                             radii,
-                            Stroke::new(1.5, Color32::WHITE),
+                            Stroke::new(1.5_f32, Color32::WHITE),
                         ));
                     }
                     let cursor = response
@@ -3522,7 +3522,7 @@ fn paint_crop(
         painter.rect_stroke(
             selected,
             0,
-            Stroke::new(2.0, Color32::WHITE),
+            Stroke::new(2.0_f32, Color32::WHITE),
             StrokeKind::Inside,
         );
         for fraction in [1.0 / 3.0, 2.0 / 3.0] {
@@ -3537,7 +3537,7 @@ fn paint_crop(
                         selected.bottom(),
                     ),
                 ],
-                Stroke::new(1.0, Color32::from_white_alpha(115)),
+                Stroke::new(1.0_f32, Color32::from_white_alpha(115)),
             );
             painter.line_segment(
                 [
@@ -3550,7 +3550,7 @@ fn paint_crop(
                         selected.top() + selected.height() * fraction,
                     ),
                 ],
-                Stroke::new(1.0, Color32::from_white_alpha(115)),
+                Stroke::new(1.0_f32, Color32::from_white_alpha(115)),
             );
         }
     }
@@ -4106,7 +4106,7 @@ pub(crate) fn paint_transparency_grid(
 
 /// Small, high-contrast visual handles keep their larger invisible hit target.
 fn paint_object_handle(painter: &egui::Painter, center: Pos2, adjustment: bool) {
-    let outline = Stroke::new(1., Color32::from_rgb(32, 35, 39));
+    let outline = Stroke::new(1_f32, Color32::from_rgb(32, 35, 39));
     if adjustment {
         painter.add(egui::Shape::convex_polygon(
             vec![
@@ -4144,8 +4144,8 @@ fn paint_selection(
         // Shapes already define their edges. Only surround content that needs a
         // selection box, keeping the hairline outside its pixels or stroke.
         for stroke in [
-            Stroke::new(1.8, Color32::WHITE),
-            Stroke::new(0.7, Color32::from_gray(80)),
+            Stroke::new(1.8_f32, Color32::WHITE),
+            Stroke::new(0.7_f32, Color32::from_gray(80)),
         ] {
             painter.rect_stroke(screen.expand(3.), 0, stroke, StrokeKind::Middle);
         }

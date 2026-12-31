@@ -150,12 +150,12 @@ impl FourCorners {
                 painter.add(egui::Shape::mesh(mesh));
                 painter.add(egui::Shape::closed_line(
                     points.to_vec(),
-                    Stroke::new(1., Color32::WHITE),
+                    Stroke::new(1_f32, Color32::WHITE),
                 ));
                 if self.straighten {
                     painter.line_segment(
                         [points[level], points[(level + 1) % 4]],
-                        Stroke::new(2., CAPTURE_ACCENT),
+                        Stroke::new(2_f32, CAPTURE_ACCENT),
                     );
                 }
                 if response.clicked()
@@ -302,7 +302,7 @@ impl FourCorners {
             painter.add(egui::Shape::line(outline.clone(), CAPTURE_GUIDE_STROKES[0]));
             painter.add(egui::Shape::line(
                 outline,
-                Stroke::new(1.75, CAPTURE_ACCENT),
+                Stroke::new(1.75_f32, CAPTURE_ACCENT),
             ));
         }
         if !active {
@@ -310,7 +310,7 @@ impl FourCorners {
         }
         for &point in &self.points {
             painter.circle_filled(point, 4., Color32::WHITE);
-            painter.circle_stroke(point, 4., Stroke::new(1., CAPTURE_ACCENT));
+            painter.circle_stroke(point, 4., Stroke::new(1_f32, CAPTURE_ACCENT));
         }
     }
 }

@@ -497,7 +497,7 @@ pub(super) fn paint_many(
     painter.rect_stroke(
         screen.expand(2.0),
         1,
-        Stroke::new(1.5, accent),
+        Stroke::new(1.5_f32, accent),
         StrokeKind::Outside,
     );
     for (_, p) in group_handles(bounds) {

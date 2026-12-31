@@ -263,7 +263,7 @@ impl WebcamSetup {
                 (radius * 1.12).min(28.),
             );
         }
-        painter.circle_stroke(center, radius, Stroke::new(1.4, border));
+        painter.circle_stroke(center, radius, Stroke::new(1.4_f32, border));
     }
 
     fn native_position(&self) -> Vec2 {
@@ -902,7 +902,7 @@ impl MyImageApp {
                     .show(child, |ui| {
                         egui::Frame::new()
                             .fill(look.palette.paper)
-                            .stroke(Stroke::new(1., look.palette.border))
+                            .stroke(Stroke::new(1_f32, look.palette.border))
                             .corner_radius(10.)
                             .inner_margin(egui::Margin::symmetric(9, 6))
                             .show(ui, |ui| {

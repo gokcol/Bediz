@@ -415,7 +415,7 @@ impl EditorState {
                         target.rect,
                         15,
                         ink.gamma_multiply(0.14),
-                        Stroke::new(1.5, ink),
+                        Stroke::new(1.5_f32, ink),
                         StrokeKind::Inside,
                     );
             }
@@ -479,7 +479,7 @@ fn dock_area(
                 rect,
                 15,
                 p.surface,
-                Stroke::new(1., p.border.lerp_to_gamma(p.muted, 0.12)),
+                Stroke::new(1_f32, p.border.lerp_to_gamma(p.muted, 0.12)),
                 StrokeKind::Inside,
             );
             show(ui);
@@ -799,6 +799,6 @@ fn chevron(ui: &egui::Ui, center: Pos2, up: bool) {
             center - Vec2::Y * y,
             center + Vec2::new(5., y),
         ],
-        Stroke::new(1.75, appearance::palette(ui.ctx()).highlight()),
+        Stroke::new(1.75_f32, appearance::palette(ui.ctx()).highlight()),
     ));
 }

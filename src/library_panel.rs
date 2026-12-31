@@ -636,7 +636,7 @@ impl LibraryPanel {
             };
             ui.painter().add(egui::Shape::line(
                 points.to_vec(),
-                Stroke::new(1.8, p.highlight()),
+                Stroke::new(1.8_f32, p.highlight()),
             ));
             if toggle
                 .hover_hint(label)
@@ -851,7 +851,7 @@ impl LibraryPanel {
                             ui.painter().rect_stroke(
                                 rect,
                                 7,
-                                Stroke::new(if is_active { 2. } else { 1.5 }, p.highlight()),
+                                Stroke::new(if is_active { 2. } else { 1.5_f32 }, p.highlight()),
                                 egui::StrokeKind::Inside,
                             );
                         }

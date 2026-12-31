@@ -266,8 +266,12 @@ impl Review {
                     focus[0] as f32 / dims[0] as f32,
                     focus[1] as f32 / dims[1] as f32,
                 );
-        ui.painter()
-            .circle(marker, 4., color, egui::Stroke::new(1.5, Color32::WHITE));
+        ui.painter().circle(
+            marker,
+            4.,
+            color,
+            egui::Stroke::new(1.5_f32, Color32::WHITE),
+        );
         ui.horizontal_wrapped(|ui| {
             ui.label("Start pixel");
             ui.add(egui::DragValue::new(&mut self.proposed.start).range(lo..=hi - 1));

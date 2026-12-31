@@ -326,7 +326,7 @@ fn launch_card(ui: &mut egui::Ui, action: HomeAction, hint: &str, size: Vec2) ->
             painter.rect_stroke(
                 rect.shrink(3.),
                 radius - 3,
-                Stroke::new(2., Color32::WHITE),
+                Stroke::new(2_f32, Color32::WHITE),
                 StrokeKind::Inside,
             );
         }
@@ -401,7 +401,7 @@ fn paint_launch_art(painter: &egui::Painter, rect: Rect, video: bool, hover: f32
                 }
             }
             let stroke = if spread == 0. {
-                Stroke::new(1.8, Color32::from_white_alpha(60))
+                Stroke::new(1.8_f32, Color32::from_white_alpha(60))
             } else {
                 Stroke::NONE
             };
@@ -449,7 +449,7 @@ fn shortcut_chip(ui: &mut egui::Ui, action: HomeAction, width: f32) -> bool {
         palette.surface
     };
     let stroke = Stroke::new(
-        1.,
+        1_f32,
         if emphasized {
             palette.highlight()
         } else {

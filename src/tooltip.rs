@@ -190,7 +190,7 @@ fn show(mut tip: Tooltip<'_>, contents: impl FnOnce(&mut Ui)) {
         .inner_margin(egui::Margin::symmetric(7, 4))
         .corner_radius(6)
         .fill(p.surface)
-        .stroke(egui::Stroke::new(1., p.border))
+        .stroke(egui::Stroke::new(1_f32, p.border))
         .shadow(egui::Shadow {
             offset: [0, 3],
             blur: 10,

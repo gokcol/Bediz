@@ -67,7 +67,7 @@ fn anchors(bounds: Rect, axis: usize) -> [f32; 3] {
 fn paint_arrangement(ui: &egui::Ui, rect: Rect, action: LayoutAction) {
     let center = rect.center();
     let color = ui.visuals().text_color();
-    let stroke = Stroke::new(1.2, color);
+    let stroke = Stroke::new(1.2_f32, color);
     let axis = match action {
         LayoutAction::Align { axis, .. } | LayoutAction::Distribute { axis } => axis,
     };
@@ -81,7 +81,7 @@ fn paint_arrangement(ui: &egui::Ui, rect: Rect, action: LayoutAction) {
     };
     let bar = |a, b, y| {
         ui.painter()
-            .line_segment([at(a, y), at(b, y)], Stroke::new(2.8, color))
+            .line_segment([at(a, y), at(b, y)], Stroke::new(2.8_f32, color))
     };
     match action {
         LayoutAction::Align { anchor, .. } => {
@@ -98,7 +98,7 @@ fn paint_arrangement(ui: &egui::Ui, rect: Rect, action: LayoutAction) {
                 ui.painter().line_segment(
                     [at(x, -5.), at(x, 5.)],
                     if x == 0. {
-                        Stroke::new(2., color)
+                        Stroke::new(2_f32, color)
                     } else {
                         stroke
                     },
@@ -120,7 +120,7 @@ impl EditorState {
                 (egui::vec2(-7., 0.), egui::vec2(7., 0.)),
                 (egui::vec2(0., -7.), egui::vec2(0., 7.)),
             ] {
-                p.line_segment([center + a, center + b], Stroke::new(1.1, ink));
+                p.line_segment([center + a, center + b], Stroke::new(1.1_f32, ink));
             }
             p.circle_filled(center, 2.7, ink);
         });
@@ -381,7 +381,7 @@ impl EditorState {
                         [at(span.min[cross] - pad), at(span.max[cross] + pad)],
                     );
                     for p in [screen(anchor), at(target.center()[cross])] {
-                        painter.circle(p, 2.8, GUIDE_COLOR, Stroke::new(1., Color32::WHITE));
+                        painter.circle(p, 2.8, GUIDE_COLOR, Stroke::new(1_f32, Color32::WHITE));
                     }
                 }
                 Target::EqualGaps { before, after } => {
@@ -407,8 +407,8 @@ impl EditorState {
 const GUIDE_COLOR: Color32 = Color32::from_rgb(226, 62, 160);
 
 fn guide_line(painter: &egui::Painter, line: [Pos2; 2]) {
-    painter.line_segment(line, Stroke::new(2.6, Color32::from_white_alpha(185)));
-    painter.line_segment(line, Stroke::new(1.2, GUIDE_COLOR));
+    painter.line_segment(line, Stroke::new(2.6_f32, Color32::from_white_alpha(185)));
+    painter.line_segment(line, Stroke::new(1.2_f32, GUIDE_COLOR));
 }
 
 impl SnapTargets {

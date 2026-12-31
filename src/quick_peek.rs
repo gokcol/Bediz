@@ -271,7 +271,7 @@ fn paint(ctx: &egui::Context, path: &Path, preview: Option<&Preview>) {
         outer,
         16,
         palette.surface,
-        egui::Stroke::new(1., palette.border),
+        egui::Stroke::new(1_f32, palette.border),
         egui::StrokeKind::Inside,
     );
     let header = outer.min + vec2(14., 30.);
@@ -283,7 +283,7 @@ fn paint(ctx: &egui::Context, path: &Path, preview: Option<&Preview>) {
             key,
             6,
             palette.base,
-            egui::Stroke::new(1., palette.border),
+            egui::Stroke::new(1_f32, palette.border),
             egui::StrokeKind::Inside,
         );
         painter.text(

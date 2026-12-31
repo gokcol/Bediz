@@ -93,7 +93,7 @@ fn layer_scope_row(
             painter.rect_filled(rect, 5., palette.cream);
         }
         if response.has_focus() {
-            painter.rect_stroke(rect, 5., Stroke::new(1., accent), StrokeKind::Inside);
+            painter.rect_stroke(rect, 5., Stroke::new(1_f32, accent), StrokeKind::Inside);
         }
         let badge = Rect::from_center_size(
             rect.left_center() + egui::vec2(15., 0.),
@@ -134,7 +134,7 @@ fn layer_scope_row(
             painter.rect_stroke(
                 square,
                 3.,
-                Stroke::new(1., if selected { accent } else { palette.muted }),
+                Stroke::new(1_f32, if selected { accent } else { palette.muted }),
                 StrokeKind::Inside,
             );
         }

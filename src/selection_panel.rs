@@ -52,7 +52,7 @@ fn polygon_action(
             painter.rect_stroke(
                 rect.expand(1.),
                 8.,
-                Stroke::new(1.5, palette.highlight()),
+                Stroke::new(1.5_f32, palette.highlight()),
                 StrokeKind::Outside,
             );
         }
@@ -495,7 +495,7 @@ mod tests {
                 assert!(cells.iter().all(|cell| !bounds.intersects(*cell)));
                 cells.push(bounds);
             }
-            for row in cells.chunks_exact(3) {
+            for row in cells.as_chunks::<3>().0 {
                 assert!(row.iter().all(|cell| cell.center().y == row[0].center().y));
             }
             assert!(cells[3].top() > cells[0].bottom());

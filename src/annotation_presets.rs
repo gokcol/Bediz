@@ -446,7 +446,7 @@ fn preset_card(ui: &mut egui::Ui, preset: &Preset, width: f32, selected: bool) -
                 if selected || response.has_focus() {
                     2.
                 } else {
-                    1.
+                    1_f32
                 },
                 if selected || response.has_focus() {
                     crate::appearance::palette(ui.ctx()).accent

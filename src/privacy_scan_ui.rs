@@ -95,7 +95,7 @@ fn scan_panel_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Res
                     .surface
                     .lerp_to_gamma(ink, if highlighted { 0.18 } else { 0.08 }),
                 egui::Stroke::new(
-                    1.,
+                    1_f32,
                     palette
                         .border
                         .lerp_to_gamma(ink, if highlighted { 0.8 } else { 0.38 }),
@@ -483,11 +483,15 @@ impl ReviewImage {
             ui.painter().rect_stroke(
                 rect,
                 2.,
-                Stroke::new(3., Color32::from_rgb(25, 39, 48)),
+                Stroke::new(3_f32, Color32::from_rgb(25, 39, 48)),
                 egui::StrokeKind::Outside,
             );
-            ui.painter()
-                .rect_stroke(rect, 2., Stroke::new(1.5, color), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                rect,
+                2.,
+                Stroke::new(1.5_f32, color),
+                egui::StrokeKind::Inside,
+            );
             let label = (index + 1).to_string();
             let badge = Rect::from_min_size(
                 egui::pos2(rect.left(), (rect.top() - 14.).max(image.rect.top())),

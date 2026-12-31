@@ -52,7 +52,7 @@ pub(super) fn help_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         ink,
     );
     if help.has_focus() {
-        p.circle_stroke(center, 10., Stroke::new(1.25, palette.highlight()));
+        p.circle_stroke(center, 10., Stroke::new(1.25_f32, palette.highlight()));
     }
     if open { help } else { help.hover_hint(label) }
 }
@@ -117,7 +117,7 @@ pub(super) fn tile(
         6.,
         fill,
         Stroke::new(
-            if response.has_focus() { 2. } else { 1. },
+            if response.has_focus() { 2. } else { 1_f32 },
             if selected || response.has_focus() {
                 crate::appearance::palette(ui.ctx()).accent
             } else {
@@ -160,7 +160,7 @@ pub(super) fn tile(
 pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color32, size: f32) {
     let r = Rect::from_center_size(c, Vec2::splat(size));
     let at = |x, y| r.min + Vec2::new(x * size, y * size);
-    let s = Stroke::new(1.6, color);
+    let s = Stroke::new(1.6_f32, color);
     let marquee = |rect: Rect| {
         let points = [
             rect.left_top(),
@@ -182,7 +182,7 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
             };
             p.line_segment(
                 [offset(-0.46, 0.), offset(0.46, 0.)],
-                Stroke::new(1.2, color.gamma_multiply(0.48)),
+                Stroke::new(1.2_f32, color.gamma_multiply(0.48)),
             );
             p.line_segment([offset(-0.32, -0.17), offset(0.32, 0.17)], s);
             p.circle_filled(c, 2.1, color);
@@ -350,9 +350,9 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
             for row in 0..4 {
                 let y = 0.15 + row as f32 * 0.20;
                 let stroke = if row == destination {
-                    Stroke::new(2.1, accent)
+                    Stroke::new(2.1_f32, accent)
                 } else {
-                    Stroke::new(1.25, color.gamma_multiply(0.60))
+                    Stroke::new(1.25_f32, color.gamma_multiply(0.60))
                 };
                 p.line(vec![at(0.01, y), at(0.26, y + 0.09), at(0.51, y)], stroke);
             }
@@ -362,7 +362,7 @@ pub(super) fn paint_glyph(p: &egui::Painter, c: Pos2, glyph: Glyph, color: Color
             p.arrow(
                 at(0.79, tip - direction * distance),
                 Vec2::new(0., direction * distance * size),
-                Stroke::new(1.55, color),
+                Stroke::new(1.55_f32, color),
             );
         }
     }

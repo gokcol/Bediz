@@ -153,7 +153,7 @@ impl Block {
         let p = appearance::palette(ui.ctx());
         let painter = ui.painter().clone();
         let stroke = Stroke::new(
-            1.,
+            1_f32,
             if selected > 0 {
                 p.highlight()
             } else {
@@ -175,7 +175,7 @@ impl Block {
                     p.cream.gamma_multiply(0.42),
                 );
                 if !self.collapsed {
-                    painter.hline(frame.x_range(), rect.bottom(), Stroke::new(1., p.border));
+                    painter.hline(frame.x_range(), rect.bottom(), Stroke::new(1_f32, p.border));
                 }
                 painter.rect_stroke(frame, 11, stroke, egui::StrokeKind::Inside);
             }
@@ -191,11 +191,11 @@ impl Block {
                 painter.hline(
                     frame.x_range(),
                     frame.bottom() - 1.,
-                    Stroke::new(1., p.border),
+                    Stroke::new(1_f32, p.border),
                 );
                 if self.timeline {
                     let x = frame.left() + 5.;
-                    painter.vline(x, frame.y_range(), Stroke::new(2., p.border));
+                    painter.vline(x, frame.y_range(), Stroke::new(2_f32, p.border));
                     painter.circle_filled(pos2(x, rect.top() + 15.), 4., p.highlight());
                 } else {
                     painter.rect_filled(
@@ -360,7 +360,7 @@ impl Block {
                 );
                 x += 94.;
                 if band {
-                    painter.vline(x, cy - 8. ..=cy + 8., Stroke::new(1., p.border));
+                    painter.vline(x, cy - 8. ..=cy + 8., Stroke::new(1_f32, p.border));
                     x += 12.;
                 }
             }
@@ -388,7 +388,7 @@ impl Block {
             vec2(4., 0.)
         };
         let tip = v.rot90() * -0.48;
-        let stroke = Stroke::new(1.65, if hot { accent } else { p.muted });
+        let stroke = Stroke::new(1.65_f32, if hot { accent } else { p.muted });
         for sign in [-1., 1.] {
             painter.line_segment([chevron + v * sign - tip, chevron + tip], stroke);
         }

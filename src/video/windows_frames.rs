@@ -387,13 +387,13 @@ impl FrameMap {
         luma.fill(16);
         chroma.fill(128);
         let [left, top] = self.offset;
-        for (row, source_rows) in self.ys.chunks_exact(2).enumerate() {
+        for (row, source_rows) in self.ys.as_chunks::<2>().0.iter().enumerate() {
             let y = top + row * 2;
             let mut uv = y / 2 * self.width + left;
             let mut y1 = y * self.width + left;
             let mut y2 = y1 + self.width;
             let (first, second) = (source_rows[0] * pitch, source_rows[1] * pitch);
-            for columns in self.xs.chunks_exact(2) {
+            for columns in self.xs.as_chunks::<2>().0 {
                 let a = rgb(&pixels[first + columns[0]..]);
                 let b = rgb(&pixels[first + columns[1]..]);
                 let c = rgb(&pixels[second + columns[0]..]);

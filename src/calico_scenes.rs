@@ -53,7 +53,7 @@ fn heart(p: &Painter, at: Pos2, r: f32) {
 }
 
 fn paw(p: &Painter, at: Pos2, wave: bool) {
-    ellipse(p, at, vec2(10., 9.), CREAM, Stroke::new(1.8, INK));
+    ellipse(p, at, vec2(10., 9.), CREAM, Stroke::new(1.8_f32, INK));
     if wave {
         p.circle_filled(at + vec2(0., 2.5), 3.5, PINK);
         for dx in [-4., 0., 4.] {
@@ -61,7 +61,10 @@ fn paw(p: &Painter, at: Pos2, wave: bool) {
         }
     } else {
         for dx in [-2., 2.] {
-            p.line_segment([at + vec2(dx, 3.), at + vec2(dx, 7.)], Stroke::new(1., INK));
+            p.line_segment(
+                [at + vec2(dx, 3.), at + vec2(dx, 7.)],
+                Stroke::new(1_f32, INK),
+            );
         }
     }
 }
@@ -103,15 +106,18 @@ pub(super) fn butterfly(p: &Painter, bounds: Rect, t: f32) {
                 wing,
                 vec2(flap * size, size),
                 color,
-                Stroke::new(1.3, INK),
+                Stroke::new(1.3_f32, INK),
             );
             p.circle_filled(wing + vec2(0., -1.), 1.6, CREAM);
         }
-        p.line_segment([bug, bug + vec2(4. * side, -12.)], Stroke::new(1.2, INK));
+        p.line_segment(
+            [bug, bug + vec2(4. * side, -12.)],
+            Stroke::new(1.2_f32, INK),
+        );
     }
     p.line_segment(
         [bug - Vec2::Y * 8., bug + Vec2::Y * 8.],
-        Stroke::new(4., INK),
+        Stroke::new(4_f32, INK),
     );
     let affection = jump(t, 0.54, 0.81);
     if affection > 0. {
@@ -133,7 +139,7 @@ pub(super) fn snapshot(p: &Painter, at: Pos2, t: f32) {
         at + vec2(0., 23.),
         vec2(33., 39.),
         CREAM,
-        Stroke::new(2., INK),
+        Stroke::new(2_f32, INK),
     );
     face(
         p,
@@ -149,20 +155,20 @@ pub(super) fn snapshot(p: &Painter, at: Pos2, t: f32) {
             Rect::from_center_size(center, size),
             5,
             fill,
-            Stroke::new(2., INK),
+            Stroke::new(2_f32, INK),
             StrokeKind::Inside,
         );
     };
     panel(camera - vec2(0., 19.), vec2(30., 15.), MINT);
     panel(camera, vec2(75., 48.), MINT);
-    p.circle(camera, 17., CREAM, Stroke::new(2., INK));
+    p.circle(camera, 17., CREAM, Stroke::new(2_f32, INK));
     p.circle_filled(camera, 12., Color32::from_rgb(45, 61, 93));
     p.circle_filled(camera - vec2(4., 4.), 3.7, Color32::WHITE);
     let lamp = camera + vec2(25., -13.);
     panel(lamp, vec2(16., 12.), CREAM);
     paw(p, camera - vec2(35., 0.), false);
     if print > 0. {
-        for (width, color) in [(15., INK), (11., CREAM)] {
+        for (width, color) in [(15., INK), (11_f32, CREAM)] {
             p.line_segment(
                 [
                     camera + vec2(32., 4.),
@@ -193,7 +199,7 @@ pub(super) fn box_surprise(p: &Painter, at: Pos2, t: f32) {
         - ease(t, 0.81, 0.96);
     let wave = ease(t, 0.44, 0.55) - ease(t, 0.71, 0.81);
     let rim = at + vec2(0., 6.);
-    let edge = Stroke::new(2., INK);
+    let edge = Stroke::new(2_f32, INK);
     shadow(p, rim + vec2(0., 55.), 68.);
     p.rect(
         Rect::from_center_size(rim, vec2(107., 29.)),
@@ -239,7 +245,7 @@ pub(super) fn box_surprise(p: &Painter, at: Pos2, t: f32) {
     if peek > 0.65 {
         paw(p, rim + vec2(-31., 1.), false);
         let hand = rim + vec2(31. + wave * (t * TAU * 8.).sin() * 8., 1. - 30. * wave);
-        for (width, color) in [(14., INK), (10., CREAM)] {
+        for (width, color) in [(14., INK), (10_f32, CREAM)] {
             p.line_segment([rim + vec2(30., 1.), hand], Stroke::new(width, color));
         }
         paw(p, hand, wave > 0.3);
@@ -269,21 +275,21 @@ pub(super) fn skateboard(p: &Painter, bounds: Rect, t: f32) {
             cone - vec2(0., 28.),
         ],
         GINGER,
-        Stroke::new(1.5, INK),
+        Stroke::new(1.5_f32, INK),
     ));
     p.line_segment(
         [cone - vec2(6., 11.), cone + vec2(6., -11.)],
-        Stroke::new(5., CREAM),
+        Stroke::new(5_f32, CREAM),
     );
     p.line_segment(
         [cone - vec2(15., 0.), cone + vec2(15., 0.)],
-        Stroke::new(3., INK),
+        Stroke::new(3_f32, INK),
     );
     for side in [-1., 1.] {
         let hub = deck + vec2(31. * side, 6.);
-        p.circle(hub, 7., GINGER, Stroke::new(2., INK));
+        p.circle(hub, 7., GINGER, Stroke::new(2_f32, INK));
         let spoke = Vec2::angled(t * distance / 7.) * 4.;
-        p.line_segment([hub - spoke, hub + spoke], Stroke::new(2., INK));
+        p.line_segment([hub - spoke, hub + spoke], Stroke::new(2_f32, INK));
     }
     for i in 0..3 {
         let end = deck - vec2(60., 8. + 9. * i as f32);
@@ -292,14 +298,14 @@ pub(super) fn skateboard(p: &Painter, bounds: Rect, t: f32) {
                 end - vec2(12. + (TAU * t * 9. + i as f32).sin() * 7., 0.),
                 end,
             ],
-            Stroke::new(2., MINT),
+            Stroke::new(2_f32, MINT),
         );
     }
     p.rect(
         Rect::from_center_size(deck, vec2(102., 9.)),
         5,
         MINT,
-        Stroke::new(2., INK),
+        Stroke::new(2_f32, INK),
         StrokeKind::Inside,
     );
     paint_cat(
@@ -326,9 +332,9 @@ pub(super) fn balloons(p: &Painter, bounds: Rect, t: f32) {
     for (x, y, color) in [(-30., 3., VIOLET), (30., 3., MINT), (0., -16., ROSE)] {
         let center = bunch + vec2(x, y + 4. * (TAU * 3. * t + x).cos());
         let tie = center + vec2(0., 25.);
-        p.line_segment([knot, tie], Stroke::new(1.4, INK));
+        p.line_segment([knot, tie], Stroke::new(1.4_f32, INK));
         p.circle_filled(tie, 3., color);
-        ellipse(p, center, vec2(21., 25.), color, Stroke::new(1.7, INK));
+        ellipse(p, center, vec2(21., 25.), color, Stroke::new(1.7_f32, INK));
         ellipse(
             p,
             center - vec2(8., 11.),
@@ -338,7 +344,7 @@ pub(super) fn balloons(p: &Painter, bounds: Rect, t: f32) {
         );
     }
     paint_cat(p, cat, 1., t * 5., Pose::Float, vec2(-1., -1.6));
-    p.circle(knot, 4., ROSE, Stroke::new(1.2, INK));
+    p.circle(knot, 4., ROSE, Stroke::new(1.2_f32, INK));
     for i in 0..6 {
         let phase = (3. * t + i as f32 / 6.).fract();
         let side = if i % 2 == 0 { -1. } else { 1. };

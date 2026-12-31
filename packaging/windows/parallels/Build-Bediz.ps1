@@ -6,7 +6,6 @@ $drop = $env:BEDIZ_DROP
 $tools = $env:BEDIZ_WINDOWS_TOOLS
 $root = Join-Path $env:LOCALAPPDATA 'BedizBuild'
 $target = 'x86_64-pc-windows-msvc'
-$env:Path = "$tools\rust\bin;$tools\git\cmd;$env:Path"
 $env:CARGO_HOME = "$tools\cache"
 $env:CARGO_TARGET_DIR = "$root\src\target"
 $env:CARGO_NET_OFFLINE = 'true'
@@ -97,7 +96,12 @@ try {
     Start-Transcript -LiteralPath "$root\build.log" -Force | Out-Null
     $release = Get-Content -LiteralPath "$drop\release.json" -Raw | ConvertFrom-Json
     Report-Step "Checking $($release.tag) and Windows tools"
-    foreach ($file in @('rust\bin\rustc.exe', 'rust\bin\cargo.exe', 'git\cmd\git.exe')) {
+    if ($release.rust -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid Rust version.' }
+    # Keep earlier releases buildable with the original offline compiler.
+    $compiler = "rust-$($release.rust)"
+    if (!(Test-Path -LiteralPath "$tools\$compiler")) { $compiler = 'rust' }
+    $env:Path = "$tools\$compiler\bin;$tools\git\cmd;$env:Path"
+    foreach ($file in @("$compiler\bin\rustc.exe", "$compiler\bin\cargo.exe", 'git\cmd\git.exe')) {
         if (!(Test-Path -LiteralPath "$tools\$file")) { throw "Missing offline tool $file." }
     }
     Set-WindowsTools

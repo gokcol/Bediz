@@ -993,7 +993,7 @@ fn annotation_shapes(
                         shapes.push(Shape::rect_stroke(
                             rect,
                             0.,
-                            Stroke::new(2., Color32::RED),
+                            Stroke::new(2_f32, Color32::RED),
                             egui::StrokeKind::Inside,
                         ));
                     }
@@ -2311,7 +2311,7 @@ impl TextPixels {
         mesh: &egui::epaint::Mesh,
         atlas: &egui::ColorImage,
     ) {
-        for triangle in mesh.indices.chunks_exact(3) {
+        for triangle in mesh.indices.as_chunks::<3>().0 {
             let [a, b, c] = [
                 mesh.vertices[triangle[0] as usize],
                 mesh.vertices[triangle[1] as usize],
@@ -2417,7 +2417,7 @@ fn build_text_raster(annotation: &Annotation) -> Result<TextRaster, String> {
             };
             let vertices = &row.visuals.mesh.vertices[row.visuals.glyph_vertex_range.clone()];
             // Plain egui glyphs are TL, TR, BL, BR quads with texel-space UVs.
-            for quad in vertices.chunks_exact(4) {
+            for quad in vertices.as_chunks::<4>().0 {
                 let rect = Rect::from_min_max(quad[0].pos + shift, quad[3].pos + shift);
                 let uv = Rect::from_min_max(quad[0].uv, quad[3].uv);
                 let left = rect.min.x.floor().max(0.0) as usize;
@@ -2668,7 +2668,7 @@ mod tests {
     fn dotted_stroke_preview_has_full_round_coverage() {
         let shape = stroke_preview(
             vec![Pos2::new(20., 30.), Pos2::new(20.01, 30.)],
-            Stroke::new(6., Color32::RED),
+            Stroke::new(6_f32, Color32::RED),
         );
         let Shape::Circle(dot) = shape else {
             panic!("Dot must not render as a thin butt-capped line");
@@ -2785,7 +2785,9 @@ mod tests {
             let mesh = polygon_mesh(&points, Color32::WHITE);
             let mesh_area: f32 = mesh
                 .indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|t| {
                     let a = mesh.vertices[t[0] as usize].pos;
                     let b = mesh.vertices[t[1] as usize].pos;
@@ -3773,7 +3775,9 @@ mod tests {
             let mesh = polygon_mesh(&outline, Color32::WHITE);
             let actual = mesh
                 .indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|triangle| {
                     let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
                         .map(|i| mesh.vertices[i as usize].pos);
@@ -3820,7 +3824,9 @@ mod tests {
                     let mesh = polygon_mesh(&outline, Color32::WHITE);
                     let actual = mesh
                         .indices
-                        .chunks_exact(3)
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
                         .map(|t| {
                             let [a, b, c] =
                                 [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);

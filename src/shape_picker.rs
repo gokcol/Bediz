@@ -134,17 +134,17 @@ impl EditorState {
                         let bounds = Rect::from_center_size(rect.center(), Vec2::new(24., 20.));
                         ui.painter().add(egui::Shape::closed_line(
                             shapes::outline(kind, bounds),
-                            Stroke::new(1.5, color),
+                            Stroke::new(1.5_f32, color),
                         ));
                         for path in shapes::details(kind, bounds) {
                             ui.painter()
-                                .add(egui::Shape::line(path, Stroke::new(1., color)));
+                                .add(egui::Shape::line(path, Stroke::new(1_f32, color)));
                         }
                         if response.has_focus() {
                             ui.painter().rect_stroke(
                                 rect,
                                 5,
-                                Stroke::new(1., appearance::palette(ui.ctx()).accent),
+                                Stroke::new(1_f32, appearance::palette(ui.ctx()).accent),
                                 StrokeKind::Inside,
                             );
                         }

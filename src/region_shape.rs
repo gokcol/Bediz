@@ -191,7 +191,10 @@ impl EditorState {
             .collect();
         let accent = crate::appearance::palette(painter.ctx()).accent;
         if pts.len() > 1 {
-            for stroke in [Stroke::new(3., Color32::WHITE), Stroke::new(1.6, accent)] {
+            for stroke in [
+                Stroke::new(3_f32, Color32::WHITE),
+                Stroke::new(1.6_f32, accent),
+            ] {
                 painter.line(pts.clone(), stroke);
             }
         }
@@ -200,10 +203,10 @@ impl EditorState {
             if pts.len() > 1 {
                 line.push(pts[0]);
             }
-            painter.line(line.clone(), Stroke::new(2., Color32::WHITE));
+            painter.line(line.clone(), Stroke::new(2_f32, Color32::WHITE));
             painter.extend(egui::Shape::dashed_line(
                 &line,
-                Stroke::new(1.5, Color32::BLACK),
+                Stroke::new(1.5_f32, Color32::BLACK),
                 5.,
                 4.,
             ));
@@ -213,7 +216,7 @@ impl EditorState {
                 *p,
                 if i == 0 { 5. } else { 3.5 },
                 accent,
-                Stroke::new(1.5, Color32::WHITE),
+                Stroke::new(1.5_f32, Color32::WHITE),
             );
         }
     }

@@ -261,7 +261,7 @@ fn widen_controls(
         row.copy_within(start..offset, start - before);
         row.copy_within(offset..end, offset + after);
         let (left, gap) = row.split_at_mut(offset - before);
-        for pixel in gap[..before + after].chunks_exact_mut(4) {
+        for pixel in gap[..before + after].as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&left[left.len() - 4..]);
         }
     }

@@ -352,7 +352,7 @@ impl EditorState {
                                     palette.paper
                                 },
                                 Stroke::new(
-                                    if response.has_focus() { 2. } else { 1. },
+                                    if response.has_focus() { 2. } else { 1_f32 },
                                     palette.border,
                                 ),
                                 StrokeKind::Inside,
@@ -432,7 +432,7 @@ fn preview(
         rect,
         7,
         Stroke::new(
-            if selected { 2. } else { 1. },
+            if selected { 2. } else { 1_f32 },
             if selected || hovered {
                 appearance::palette(ui.ctx()).accent
             } else {

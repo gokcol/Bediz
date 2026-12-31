@@ -577,7 +577,7 @@ impl EditorState {
                                 ui.painter().rect_stroke(
                                     rect,
                                     7.,
-                                    Stroke::new(1., Color32::from_rgb(0, 137, 146)),
+                                    Stroke::new(1_f32, Color32::from_rgb(0, 137, 146)),
                                     StrokeKind::Inside,
                                 );
                             }

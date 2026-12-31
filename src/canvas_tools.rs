@@ -97,7 +97,7 @@ fn placement_picker(ui: &mut egui::Ui, anchor: &mut usize) {
                     ui.painter().rect_stroke(
                         response.rect.shrink(9.),
                         1.,
-                        Stroke::new(1.8, color),
+                        Stroke::new(1.8_f32, color),
                         StrokeKind::Inside,
                     );
                 } else {
@@ -109,7 +109,7 @@ fn placement_picker(ui: &mut egui::Ui, anchor: &mut usize) {
                     ui.painter().arrow(
                         response.rect.center() - direction * 5.,
                         direction * 10.,
-                        Stroke::new(1.3, color),
+                        Stroke::new(1.3_f32, color),
                     );
                 }
                 if response.hover_hint(*label).clicked() {

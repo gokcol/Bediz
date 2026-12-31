@@ -214,7 +214,7 @@ pub(crate) fn close_button(ui: &mut egui::Ui) -> bool {
 pub fn surface(ctx: &egui::Context) -> Frame {
     Frame::new()
         .fill(appearance::palette(ctx).paper)
-        .stroke(Stroke::new(1., appearance::palette(ctx).border))
+        .stroke(Stroke::new(1_f32, appearance::palette(ctx).border))
         .corner_radius(12)
         .shadow(Shadow {
             offset: [0, 12],
@@ -240,14 +240,14 @@ fn apply_style(ui: &mut egui::Ui) {
         &mut visuals.widgets.active,
     ] {
         widget.corner_radius = CornerRadius::same(7);
-        widget.bg_stroke = Stroke::new(1., palette.border);
+        widget.bg_stroke = Stroke::new(1_f32, palette.border);
     }
     visuals.widgets.inactive.bg_fill = palette.surface;
     visuals.widgets.inactive.weak_bg_fill = palette.surface;
     visuals.widgets.hovered.bg_fill = palette.cream;
     visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1., palette.highlight());
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, palette.highlight());
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, palette.highlight());
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, palette.highlight());
 }
 
 #[derive(Clone, Copy)]
@@ -292,7 +292,7 @@ pub fn button(
         enabled,
         egui::Button::new("")
             .fill(fill)
-            .stroke(Stroke::new(1., line))
+            .stroke(Stroke::new(1_f32, line))
             .corner_radius(8)
             .min_size(egui::vec2(label_width + 46., 32.)),
     );
@@ -325,7 +325,7 @@ pub fn button(
                 ui.painter().rect_stroke(
                     response.rect.expand(1.),
                     9,
-                    Stroke::new(1.5, appearance::palette(ui.ctx()).accent),
+                    Stroke::new(1.5_f32, appearance::palette(ui.ctx()).accent),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -334,7 +334,7 @@ pub fn button(
                     response.rect.left_top() + egui::vec2(7., 1.5),
                     response.rect.right_top() + egui::vec2(-7., 1.5),
                 ],
-                Stroke::new(1., Color32::from_white_alpha(45)),
+                Stroke::new(1_f32, Color32::from_white_alpha(45)),
             );
         }
         ui.painter().galley_with_override_text_color(
@@ -379,7 +379,7 @@ pub fn notice(ui: &mut egui::Ui, icon: Icon, title: &str, text: &str, error: boo
             appearance::palette(ui.ctx()).base
         })
         .stroke(Stroke::new(
-            1.,
+            1_f32,
             if error {
                 Color32::from_rgb(231, 201, 195)
             } else {

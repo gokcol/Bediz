@@ -2486,7 +2486,7 @@ impl MyImageApp {
             painter.rect_stroke(
                 rect.shrink(14.),
                 16,
-                egui::Stroke::new(2., p.ginger),
+                egui::Stroke::new(2_f32, p.ginger),
                 egui::StrokeKind::Inside,
             );
             painter.text(
@@ -2867,7 +2867,7 @@ impl MyImageApp {
                         if badge || self.updates.pending_notes {
                             let palette = appearance::palette(ctx);
                             let center = menu.0.rect.right_top() + Vec2::new(-4., 4.);
-                            ui.painter().circle(center, 5., palette.accent, Stroke::new(1.5, palette.surface));
+                            ui.painter().circle(center, 5., palette.accent, Stroke::new(1.5_f32, palette.surface));
                         }
                         menu.0.hover_hint(if badge { "App menu · Update available" } else if self.updates.pending_notes { "App menu · What's New" } else { "App menu" });
                         if let Some(warning) = &self.recovery.warning {

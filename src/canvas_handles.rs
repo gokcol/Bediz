@@ -413,7 +413,7 @@ fn paint_handles(painter: &egui::Painter, rect: Rect, hover: Option<Edge>) {
     painter.rect_stroke(
         rect.expand(0.5),
         0.,
-        Stroke::new(1., Color32::from_gray(141)),
+        Stroke::new(1_f32, Color32::from_gray(141)),
         StrokeKind::Outside,
     );
     for edge in EDGES {
@@ -426,7 +426,7 @@ fn paint_handles(painter: &egui::Painter, rect: Rect, hover: Option<Edge>) {
             } else {
                 Color32::from_gray(245)
             },
-            Stroke::new(1., crate::appearance::palette(painter.ctx()).navy),
+            Stroke::new(1_f32, crate::appearance::palette(painter.ctx()).navy),
             StrokeKind::Inside,
         );
     }

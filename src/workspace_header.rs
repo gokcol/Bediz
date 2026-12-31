@@ -166,7 +166,7 @@ fn capture_button(ui: &mut egui::Ui) -> egui::Response {
         ui.painter().rect_stroke(
             rect.expand(2.),
             10,
-            Stroke::new(1., fill),
+            Stroke::new(1_f32, fill),
             egui::StrokeKind::Inside,
         );
     }

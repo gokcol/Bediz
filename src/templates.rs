@@ -342,7 +342,7 @@ impl CreatePanel {
                             p.surface
                         },
                         egui::Stroke::new(
-                            if selected { 2. } else { 1. },
+                            if selected { 2. } else { 1_f32 },
                             if selected || active {
                                 p.accent
                             } else {

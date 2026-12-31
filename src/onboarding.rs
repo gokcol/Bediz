@@ -24,7 +24,7 @@ pub fn show(
         .frame(
             Frame::new()
                 .fill(palette.paper)
-                .stroke(Stroke::new(1., palette.border))
+                .stroke(Stroke::new(1_f32, palette.border))
                 .corner_radius(19)
                 .shadow(egui::Shadow {
                     offset: [0, 11],
@@ -41,7 +41,7 @@ pub fn show(
             ui.painter().hline(
                 header.response.rect.x_range(),
                 header.response.rect.bottom(),
-                Stroke::new(1., palette.border),
+                Stroke::new(1_f32, palette.border),
             );
 
             let footer_height = if width >= 390. { 70. } else { 102. };
@@ -265,7 +265,7 @@ fn step_card(
 ) {
     Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1., palette.border.gamma_multiply(0.75)))
+        .stroke(Stroke::new(1_f32, palette.border.gamma_multiply(0.75)))
         .corner_radius(13)
         .inner_margin(Margin::symmetric(13, 10))
         .show(ui, |ui| {

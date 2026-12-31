@@ -83,7 +83,7 @@ jobs:
           $build = $plist.SelectSingleNode("/plist/dict/key[text()='CFBundleVersion']/following-sibling::string[1]").InnerText
           if ($env:RELEASE_TAG -match '-build([0-9]+)$' -and $Matches[1] -ne $build) { throw 'Release tag does not match build number.' }
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.93.1 --profile minimal --target x86_64-pc-windows-msvc
+        run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
       - name: Install Inno Setup if needed
         shell: pwsh
         run: |

@@ -106,7 +106,7 @@ pub fn gallery(
                         rect,
                         4.,
                         Stroke::new(
-                            if selected { 2. } else { 1. },
+                            if selected { 2. } else { 1_f32 },
                             crate::appearance::palette(ui.ctx()).accent,
                         ),
                         StrokeKind::Inside,
@@ -162,7 +162,7 @@ pub fn shape_picker(ui: &mut egui::Ui, options: &mut Options) -> bool {
                 );
             }
             let shape = r.shrink2(egui::vec2(8., 7.));
-            let stroke = Stroke::new(1.7, crate::appearance::palette(ui.ctx()).ink);
+            let stroke = Stroke::new(1.7_f32, crate::appearance::palette(ui.ctx()).ink);
             if ellipse {
                 ui.painter().add(egui::epaint::EllipseShape::stroke(
                     shape.center(),

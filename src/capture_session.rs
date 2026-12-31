@@ -41,10 +41,10 @@ fn paint_capture_outline(painter: &egui::Painter, rect: Rect, preview: bool) {
     painter.rect_stroke(
         rect,
         0,
-        Stroke::new(4., CAPTURE_GUIDE_STROKES[0].color),
+        Stroke::new(4_f32, CAPTURE_GUIDE_STROKES[0].color),
         egui::StrokeKind::Inside,
     );
-    let stroke = Stroke::new(2., CAPTURE_ACCENT);
+    let stroke = Stroke::new(2_f32, CAPTURE_ACCENT);
     if preview && rect.width() > 8. && rect.height() > 8. {
         let rect = rect.shrink(1.);
         painter.extend(egui::Shape::dashed_line(
@@ -83,8 +83,8 @@ fn paint_capture_crosshair(painter: &egui::Painter, bounds: Rect, pointer: Pos2)
     }
     // The teal marks lead to the hotspot and leave its pixel visible.
     for stroke in [
-        Stroke::new(4., CAPTURE_GUIDE_STROKES[0].color),
-        Stroke::new(1.75, CAPTURE_ACCENT),
+        Stroke::new(4_f32, CAPTURE_GUIDE_STROKES[0].color),
+        Stroke::new(1.75_f32, CAPTURE_ACCENT),
     ] {
         for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
             painter.line_segment(
@@ -96,9 +96,9 @@ fn paint_capture_crosshair(painter: &egui::Painter, bounds: Rect, pointer: Pos2)
     painter.circle_stroke(
         pointer,
         4.5,
-        Stroke::new(3., CAPTURE_GUIDE_STROKES[0].color),
+        Stroke::new(3_f32, CAPTURE_GUIDE_STROKES[0].color),
     );
-    painter.circle_stroke(pointer, 4.5, Stroke::new(1.5, CAPTURE_ACCENT));
+    painter.circle_stroke(pointer, 4.5, Stroke::new(1.5_f32, CAPTURE_ACCENT));
 }
 
 fn paint_capture_hint(
@@ -1173,7 +1173,7 @@ impl MyImageApp {
                     let look = self.settings.capture_theme.look();
                     egui::Frame::new()
                         .fill(look.palette.paper)
-                        .stroke(egui::Stroke::new(1., look.palette.border))
+                        .stroke(egui::Stroke::new(1_f32, look.palette.border))
                         .corner_radius(10)
                         .inner_margin(egui::Margin::symmetric(6, 8))
                         .shadow(egui::Shadow {
@@ -1853,7 +1853,7 @@ impl MyImageApp {
                         .flatten()
                     {
                         painter.circle_filled(p, 4., Color32::WHITE);
-                        painter.circle_stroke(p, 4., Stroke::new(1., appearance::palette(ui.ctx()).accent));
+                        painter.circle_stroke(p, 4., Stroke::new(1_f32, appearance::palette(ui.ctx()).accent));
                     }
                     if let Some(setup) = &selection.scroll_setup {
                         setup.paint_guides(painter, rect);
@@ -2857,7 +2857,7 @@ impl MyImageApp {
                 .frame(
                     egui::Frame::new()
                         .fill(look.palette.paper)
-                        .stroke(Stroke::new(1., look.palette.border))
+                        .stroke(Stroke::new(1_f32, look.palette.border))
                         .inner_margin(8),
                 )
                 .show(child, |ui| {
@@ -2906,7 +2906,7 @@ impl MyImageApp {
                 .frame(
                     egui::Frame::new()
                         .fill(look.palette.paper)
-                        .stroke(Stroke::new(1., look.palette.border))
+                        .stroke(Stroke::new(1_f32, look.palette.border))
                         .inner_margin(8),
                 )
                 .show(child, |ui| {

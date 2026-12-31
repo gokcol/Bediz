@@ -131,7 +131,7 @@ impl MyImageApp {
             .frame(
                 Frame::new()
                     .fill(p.surface)
-                    .stroke(Stroke::new(1., p.border))
+                    .stroke(Stroke::new(1_f32, p.border))
                     .corner_radius(if cfg!(target_os = "windows") { 10 } else { 17 })
                     .inner_margin(16)
                     .shadow(egui::Shadow {
@@ -347,7 +347,7 @@ fn about_action(
             rect,
             9,
             p.base,
-            Stroke::new(1., p.border),
+            Stroke::new(1_f32, p.border),
             egui::StrokeKind::Inside,
         );
     }
@@ -370,7 +370,7 @@ fn about_action(
     ui.painter().galley(pos, title, p.ink);
     ui.painter().galley(below, subtitle, p.muted);
     let point = rect.right_center() - Vec2::new(17., 0.);
-    let line = Stroke::new(1.6, p.muted);
+    let line = Stroke::new(1.6_f32, p.muted);
     let at = |x, y| point + Vec2::new(x, y);
     let arrow = if external {
         ui.painter().line_segment([at(-4., 4.), at(4., -4.)], line);
