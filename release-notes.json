@@ -1,30 +1,49 @@
 {
   "version": "6.0.0",
-  "build": 286,
-  "store_version": "6.0.0.0",
+  "build": 287,
+  "store_version": "6.0.1.0",
   "changes": {
-    "new": [
-      "Save Smart Album rules and see matching Library files as you capture.",
-      "Find large files in Storage and restore recent deletions during the current session.",
-      "Use Fill to remove backgrounds and review scroll joins to trim repeated rows or columns.",
-      "Keep or export a marked section of a video without changing the original recording."
-    ],
     "improved": [
-      "Choose each Step Recorder screenshot yourself or delay a step until the screen settles.",
-      "Library → Storage keeps names, counts, sizes and actions aligned in wide and narrow windows."
+      "Bediz now uses Rust 1.100.1 for both Mac and Windows builds."
     ]
   },
   "macos": {
-    "new": [
-      "Keep a photo subject with Apple Vision. Repeat marked video sections and move clips earlier or later."
+    "improved": [
+      "Large images open faster on Apple silicon, and Smart Albums filter large libraries more quickly."
     ]
   },
   "windows": {
-    "new": [
-      "Use the Range menu to export a single clip or undo a clip edit."
+    "improved": [
+      "The Windows app takes up slightly less disk space."
     ]
   },
   "history": [
+    {
+      "version": "6.0.0",
+      "build": 286,
+      "changes": {
+        "new": [
+          "Save Smart Album rules and see matching Library files as you capture.",
+          "Find large files in Storage and restore recent deletions during the current session.",
+          "Use Fill to remove backgrounds and review scroll joins to trim repeated rows or columns.",
+          "Keep or export a marked section of a video without changing the original recording."
+        ],
+        "improved": [
+          "Choose each Step Recorder screenshot yourself or delay a step until the screen settles.",
+          "Library → Storage keeps names, counts, sizes and actions aligned in wide and narrow windows."
+        ]
+      },
+      "macos": {
+        "new": [
+          "Keep a photo subject with Apple Vision. Repeat marked video sections and move clips earlier or later."
+        ]
+      },
+      "windows": {
+        "new": [
+          "Use the Range menu to export a single clip or undo a clip edit."
+        ]
+      }
+    },
     {
       "version": "5.2.0",
       "build": 284,
