@@ -1,0 +1,49 @@
+[
+ {"slug":"first-capture","title":"Take a window screenshot","cover":"window","steps":[
+  ["home",213,177,1.25,"Choose Capture screen on Home."],
+  ["capture",283,84,1.3,"Choose Window to isolate one app."],
+  ["window",128,226,1.5,"Choose Editor so you can mark up the result."],
+  ["window",461,205,1.6,"Click Capture Now, then choose the window."],
+  ["editor",22,120,1.25,"Use the toolbar to add an arrow or text."]]},
+ {"slug":"mark-up","title":"Highlight a detail","cover":"marked","steps":[
+  ["editor",22,120,1.35,"Choose Arrow on the editor toolbar."],
+  ["editor",516,142,1.6,"Pick a color and set the line width."],
+  ["editor",230,230,1.7,"Start just outside the detail you want to show."],
+  ["arrow",296,255,1.65,"Drag toward the detail and release."],
+  ["marked",319,269,1.65,"Add a box with Shapes to frame the result."],
+  ["marked",627,13,1.3,"Use File → Save As to share a copy and keep your project."]]},
+ {"slug":"steps","title":"Make a step-by-step guide","cover":"steps","steps":[
+  ["home",479,13,1.3,"Open Step Recorder from Home."],
+  ["steps",245,149,1.65,"Name the album and choose a display."],
+  ["steps",229,194,1.8,"On click adds numbered steps. Manual lets you choose."],
+  ["steps",327,239,1.8,"Set a short delay for menus that take time to open."],
+  ["steps",316,269,1.6,"Each step saves a full screen. Hide private information."],
+  ["steps",296,318,1.6,"Start recording. Choose Done to review your steps."]]},
+ {"slug":"albums","title":"Move projects into an album","cover":"move","steps":[
+  ["home",109,12,1.3,"Open Library. Select one or more editable projects."],
+  ["library",78,363,1.75,"Choose Move to Album in the selection toolbar."],
+  ["move",320,197,1.65,"Pick a cover or choose New album."],
+  ["chosen",430,260,1.45,"Choose Review move to check the destination."],
+  ["review",317,221,1.75,"The standalone file goes to Trash. The album copy stays editable."],
+  ["review",398,264,1.65,"Confirm the move. Undo is available in this session."]]},
+ {"slug":"find","title":"Find a screenshot in Library","cover":"gallery","steps":[
+  ["home",109,12,1.3,"Open Library to browse saved captures."],
+  ["gallery",29,86,1.65,"Choose Images or leave All files selected."],
+  ["gallery",52,200,1.6,"Choose a date, or use All dates to search across days."],
+  ["gallery",526,40,1.6,"Find the name or time filter above the thumbnails."],
+  ["filtered",500,39,1.55,"Type part of a filename. Here we used Weekly."],
+  ["filtered",152,140,1.55,"Double-click a result to open it in Editor."]]},
+ {"slug":"callouts","title":"Add a callout and number the steps","cover":"numbered","steps":[
+  ["editor",21,161,1.55,"Choose Callout in the editor toolbar."],
+  ["editor",182,218,1.45,"Drag a bubble in the space beside your subject."],
+  ["callout",203,231,1.65,"Type a short note. Keep the chart readable."],
+  ["callout",297,237,1.9,"Drag the tip to point at the exact detail."],
+  ["callout",21,262,1.65,"Open More tools and choose Step."],
+  ["numbered",309,158,1.4,"Tap or click each location in order. Bediz numbers the markers."]]},
+ {"slug":"blur","title":"Hide a detail before sharing","cover":"blur","steps":[
+  ["editor",22,242,1.5,"Choose Blur on the toolbar."],
+  ["editor",96,165,1.8,"Drag over the full number, including its edges."],
+  ["blur",548,182,1.6,"Adjust Blur strength in Properties."],
+  ["blur",95,167,1.9,"Check the result. A blur may still reveal information."],
+  ["blur",626,12,1.35,"Export a flattened PNG and inspect it before sharing."]]}
+]

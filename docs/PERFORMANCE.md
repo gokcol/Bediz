@@ -57,3 +57,28 @@ For release testing, run these checks on dedicated hardware and record the opera
 3. In a generated spreadsheet, scroll both ways with fixed edges. Check the first and last row, seams and repeated headers. Record peak memory and the time from Finish to opening in the editor.
 4. Record 30 minutes of a 4K test pattern with audio. Track resident memory, frame gaps, stop time and playback sync. On Mac interrupt the camera source and check the warning, continued screen capture and subsequent camera recovery.
 5. On Windows compare Quick Preview and Full Preview around a cut. Export the entire edit and verify duration and annotations outside the preview range.
+
+## Compare builds with the offline runner
+
+Use the same idle computer, test profile and run count for both revisions. Run the first command before switching revisions and the second one after switching. The script builds the test executable from the local Cargo cache. Use `--binary PATH` for an existing matching test executable.
+
+```sh
+python3 scripts/benchmarks.py before.json
+python3 scripts/benchmarks.py after.json --baseline before.json
+```
+
+The runner records individual samples and their medians over three runs by default. On macOS it also reads the peak resident memory of each test process from `/usr/bin/time -l`, which needs access to process counters. A median above 135% of baseline time or 120% of baseline peak memory calls for investigation. The scroll workload must keep strip storage at or below 96,000,000 bytes. Check outliers again before drawing conclusions.
+
+### Build 287 and 288 comparison
+
+Three runs on the same Apple silicon Mac using the Cargo test profile gave the following medians. Memory figures include the test process and its fixtures. Use the desktop checks above to measure the installed app and graphics allocations.
+
+| Workload | 287 time | 288 time | 287 peak | 288 peak |
+| --- | ---: | ---: | ---: | ---: |
+| Album title update | 11.42 ms | 11.71 ms | 23.27 MiB | 23.31 MiB |
+| Cached thumbnail | 4.61 ms | 4.60 ms | 80.80 MiB | 80.83 MiB |
+| Library redraw with cached counts | 0.61 ms | 0.62 ms | 27.09 MiB | 27.27 MiB |
+| Smart Album filtering | 5.61 ms | 5.59 ms | 23.45 MiB | 24.00 MiB |
+| Scroll assembly | 212.13 ms | 212.08 ms | 235.31 MiB | 235.36 MiB |
+
+Both builds retained 96,000,000 strip bytes. All five workloads stayed inside the comparison thresholds.

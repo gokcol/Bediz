@@ -1,12 +1,14 @@
 DRAFT — not a live or certified Store listing.
 Product ID 9PL3HWB23J38
-English (United States) Store title for 5.2 — Bediz – Screenshot & Screen Recorder
+English (United States) Store title for 6.1 — Bediz – Screenshot & Screen Recorder
 Keep Bediz as the installed app name.
 Developer: Orhan Gökçöl
 Suggested category: Photo & video
-Privacy: https://github.com/gokcol/Bediz/blob/main/PRIVACY.md
+Privacy: https://bediz.gokcol.online/privacy/
 Support: mailto:orhan.gokcol@hotmail.com
-Website: https://github.com/gokcol/Bediz
+Website: https://bediz.gokcol.online/
+Shortcut: https://capture.gokcol.online/
+Support page: https://bediz.gokcol.online/support/
 
 Before submission:
 - Configure the MSIX identity variables and generate a real-identity package.
@@ -20,6 +22,7 @@ Before submission:
 - Upload the unsigned Store submission artifact, not a TEST-ONLY package or portable ZIP.
 - After uploading the package, reopen the English (United States) listing in the current submission.
   Verify the full title above is selected under Product name. Save and reopen to confirm.
-- Keep the existing Partner Center description and short description when changing the title.
-  The older local drafts predate video recording.
+- After the 6.1 test is approved, compare description.txt, short-description.txt and
+  whats-new-6.1.txt with the current listing. Keep the website and shortcut in the
+  description. Verify both addresses and the privacy and support links before submitting.
 - Wait for certification and Microsoft signing before claiming a Store release.

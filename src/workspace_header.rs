@@ -50,13 +50,23 @@ impl MyImageApp {
                                         } else {
                                             "Commands · Ctrl+K"
                                         };
-                                        if appearance::document_icon_button(
-                                            ui,
-                                            hint,
-                                            Icon::Keyboard,
-                                        )
-                                        .clicked()
-                                        {
+                                        let commands = if ui.available_width() >= 300. {
+                                            appearance::toolbar_action_button(
+                                                ui,
+                                                "Commands",
+                                                Icon::Keyboard,
+                                                true,
+                                                false,
+                                            )
+                                            .hover_hint(hint)
+                                        } else {
+                                            appearance::document_icon_button(
+                                                ui,
+                                                hint,
+                                                Icon::Keyboard,
+                                            )
+                                        };
+                                        if commands.clicked() {
                                             self.commands.begin();
                                         }
                                     }

@@ -1,0 +1,5 @@
+• Choose which albums appear in the capture list. The ten-album limit is gone.
+• Move selected projects from Recents or Library. Double-click an album cover to review the move before confirming.
+• Open Quick start to take a screenshot, set up a recording or create a canvas.
+• Press Ctrl+K to search commands and tutorials together. Press F1 for help with your current screen.
+• Automatic scrolling gives slow pages more time to start moving before it pauses.

@@ -3095,9 +3095,11 @@ impl MyImageApp {
         if !self.about_open
             && !self.updates.open
             && self.can_open_information()
+            && self.workspace_unobscured()
+            && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F1))
         {
-            self.open_help(ctx);
+            self.help_for_view(ctx);
         }
         self.command_input(ctx);
         self.prepare_updates(ctx);
@@ -3188,15 +3190,32 @@ impl MyImageApp {
             && !self.recovery.prompt
             && self.pending_action.is_none()
             && self.file_dialog.is_none()
-            && crate::onboarding::show(
+            && let Some(start) = crate::onboarding::show(
                 ctx,
                 &mut self.guide_open,
                 &self.app_icon,
                 &self.settings.capture_shortcut,
             )
         {
+            use crate::onboarding::Start;
             self.settings.guide_version = crate::onboarding::VERSION;
             self.persist_settings();
+            match start {
+                Start::Dismiss => {}
+                Start::Capture => {
+                    self.finish_edit();
+                    self.show_image_capture();
+                }
+                Start::Record => {
+                    self.finish_edit();
+                    self.show_video_capture();
+                }
+                Start::Create => {
+                    self.finish_edit();
+                    self.view = View::Create;
+                }
+                Start::Help => self.open_help(ctx),
+            }
         }
         if self.workspace_unobscured() && !self.editor.has_modal() {
             self.calico.paint(ctx);
@@ -3465,3 +3484,7 @@ mod loading_performance {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "showcase.rs"]
+mod showcase;

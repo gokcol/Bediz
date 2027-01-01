@@ -1,33 +1,29 @@
-Bediz (previously SkyImage and MyImage) is a native screen-capture and image-annotation studio. Capture, explain, polish and share your work from one compact workspace. This is the same app with a new name: your existing projects, settings and Store updates continue as before.
+Bediz lets you take screenshots, explain a detail and record your screen on Windows. Show an app and its result side by side, turn a long spreadsheet into one image or make a quick guide for a colleague. Your projects stay on your computer. No account is required.
 
-ONE IMAGE, ONE EDITABLE PROJECT
-Captures, imported images, pasted images and new canvases are saved automatically as .myimage projects. Each portable project contains its original image and editable changes. Recents and Library show projects, so you do not have to manage a capture and an edited file separately. Open a project to continue editing; use Save As to save an editable project or a flattened copy when you are ready to share. External imported originals stay untouched.
+Record up to four windows
+Choose a display, a single window or two to four windows. Arrange the previews, choose the frame rate and audio source, and record one MP4. Review the timeline, annotate a paused frame or export just the section you need.
 
-CAPTURE YOUR WAY
-Use the compact Capture Now panel with Midnight, Ember, Aurora or Porcelain themes. Capture a region, several separate regions with transparent gaps, a window or a full display. Any display mode lets you select on either connected screen without choosing a monitor beforehand. After selecting a region or window, choose Capture for a still image or the scroll icon for longer content, including continuous multi-page PDFs. Scroll down slowly with overlap between views; the preview grows automatically, then Done finishes the image. Pause, restart or cancel whenever needed. Send the result to the editor or directly to the clipboard. Keep original 100% output, or choose 75%, 50% or 25% for a smaller finished image. Click the Capture Now hotkey to customize your shortcut. Choose a delay, include the pointer, and optionally capture as soon as you finish selecting.
+Capture more than one screenful
+Select a window, a region or several regions. Capture a scrolling page vertically or horizontally. Use Panorama for content that extends in both directions. Mark fixed edges to keep headers once and review joins before saving.
 
-EXTRACT TEXT LOCALLY
-Recognize text from the whole visible image or a selected region. Review and edit the result, then choose Copy text. For a quicker workflow, Capture Now’s Text mode recognizes a screen region and copies its text directly without opening the editor or creating a project. Recognition uses the operating system’s on-device services, supports cancellation and has a time limit. Available recognition languages depend on Windows language support.
+Explain a detail
+Add arrows, text, callouts, shapes and numbered steps. Blur private details and check the result before sharing. Keep an editable .myimage project for later changes and export an image or PDF for others.
 
-EDIT DIRECTLY ON THE CANVAS
-Type in place in text boxes and callouts. Add arrows, shapes, stamps, numbered steps and freehand strokes. Move, resize, recolor and arrange objects, manage layers, and reuse presets. Compact on-canvas controls put essential colors, stroke weights, line patterns and arrow endpoints within reach; the right panel holds advanced properties. Undo and redo keep experimentation simple. Crop, resize, rotate and extend the canvas while retaining the original pixels in your project.
+Customize the editor
+Choose Magnetic Dock, Floating Dock, Focus Dock or Classic. Pin the tools you use every day, save favorite styles and use keyboard shortcuts. On a compatible touchscreen, tap tools, draw with your finger or pen and pinch the Library grid to resize thumbnails. Remove a solid background with Match edges or make a selected area transparent.
 
-DRAW ATTENTION TO THE DETAILS
-Use adjustable Magnify lenses and linked source areas. Blur or pixelate selected content, highlight important areas, or use Fill to recolor or clear connected backgrounds. Quick Effects include borders, shadows, edge styles, reflection, perspective, color adjustments and fade.
+Make a walkthrough
+Step Recorder can take a screenshot on each click or wait for you to add a step. Hide private information first, since each step captures a full screen. Edit the captions, change the order and export a PDF.
 
-MORE PRECISE EDITING
-Copy annotation appearance with Style Brush, measure distances, and sample colors with a magnified Color Inspector, including outside the canvas. More tools also includes Connected Arrows, Smart Erase / Repair, Edit Screenshot Text and Redact for Sharing. Add editable text along straight, vertical, diagonal, circular, square or custom paths, with adjustable placement and visible or hidden path styling.
+Find and organize your work
+Search for words inside screenshots. Use Smart Albums to group related files by rules, or choose which albums appear as capture destinations. Move images from Library or Recents, review the destination and undo a move if needed. Check Storage for large files and Recently deleted to restore a batch during the same session.
 
-ORGANIZE AND REUSE
-A compact ribbon and pinnable Styles panel leave more room for your image. Quick-style tabs include user-defined styles, and drawing styles and colors stay remembered. Select Library projects by dragging or using individual/day checkboxes, with year/month/day groups and filtered Select all/Deselect. Compact canvas menus provide Rotate, Flip and Select rows, resize presets and repeatable 10% steps with temporary pixel-size feedback. Visible Undo/Redo controls support rotation and resize through automatic saving.
+Get help as you work
+Press Ctrl+K to search commands and tutorials. Press F1 for help with the current screen.
 
-IMPORT AND RESIZE
-Open supported single-page version-1 Snagit .snagx projects as editable .myimage projects while preserving the originals. Import notes explain supported style approximations; unsupported content is reported. Canvas resizing keeps artwork stable during dragging, with relative dimensions and nine placement positions.
-
-MAKE THE WORKSPACE YOURS
-Choose Cobalt Satin, Amber Enamel, Jade Graphite or the dark Graphite Night finish, with independent icon and pointer styles. Use Standard pointers or subtle Calico pointers. Resize the properties panel, customize your toolbar and keep Recents close at hand. Browse the visible Recents strip with Left/Right arrow keys; the active thumbnail scrolls into view and edits save before switching. Project opening stays steady, with nearby strip projects prepared in the background for faster browsing, and moving projects to the Recycle Bin preserves the remaining Library and Recents view. Delete confirmation can be remembered and restored in Settings. Background capture and optional start at login are available; start at login is off by default.
-
-LOCAL AND READY TO SHARE
-Images are processed on your computer. No account, subscription or AI service is required. Save flattened JPG, PNG, GIF, HEIF, TIFF, WebP or PDF copies, or copy an image to paste into another app. Print the finished image, including annotations and effects, through the native Windows print dialog using the Print button or Ctrl+P. Save As offers format-specific quality, transparency, background and PDF page-size controls. HEIF requires compatible Windows codecs; GIF output is static. The optional SVG stamp designer lets you copy a prompt and paste SVG from an AI service of your choice.
-
-Animated images open as a still frame. Scrolling capture is guided and vertical. Video recording is not included.
+Bediz is also available for macOS on Apple silicon.
+Website and downloads — https://bediz.gokcol.online/
+Short address — https://capture.gokcol.online/
+Video tutorials — https://bediz.gokcol.online/help/
+Support — https://bediz.gokcol.online/support/
+GitHub — https://github.com/gokcol/Bediz

@@ -8,15 +8,25 @@ pub const VERSION: u8 = 2;
 
 const PANEL_INSET: i8 = 19;
 
+#[derive(Clone, Copy)]
+pub enum Start {
+    Dismiss,
+    Capture,
+    Record,
+    Create,
+    Help,
+}
+
 pub fn show(
     ctx: &egui::Context,
     open: &mut bool,
     calico: &egui::TextureHandle,
     shortcut: &crate::desktop::shortcut::CaptureShortcut,
-) -> bool {
+) -> Option<Start> {
     if !*open {
-        return false;
+        return None;
     }
+    let mut start = None;
     let palette = appearance::palette(ctx);
     let screen = ctx.content_rect();
     let width = (screen.width() - 32.).clamp(220., 650.);
@@ -57,20 +67,27 @@ pub fn show(
                         .max_height(body_height)
                         .min_scrolled_height(0.)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| welcome_body(ui, calico, shortcut, palette));
+                        .show(ui, |ui| {
+                            welcome_body(ui, calico, shortcut, palette, &mut start)
+                        });
                     ui.add_space(10.);
                     ui.add(egui::Separator::default().spacing(1.));
                     ui.add_space(10.);
                     let create = ui
                         .horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(12., 6.);
-                            let clicked =
-                                dialogs::primary(ui, "Let's create", Icon::Edit).clicked();
-                            ui.label(
-                                RichText::new("Find step-by-step lessons under Help & tutorials in the calico App menu.")
-                                    .size(12.)
-                                    .color(palette.muted),
-                            );
+                            let clicked = dialogs::primary(ui, "Close guide", Icon::Home).clicked();
+                            if appearance::action_button(
+                                ui,
+                                "Browse tutorials",
+                                Icon::Info,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                start = Some(Start::Help);
+                            }
                             clicked
                         })
                         .inner;
@@ -81,8 +98,11 @@ pub fn show(
             header.inner || create
         });
     let dismissed = response.inner || ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    *open = !dismissed;
-    dismissed
+    if dismissed {
+        start = Some(Start::Dismiss);
+    }
+    *open = start.is_none();
+    start
 }
 
 fn welcome_header(ui: &mut egui::Ui, width: f32, palette: Palette) -> egui::InnerResponse<bool> {
@@ -126,9 +146,11 @@ fn welcome_header(ui: &mut egui::Ui, width: f32, palette: Palette) -> egui::Inne
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Your compact capture and annotation studio.")
-                                    .size(12.)
-                                    .color(palette.muted),
+                                RichText::new(
+                                    "Choose a starting point. You can explore the rest any time.",
+                                )
+                                .size(12.)
+                                .color(palette.muted),
                             )
                             .wrap(),
                         );
@@ -153,6 +175,7 @@ fn welcome_body(
     calico: &egui::TextureHandle,
     shortcut: &crate::desktop::shortcut::CaptureShortcut,
     palette: Palette,
+    start: &mut Option<Start>,
 ) {
     ui.spacing_mut().item_spacing.y = 8.;
     Frame::new()
@@ -167,7 +190,7 @@ fn welcome_body(
                 ui.vertical(|ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Small paws. Big ideas.")
+                            RichText::new("What would you like to do?")
                                 .size(26.)
                                 .strong()
                                 .color(palette.ink),
@@ -175,7 +198,7 @@ fn welcome_body(
                         .wrap(),
                     );
                     ui.label(
-                        RichText::new("Capture it. Make it yours.")
+                        RichText::new("Preview your options before you capture or record.")
                             .size(14.)
                             .color(palette.muted),
                     );
@@ -183,36 +206,46 @@ fn welcome_body(
             });
         });
     let capture_tip = format!(
-        "{}  ·  Change it by clicking the hotkey in Capture Now.",
-        shortcut.label()
+        "Use {} from another app to start a capture.",
+        shortcut
+            .label()
+            .replace('⌃', "Ctrl")
+            .replace('⌘', "Cmd")
+            .replace('⇧', "Shift")
+            .replace('⌥', "Option")
     );
-    for (icon, detail, tone, title, body, tip) in [
+    for (icon, detail, tone, title, body, tip, action) in [
         (
             Icon::Camera,
             Icon::Scan,
             TileTone::Blue,
-            "Catch a moment",
-            "Capture a region, a window, or your whole screen.",
+            "Capture screen",
+            "Choose a region, window or full screen.",
             capture_tip.as_str(),
+            Start::Capture,
         ),
         (
-            Icon::View,
+            Icon::Video,
+            Icon::Play,
+            TileTone::Clay,
+            "Record video",
+            "Record your display or choose up to four windows.",
+            "Check the microphone and recording area before you start.",
+            Start::Record,
+        ),
+        (
+            Icon::Edit,
             Icon::Pencil,
             TileTone::Teal,
-            "Make your mark",
-            "Add arrows, text and stamps. Use Select → Objects to style them.",
-            "Drag a selection to move pixels; use its handles to adjust the boundary.",
-        ),
-        (
-            Icon::Layers,
-            Icon::Check,
-            TileTone::Clay,
-            "Keep it editable. Share it anywhere.",
-            "Each image saves automatically as one editable .myimage project. Use Save As to create an image or PDF to share.",
-            "Right-click a selection for actions, including Delete.",
+            "Create an image",
+            "Try arrows, text and shapes on a blank canvas.",
+            "Use Save As to share a PNG or PDF and keep your project editable.",
+            Start::Create,
         ),
     ] {
-        step_card(ui, (icon, detail, tone), title, body, tip, palette);
+        if step_card(ui, (icon, detail, tone), title, body, tip, palette) {
+            *start = Some(action);
+        }
     }
     Frame::new()
         .fill(palette.cream)
@@ -225,17 +258,17 @@ fn welcome_body(
                 let accent = welcome_accent(palette);
                 let (badge, _) = ui.allocate_exact_size(Vec2::splat(26.), egui::Sense::hover());
                 ui.painter().rect_filled(badge, 8, palette.surface);
-                appearance::icon(ui.painter(), badge.center(), Icon::Shield, accent, 15.);
+                appearance::icon(ui.painter(), badge.center(), Icon::Keyboard, accent, 15.);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("A little peace of mind")
+                        RichText::new("Find tools and tutorials")
                             .size(13.)
                             .strong()
                             .color(accent),
                     );
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Edits save to your project automatically. Recovery also protects unfinished work after an unexpected exit.")
+                            RichText::new("Open Commands in the top bar to search for a task. Press F1 for help with the current screen.")
                                 .size(13.)
                                 .color(palette.ink),
                         )
@@ -262,10 +295,26 @@ fn step_card(
     body: &str,
     tip: &str,
     palette: Palette,
-) {
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1_f32, palette.border.gamma_multiply(0.75)))
+) -> bool {
+    let id = ui.make_persistent_id(("first-action", title));
+    let highlight = ui
+        .ctx()
+        .read_response(id)
+        .is_some_and(|r| r.hovered() || r.has_focus());
+    let rect = Frame::new()
+        .fill(if highlight {
+            palette.cream
+        } else {
+            palette.surface
+        })
+        .stroke(Stroke::new(
+            1_f32,
+            if highlight {
+                palette.accent
+            } else {
+                palette.border
+            },
+        ))
         .corner_radius(13)
         .inner_margin(Margin::symmetric(13, 10))
         .show(ui, |ui| {
@@ -282,6 +331,7 @@ fn step_card(
                     Some(detail),
                 );
                 ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 26.).max(1.));
                     ui.add(
                         egui::Label::new(
                             RichText::new(title).size(15.).strong().color(palette.ink),
@@ -295,8 +345,24 @@ fn step_card(
                         egui::Label::new(RichText::new(tip).size(11.5).color(palette.muted)).wrap(),
                     );
                 });
+                appearance::icon(
+                    ui.painter(),
+                    egui::pos2(ui.max_rect().right() - 8., slot.center().y),
+                    Icon::Play,
+                    palette.accent,
+                    12.,
+                );
             });
-        });
+        })
+        .response
+        .rect;
+    let button = ui.interact(rect, id, egui::Sense::click());
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
+    });
+    button
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn shortcuts(ui: &mut egui::Ui) {
@@ -386,7 +452,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    show(ctx, &mut open, &calico, &shortcut);
+                    let _ = show(ctx, &mut open, &calico, &shortcut);
                 },
             )
         };
@@ -397,7 +463,7 @@ mod tests {
             .accesskit_update
             .unwrap()
             .nodes;
-        for label in ["Close dialog", "Let's create"] {
+        for label in ["Close dialog", "Close guide"] {
             let bounds = nodes
                 .iter()
                 .find_map(|(_, node)| {

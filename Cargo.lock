@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "myimage"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -2348,6 +2348,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-vision",
  "pdf-writer",
+ "pollster",
  "regex",
  "resvg",
  "rfd",

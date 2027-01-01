@@ -29,6 +29,41 @@ impl MyImageApp {
     }
 }
 
+pub(super) fn tutorials(query: &str) -> impl Iterator<Item = (usize, &'static str)> {
+    lesson_indices(Chapter::Capture, query)
+        .into_iter()
+        .map(|i| (i, LESSONS[i].title))
+}
+
+impl MyImageApp {
+    pub(super) fn help_for_view(&mut self, ctx: &egui::Context) {
+        let title = match self.view {
+            View::Home => "Take your first screenshot",
+            View::Capture if self.settings.capture_mode == capture::CaptureMode::Video => {
+                "Record a window or display"
+            }
+            View::Capture => "Take your first screenshot",
+            View::Library => "Manage storage and find your work",
+            View::Album | View::NewAlbum | View::Albums => "Collect screenshots in an album",
+            View::Video | View::VideoStart => "Open a video and annotate a frame",
+            View::Viewer | View::Editor | View::Create => "Add arrows, text, and other marks",
+        };
+        self.open_tutorial(
+            ctx,
+            LESSONS.iter().position(|l| l.title == title).unwrap_or(0),
+        );
+    }
+
+    pub(super) fn open_tutorial(&mut self, ctx: &egui::Context, index: usize) {
+        if !self.can_open_information() {
+            return;
+        }
+        self.help.query.clear();
+        self.help.selected = index;
+        self.open_help(ctx);
+    }
+}
+
 impl HelpCenter {
     pub(super) fn show(&mut self, ctx: &egui::Context, shortcut: &CaptureShortcut) {
         if !self.open {
@@ -336,6 +371,27 @@ fn lesson_matches(lesson: &Lesson, word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contextual_help_uses_the_workspace_and_clears_stale_filters() {
+        let ctx = egui::Context::default();
+        let mut app = MyImageApp::with_context(&ctx, false, Arc::new(AtomicBool::new(true)), true);
+        app.guide_open = false;
+        for (view, fragment) in [
+            (View::Editor, "arrows"),
+            (View::Albums, "album"),
+            (View::Library, "storage"),
+            (View::Video, "video"),
+            (View::Home, "screenshot"),
+        ] {
+            app.help.open = false;
+            app.help.query = "previous".to_string();
+            app.view = view;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| app.help_for_view(ctx));
+            assert!(app.help.query.is_empty() && app.help.open);
+            assert!(LESSONS[app.help.selected].title.contains(fragment));
+        }
+    }
 
     #[test]
     fn search_finds_steps_across_chapters() {

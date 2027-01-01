@@ -30,6 +30,14 @@ impl HomeAction {
 }
 
 impl MyImageApp {
+    pub(super) fn show_image_capture(&mut self) {
+        if !self.settings.capture_mode.makes_image() {
+            self.settings.capture_mode = capture::CaptureMode::Region;
+            self.persist_settings();
+        }
+        self.view = View::Capture;
+    }
+
     pub(super) fn video_start_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let available_height = ui.available_height();
         let (action, open_panel) = egui::ScrollArea::vertical()
@@ -196,13 +204,7 @@ impl MyImageApp {
             });
 
         match action {
-            Some(HomeAction::Capture) => {
-                if !self.settings.capture_mode.makes_image() {
-                    self.settings.capture_mode = capture::CaptureMode::Region;
-                    self.persist_settings();
-                }
-                self.view = View::Capture;
-            }
+            Some(HomeAction::Capture) => self.show_image_capture(),
             Some(HomeAction::Record) => self.show_video_capture(),
             Some(HomeAction::OpenImage) => self.open_image(ctx),
             Some(HomeAction::OpenVideo) => self.open_video(ctx),

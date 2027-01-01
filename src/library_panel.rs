@@ -517,6 +517,13 @@ impl Drop for LibraryPanel {
 }
 
 impl LibraryPanel {
+    #[cfg(test)]
+    pub(crate) fn showcase_filter(&mut self, query: &str, selected: Option<PathBuf>) {
+        self.search = query.into();
+        self.filter_dirty = true;
+        self.selection.set_group(selected, true);
+    }
+
     pub(crate) fn set_day_style(&mut self, style: library::DayStyle) {
         if self.preferences.day_style != style {
             self.cancel_marquee();
@@ -650,6 +657,8 @@ impl LibraryPanel {
                 ui.small(format!("{count} selected"))
                     .hover_hint("Press Esc to clear the selection");
                 appearance::input_scope(ui, enabled, keep_appearance, |ui| {
+                    chosen =
+                        Self::move_button(ui, &self.recent_selection, ui.available_width() >= 900.);
                     if appearance::icon_button(
                         ui,
                         "Move selected files to Trash…",

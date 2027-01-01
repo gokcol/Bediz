@@ -525,6 +525,7 @@ mod tests {
         strip_frame(&mut app, &ctx, escape());
         let out = strip_frame(&mut app, &ctx, vec![]);
         assert!(!has_button(&out, trash));
+        assert!(!has_button(&out, "Move to Album…"));
 
         let at = thumbnail(&out);
         click_strip_point(&mut app, &ctx, at);
@@ -539,6 +540,7 @@ mod tests {
         );
         let out = strip_frame(&mut app, &ctx, vec![]);
         assert!(has_button(&out, trash));
+        assert!(has_button(&out, "Move to Album…"));
         assert!(!has_button(&out, "Clear selection"));
         assert!(out.shapes.iter().any(
             |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "12 selected")

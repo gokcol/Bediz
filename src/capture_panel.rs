@@ -372,14 +372,17 @@ pub(crate) fn destination_picker(
                     ui.close();
                 }
             }
-            if settings.album_capture.destinations().next().is_some() {
+            let destinations: Vec<_> = settings.album_capture.destinations().collect();
+            if !destinations.is_empty() {
                 ui.separator();
                 ui.weak("Ready albums");
                 let height = (ui.ctx().content_rect().height() * 0.44).clamp(82., 218.);
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        for (path, title) in settings.album_capture.destinations() {
+                egui::ScrollArea::vertical().max_height(height).show_rows(
+                    ui,
+                    CAPTURE_ITEM_HEIGHT,
+                    destinations.len(),
+                    |ui, range| {
+                        for &(path, title) in &destinations[range] {
                             if capture_menu_item(
                                 ui,
                                 title,
@@ -402,7 +405,8 @@ pub(crate) fn destination_picker(
                                 ui.close();
                             }
                         }
-                    });
+                    },
+                );
             }
         });
     response
@@ -425,6 +429,8 @@ pub(crate) fn destination_picker(
     }
 }
 
+const CAPTURE_ITEM_HEIGHT: f32 = 27.;
+
 pub(crate) fn capture_menu_item(
     ui: &mut egui::Ui,
     label: &str,
@@ -432,8 +438,10 @@ pub(crate) fn capture_menu_item(
     palette: appearance::Palette,
     paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 27.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), CAPTURE_ITEM_HEIGHT),
+        egui::Sense::click(),
+    );
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,

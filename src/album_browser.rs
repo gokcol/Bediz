@@ -63,14 +63,13 @@ impl LibraryPanel {
                 |ui| {
                     ui.set_width(width);
                     let tally = format!(
-                        "{} {}  ·  {ready} of {} ready for capture",
+                        "{} {}  ·  {ready} ready for capture",
                         entries.len(),
                         if entries.len() == 1 {
                             "album"
                         } else {
                             "albums"
                         },
-                        album::MAX_READY_ALBUMS
                     );
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Albums").font(appearance::heading(ui.ctx(), 24.)));
@@ -150,7 +149,6 @@ impl LibraryPanel {
             .clamp(1., 4.) as usize;
         let width = (ui.available_width() + TILE_GAP) / columns as f32 - TILE_GAP;
         let height = (width / 1.85).clamp(106., 150.) + CAPTION_HEIGHT + 8.;
-        let room = capture.destinations().count() < album::MAX_READY_ALBUMS;
         ui.spacing_mut().item_spacing = Vec2::new(TILE_GAP, 10.);
         egui::ScrollArea::vertical()
             .id_salt("capture-album-list")
@@ -169,7 +167,6 @@ impl LibraryPanel {
                                     entry,
                                     Vec2::new(width, height),
                                     capture,
-                                    room,
                                     keyboard,
                                 ) {
                                     action = Some(chosen);
@@ -246,7 +243,6 @@ impl LibraryPanel {
         entry: &LibraryEntry,
         size: Vec2,
         capture: &CapturePreferences,
-        room: bool,
         keyboard: bool,
     ) -> Option<AlbumAction> {
         let accepts = capture.ready(&entry.path) == Some(true);
@@ -447,7 +443,7 @@ impl LibraryPanel {
         } else {
             "Accept captures"
         };
-        let accept_enabled = accepts || (summary.is_some() && room);
+        let accept_enabled = accepts || summary.is_some();
         let actions = [
             (
                 accept_label,
@@ -460,7 +456,7 @@ impl LibraryPanel {
                 "Use as capture destination",
                 Icon::Pin,
                 TileTone::Blue,
-                summary.is_some() && (room || accepts) && !current,
+                summary.is_some() && !current,
                 AlbumAction::ChooseDestination(entry.path.clone(), title.to_string()),
             ),
             (
@@ -522,9 +518,7 @@ impl LibraryPanel {
             let tint = appearance::satin_ink(ui.ctx(), tone);
             let ink = appearance::satin_button(ui, button, &response, active, tint);
             appearance::icon(ui.painter(), button.center(), icon, ink, 18.);
-            let disabled_hint = if index == 0 && !room {
-                "Pause another album before enabling this one"
-            } else if index == 1 && current {
+            let disabled_hint = if index == 1 && current {
                 "Current capture destination"
             } else {
                 label
@@ -764,7 +758,6 @@ mod tests {
                             Vec2::new(232., 181.),
                             &CapturePreferences::default(),
                             true,
-                            true,
                         );
                         if choice.is_none() {
                             assert!(ui.ctx().read_response(reveal).is_some());
@@ -839,7 +832,6 @@ mod tests {
                                     &entry,
                                     rows[index].size(),
                                     &capture,
-                                    true,
                                     false,
                                 ) {
                                     chosen = Some(action);

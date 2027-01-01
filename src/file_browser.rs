@@ -965,7 +965,16 @@ mod tests {
         assert!(
             matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum { picker, .. }) if !picker.reviewing && picker.destination.as_ref() == Some(&second))
         );
-        click(&mut app, &ctx, "Review move");
+        // Separate this double-click from the preceding Back button click.
+        for _ in 0..40 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        click(&mut app, &ctx, "Review");
+        click(&mut app, &ctx, "Review");
+        assert!(
+            matches!(&app.file_dialog, Some(FileDialog::MoveToAlbum{picker,..}) if picker.reviewing)
+        );
+        assert!(!app.busy);
         click(&mut app, &ctx, "Cancel");
         assert!(app.file_dialog.is_none());
         assert!(!app.busy);

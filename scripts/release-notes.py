@@ -23,4 +23,7 @@ for group in ("new", "improved", "fixed"):
         print(group.title())
         for line in entries:
             print(f"- {line}")
-print("\nSupport: orhan.gokcol@hotmail.com")
+print("\nWebsite — https://bediz.gokcol.online/")
+print("Short address — https://capture.gokcol.online/")
+print("Tutorials — https://bediz.gokcol.online/help/")
+print("Support — https://bediz.gokcol.online/support/")

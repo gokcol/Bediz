@@ -152,7 +152,13 @@ impl Stitcher {
             let mut saw_motion = false;
             let mut stationary = 0;
             let mut mismatch = None;
-            for check in 0..checks {
+            // A late first repaint needs its own settling samples. Give a
+            // moving page a single bounded grace period, never another wheel
+            // event. An idle page keeps the original retry budget.
+            for check in 0..checks + stable_pairs + 2 {
+                if check >= checks && (!saw_motion || mismatch.is_some()) {
+                    break;
+                }
                 wait(Duration::from_millis(if check == 0 {
                     first_ms
                 } else {
@@ -472,6 +478,37 @@ mod tests {
             );
             assert_eq!(steps.get(), 2);
             assert_eq!(stitch.dimensions().0, 264);
+        }
+    }
+
+    #[test]
+    fn last_poll_repaint_settles_without_a_second_wheel_event() {
+        for (speed, checks) in [
+            (ScrollSpeed::Fast, 17),
+            (ScrollSpeed::Balanced, 10),
+            (ScrollSpeed::Precise, 12),
+        ] {
+            let mut stitch = Stitcher::panorama(frame(0), false);
+            stitch.speed = speed;
+            let mut tick = 0;
+            let mut sends = 0;
+            let result = stitch.auto_step(
+                ScrollDirection::Right,
+                &AtomicBool::new(false),
+                || {
+                    let offset = if tick < checks { 0 } else { 38 };
+                    tick += 1;
+                    Ok((frame(offset), PanSample::default()))
+                },
+                |_| {
+                    sends += 1;
+                    Ok(true)
+                },
+                |_| {},
+            );
+            assert_eq!(result, Ok(true));
+            assert_eq!(sends, 1);
+            assert_eq!(stitch.dimensions(), (218, 100));
         }
     }
 

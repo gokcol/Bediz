@@ -76,6 +76,37 @@ impl LibraryPanel {
         self.collections_changed();
     }
 
+    pub(super) fn move_button(
+        ui: &mut egui::Ui,
+        selection: &FileSelection,
+        wide: bool,
+    ) -> Option<LibraryAction> {
+        use appearance::{Icon, TileTone};
+        if selection.paths.is_empty()
+            || !selection
+                .paths
+                .iter()
+                .all(|p| crate::project_store::is_project(p))
+        {
+            return None;
+        }
+        let label = "Move to Album…";
+        let response = if wide {
+            appearance::toolbar_action_button(ui, label, Icon::Album, true, true)
+        } else {
+            quick_button(
+                ui,
+                label,
+                Some(Icon::Album),
+                appearance::satin_ink(ui.ctx(), TileTone::Teal),
+                true,
+            )
+        };
+        response
+            .clicked()
+            .then(|| LibraryAction::MoveToAlbum(selection.list()))
+    }
+
     // Use the same commands as the context menu so the picker, confirmations and
     // move history stay in the application, independent of the current layout.
     pub(super) fn selection_actions(&mut self, ui: &mut egui::Ui) -> Option<LibraryAction> {
@@ -97,21 +128,10 @@ impl LibraryPanel {
                         .color(p.ink),
                 );
             });
-        if self
-            .selection
-            .paths
-            .iter()
-            .all(|path| crate::project_store::is_project(path))
-            && quick_button(
-                ui,
-                "Move to Album…",
-                Some(Icon::Album),
-                appearance::satin_ink(ui.ctx(), TileTone::Teal),
-                true,
-            )
-            .clicked()
+        if let Some(move_action) =
+            Self::move_button(ui, &self.selection, ui.available_width() >= 400.)
         {
-            action = Some(LibraryAction::MoveToAlbum(self.selection.list()));
+            action = Some(move_action);
         }
         if !compact {
             let all = self

@@ -879,11 +879,7 @@ impl MyImageApp {
     }
 
     fn set_album_collection(&mut self, path: &Path, title: &str, ready: bool, select: bool) {
-        if !self.settings.album_capture.set_ready(path, title, ready) {
-            self.error =
-                Some("Pause another album before enabling this one. Up to 10 can be ready.".into());
-            return;
-        }
+        self.settings.album_capture.set_ready(path, title, ready);
         if select {
             self.settings.album_capture.choose(Some(path));
         }
@@ -940,14 +936,7 @@ impl MyImageApp {
         let path = open.path.clone();
         let title = open.album.title.clone();
         let ready = self.settings.album_capture.ready(&path);
-        let ready_count = self.settings.album_capture.destinations().count();
-        let can_enable = ready == Some(true) || ready_count < album::MAX_READY_ALBUMS;
-        let (collection_action, collection_icon) = match ready {
-            Some(true) => ("Pause collecting", Icon::Pause),
-            Some(false) => ("Resume collecting", Icon::Play),
-            None => ("Enable collecting", Icon::Capture),
-        };
-        let mut toggle_collection = false;
+        let mut included = ready == Some(true);
         let mut requested = None;
         let mut open_entry = None;
         let mut export = false;
@@ -967,22 +956,9 @@ impl MyImageApp {
                     description: open.album.description.clone(),
                 });
             }
-            if appearance::action_button(
-                ui,
-                collection_action,
-                collection_icon,
-                can_enable,
-                ready != Some(true),
-            )
-            .hover_hint(if can_enable {
-                "Manage whether this album appears in the capture destination menu"
-            } else {
-                "Pause another album before enabling this one. Up to 10 can be ready."
-            })
-            .clicked()
-            {
-                toggle_collection = true;
-            }
+            appearance::toggle(ui, &mut included, "Show in capture list").hover_hint(
+                "Choose this album during capture. You can always move existing images here.",
+            );
             if appearance::action_button(ui, "Add placeholder", Icon::Create, true, false).clicked()
             {
                 requested = Some(Change::Placeholder);
@@ -1141,7 +1117,7 @@ impl MyImageApp {
                 } else if ready == Some(true) {
                     "Choose this album in the capture destination menu, or add an existing image."
                 } else {
-                    "Enable collecting, add a placeholder, or bring in an existing image."
+                    "Turn on Show in capture list, add a placeholder, or bring in an existing image."
                 });
             });
         } else if open.arranging {
@@ -1259,8 +1235,8 @@ impl MyImageApp {
                 ctx.request_repaint();
             });
         }
-        if toggle_collection {
-            self.set_album_collection(&path, &title, ready != Some(true), false);
+        if included != (ready == Some(true)) {
+            self.set_album_collection(&path, &title, included, false);
         }
         if let Some(id) = open_entry {
             self.open_album_entry(ctx, path, id);

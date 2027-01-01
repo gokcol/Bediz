@@ -292,6 +292,7 @@ impl MovePicker {
                                             })
                                             .inner;
                                         if response.clicked() {
+                                            self.reviewing = selected && response.double_clicked();
                                             self.destination = Some(entry.path.clone());
                                             ui.ctx().request_repaint();
                                         }

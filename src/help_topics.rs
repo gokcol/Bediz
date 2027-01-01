@@ -276,7 +276,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Make it available during capture",
-                "In Albums, hover over the cover and click Accept captures. You can have up to ten albums ready, and pick which one should receive the current capture.",
+                "Open an album and turn on Show in capture list, or hover over its cover and click Accept captures. Keep as many albums ready as you like. Choose one destination for each capture.",
             ),
             step(
                 "Send the next capture there",
@@ -284,7 +284,7 @@ pub(super) const LESSONS: &[Lesson] = &[
             ),
             step(
                 "Move images",
-                "Select images in Library or right-click a selection in Recents and choose Move to Album. Pick an existing album or choose New album, name it and select a template. Review the move and confirm. Use Undo move to reverse it. To return images later, select them in the album, choose Move to Library and confirm.",
+                "Select projects in Library or Recents and choose Move to Album. Albums hidden from the capture list are still available here. Pick an existing album or choose New album, name it and select a template. Double-click an album to review the move, then confirm. Use Undo move to reverse it. To return images later, select them in the album, choose Move to Library and confirm.",
             ),
             step(
                 "Manage the collection",

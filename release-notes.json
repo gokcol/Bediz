@@ -1,23 +1,42 @@
 {
-  "version": "6.0.0",
-  "build": 287,
-  "store_version": "6.0.1.0",
+  "version": "6.1.0",
+  "build": 288,
+  "store_version": "6.1.0.0",
   "changes": {
+    "new": [
+      "Start a screenshot, set up a recording or create a canvas from the welcome guide.",
+      "Search commands and tutorials together. Use the arrow keys and Return to choose a result."
+    ],
     "improved": [
-      "Bediz now uses Rust 1.100.1 for both Mac and Windows builds."
+      "Include any number of albums in the capture list. Each album has its own switch.",
+      "Move selected projects from Recents or Library to an album and review the move before confirming."
+    ],
+    "fixed": [
+      "Auto-scroll gives pages that start moving late time to settle before pausing."
     ]
   },
-  "macos": {
-    "improved": [
-      "Large images open faster on Apple silicon, and Smart Albums filter large libraries more quickly."
-    ]
-  },
-  "windows": {
-    "improved": [
-      "The Windows app takes up slightly less disk space."
-    ]
-  },
+  "macos": {},
+  "windows": {},
   "history": [
+    {
+      "version": "6.0.0",
+      "build": 287,
+      "changes": {
+        "improved": [
+          "Bediz now uses Rust 1.100.1 for both Mac and Windows builds."
+        ]
+      },
+      "macos": {
+        "improved": [
+          "Large images open faster on Apple silicon, and Smart Albums filter large libraries more quickly."
+        ]
+      },
+      "windows": {
+        "improved": [
+          "The Windows app takes up slightly less disk space."
+        ]
+      }
+    },
     {
       "version": "6.0.0",
       "build": 286,

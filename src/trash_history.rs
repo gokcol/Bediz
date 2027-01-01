@@ -372,7 +372,8 @@ mod tests {
         app.settings.library.favorites.insert(photo.clone());
         app.library = LibraryPanel::with_preferences(app.settings.library.clone());
         let prefs = &mut app.settings.album_capture;
-        assert!(prefs.set_ready(&album, "A", true) && prefs.choose(Some(&album)));
+        prefs.set_ready(&album, "A", true);
+        assert!(prefs.choose(Some(&album)));
         app.file_operation_finished(
             &ctx,
             crate::library_files::trash_for_test(vec![photo.clone(), album.clone()], bin.path()),
@@ -384,7 +385,8 @@ mod tests {
         fs::write(&new, "new").unwrap();
         app.settings.recent_files.insert(0, new.clone());
         let prefs = &mut app.settings.album_capture;
-        assert!(prefs.set_ready(&other, "B", true) && prefs.choose(Some(&other)));
+        prefs.set_ready(&other, "B", true);
+        assert!(prefs.choose(Some(&other)));
         let _ = ctx.run(
             egui::RawInput {
                 events: vec![egui::Event::Key {

@@ -29,8 +29,6 @@ pub(crate) const PREVIEW_SIZE: [u32; 2] = [384, 256];
 const STORED: SimpleFileOptions =
     SimpleFileOptions::DEFAULT.compression_method(CompressionMethod::Stored);
 
-pub(crate) const MAX_READY_ALBUMS: usize = 10;
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct CapturePreferences {
@@ -88,13 +86,7 @@ impl CapturePreferences {
         true
     }
 
-    pub(crate) fn set_ready(&mut self, path: &Path, title: &str, ready: bool) -> bool {
-        if ready
-            && self.ready(path) != Some(true)
-            && self.destinations().count() >= MAX_READY_ALBUMS
-        {
-            return false;
-        }
+    pub(crate) fn set_ready(&mut self, path: &Path, title: &str, ready: bool) {
         self.albums.insert(
             path.to_owned(),
             Collection {
@@ -106,7 +98,6 @@ impl CapturePreferences {
         if !ready && self.selected.as_deref() == Some(path) {
             self.choose(None);
         }
-        true
     }
 
     pub(crate) fn disconnected(&mut self, path: &Path) -> bool {
@@ -138,9 +129,7 @@ impl CapturePreferences {
             return;
         }
         if let Some(album) = saved.albums.get(path) {
-            if !self.set_ready(path, &album.title, album.ready) {
-                self.set_ready(path, &album.title, false);
-            }
+            self.set_ready(path, &album.title, album.ready);
             if self.selected.is_none() && saved.selected.as_deref() == Some(path) {
                 self.choose(Some(path));
             }
@@ -1091,7 +1080,7 @@ mod tests {
     fn suspended_album_stays_out_of_ready_destinations_until_reconfirmed() {
         let mut prefs = CapturePreferences::default();
         let path = Path::new("missing/Notes.bedizalbum");
-        assert!(prefs.set_ready(path, "Notes", true));
+        prefs.set_ready(path, "Notes", true);
         assert!(prefs.choose(Some(path)));
         assert!(prefs.disconnected(path));
         assert!(!prefs.disconnected(path));
@@ -1100,7 +1089,7 @@ mod tests {
         assert_eq!(prefs.ready(path), Some(false));
         assert_eq!(prefs.destinations().count(), 0);
         assert!(prefs.needs_confirmation(path));
-        assert!(prefs.set_ready(path, "Notes", true));
+        prefs.set_ready(path, "Notes", true);
         assert!(!prefs.needs_confirmation(path));
         assert_eq!(prefs.destinations().count(), 1);
         assert_eq!(prefs.selected(), Some((path, "Notes")));
@@ -1109,30 +1098,33 @@ mod tests {
     #[test]
     fn capture_destinations_keep_selection_and_independent_pause_state_across_restart() {
         let mut preferences = CapturePreferences::default();
-        let paths = (0..=MAX_READY_ALBUMS)
+        let paths = (0..128)
             .map(|index| PathBuf::from(format!("Album {index}.bedizalbum")))
             .collect::<Vec<_>>();
         let first = &paths[0];
         let second = &paths[1];
-        let extra = &paths[MAX_READY_ALBUMS];
-        for path in &paths[..MAX_READY_ALBUMS] {
-            assert!(preferences.set_ready(path, "Ready album", true));
+        let extra = paths.last().unwrap();
+        for path in &paths {
+            preferences.set_ready(path, "Ready album", true);
         }
-        assert!(!preferences.set_ready(extra, "Extra", true));
-        assert!(!preferences.choose(Some(extra)));
+        assert_eq!(preferences.destinations().count(), paths.len());
+        assert!(preferences.choose(Some(extra)));
+        let saved = preferences.clone();
+        preferences.forget(std::slice::from_ref(extra));
+        preferences.restore_destination(&saved, extra);
+        assert_eq!(preferences.selected().unwrap().0, extra);
         assert!(preferences.choose(Some(first)));
-        assert!(preferences.set_ready(second, "Paused album", false));
+        preferences.set_ready(second, "Paused album", false);
         assert_eq!(preferences.selected().unwrap().0, first);
-        assert!(preferences.set_ready(extra, "Extra", true));
 
         let bytes = serde_json::to_vec(&preferences).unwrap();
         let mut restored: CapturePreferences = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored.ready(second), Some(false));
         assert_eq!(restored.selected(), Some((first.as_path(), "Ready album")));
-        assert!(!restored.set_ready(second, "Paused album", true));
-        assert!(restored.set_ready(first, "Ready album", false));
+        assert_eq!(restored.destinations().count(), paths.len() - 1);
+        restored.set_ready(first, "Ready album", false);
         assert!(restored.selected().is_none());
-        assert!(restored.set_ready(second, "Resumed album", true));
+        restored.set_ready(second, "Resumed album", true);
         assert!(restored.choose(Some(second)));
         let moved = PathBuf::from("Moved album.bedizalbum");
         restored.remap(|path| {
