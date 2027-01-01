@@ -73,3 +73,5 @@ footer .projects{color:var(--blue);max-width:25ch}
 .example{display:block;cursor:zoom-in;border-radius:12px}
 .switcher button{transition:none}
 .touch + .prose{padding-top:40px}.touch + .prose .tag + h2{margin-top:0}
+
+.skip:not(:focus){clip-path:inset(50%)}

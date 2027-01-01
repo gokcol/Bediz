@@ -12,7 +12,13 @@ node website/check.cjs
 python3 -m http.server 8080 --bind 127.0.0.1 --directory dist/bediz-site
 ```
 
-Visit [the local preview](http://127.0.0.1:8080/). Check the hero, navigation, video controls, written instructions and platform-specific download choices. The automated local check covers nine pages at six widths, image decoding, internal destinations, horizontal overflow, the mobile menu, simulated touch input and keyboard navigation in both product tours. Preview images are in `dist/website-check`.
+Visit [the local preview](http://127.0.0.1:8080/). Check the hero, navigation, video controls, written instructions and platform-specific download choices. The automated local check covers nine pages at six widths, image decoding, internal destinations, horizontal overflow, the mobile menu, simulated touch input and keyboard navigation in the product tours and homepage previews. It checks that the sample albums fit, that feature search narrows and clears results, and that every feature link resolves. Preview images are in `dist/website-check`.
+
+## Keep the feature guide current
+
+Edit `website/features.py` to add a tool or revise a platform note. Each category key is a public link, so keep it stable. The introductory count is calculated from the entries. Update the expected total in `website/check.cjs` when adding or removing entries. Check copy against the released version of `src/help_topics.rs`.
+
+The homepage uses Bediz screenshots for the annotation controls. The other examples in `website/previews.py` illustrate recording layouts, scroll directions and sample PDF layouts with local data. They never request screen access.
 
 ## Produce app images and lessons
 

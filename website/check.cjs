@@ -29,6 +29,8 @@ try{
      assert.equal(res.status(),200);
      const audit=await page.evaluate(async()=>{
         const images=[...document.images];
+        // Inactive previews can keep lazy images offscreen indefinitely.
+        images.forEach(i=>{i.loading='eager'});
         await Promise.all(images.map(i=>i.decode()));
         return {overflow:document.documentElement.scrollWidth-window.innerWidth,
                 ids:[location.pathname,...[...document.querySelectorAll('[id]')].map(e=>location.pathname+'#'+e.id)],
@@ -38,6 +40,76 @@ try{
      assert.equal(audit.h1,1);assert.ok(audit.overflow<=1,name+' overflow at '+width+': '+audit.overflow);
      audit.ids.forEach(i=>ids.add(i));audit.links.forEach(i=>links.add(i));
      assert.equal(await page.locator('footer a[href="https://gokcol.online/"]').count(),1);
+     const activate=control=>width<=390?control.tap():control.click();
+     if(name===''){
+        const demos=page.locator('.demo');
+        assert.equal(await demos.count(),4);
+        for(const demo of await demos.all()){
+          const controls=demo.locator('.choices button');
+          const first=controls.first();
+          for(const button of await controls.all()){
+            await activate(button);
+            assert.equal(await demo.getAttribute('data-state'),await button.getAttribute('data-value'));
+            assert.equal(await demo.locator('[aria-pressed=true]').count(),1);
+            assert.equal(await demo.locator('[role=status]').textContent(),await button.getAttribute('data-caption'));
+            assert.ok(await button.evaluate(el=>el.scrollWidth<=el.clientWidth+1),await button.textContent());
+            const state=await demo.getAttribute('data-state');
+            if(await demo.locator('.screen').count()){
+              assert.equal(await demo.locator('[data-picture]:visible').getAttribute('data-picture'),state);
+            }else if(await demo.locator('.guide').count()){
+              assert.equal(await demo.locator('.guide img:visible').count(),{walk:1,compare:2,story:6}[state]);
+              const contained=await demo.locator('.book').evaluate(paper=>{
+                const bounds=paper.getBoundingClientRect();
+                return [...paper.querySelectorAll('img')].every(img=>{
+                  const r=img.getBoundingClientRect();
+                  return r.width===0 || (r.top>=bounds.top && r.bottom<=bounds.bottom && r.left>=bounds.left && r.right<=bounds.right);
+                });
+              });
+              assert.ok(contained,'Clipped '+state+' album at '+width);
+            }else if(await demo.locator('.panes').count()){
+              assert.equal(await demo.locator('.pane:visible').count(),state==='grid'?4:2);
+            }
+          }
+          await controls.last().press('ArrowRight');
+          assert.equal(await first.getAttribute('aria-pressed'),'true');
+        }
+        if(!live && [1440,390,320].includes(width)){
+          await page.evaluate(()=>document.activeElement.blur());
+          await page.locator('.highlights').screenshot({path:path.join(dest,'highlights-'+width+'.png')});
+        }
+     }
+     if(name==='features/'){
+        const search=page.getByRole('searchbox');
+        const hits=page.locator('.family li:not(.sample):visible');
+        const total=await hits.count();
+        assert.equal(total,45);
+        assert.equal(await page.locator('.family').count(),9);
+        for(const id of ['scroll','edit','video']){
+          await activate(page.locator('aside a[href="#'+id+'"]'));
+          await page.locator('aside a[aria-current="location"][href="#'+id+'"]').waitFor();
+          assert.ok(await page.locator('#'+id+' h2').evaluate(heading=>{
+            const rect=heading.getBoundingClientRect();
+            return rect.top>=0 && rect.bottom<=innerHeight;
+          }),id+' not in view at '+width);
+        }
+        for(const keyword of ['Panorama','OCR','Subtitles','PDF']){
+          await activate(page.getByRole('button',{name:keyword,exact:true}));
+          assert.equal(await search.inputValue(),keyword);
+          assert.ok(await hits.count()>0 && await hits.count()<total);
+          assert.ok((await hits.allTextContents()).join(' ').includes(keyword));
+        }
+        await search.fill('background removal');
+        assert.equal(await hits.count(),1);
+        await search.fill('no-such-feature-0000');
+        assert.equal(await hits.count(),0);
+        assert.ok(await page.getByText(/No matches/).isVisible());
+        await activate(page.getByRole('button',{name:'Show all features'}));
+        assert.equal(await hits.count(),total);
+        await search.fill('Mac');
+        await search.press('Escape');
+        assert.equal(await hits.count(),total);
+        await page.evaluate(()=>{location.hash=''});
+     }
      if(name==='library/'||name==='annotations/'){
         const options=page.locator('.switcher button');
         const count=await options.count();
@@ -64,7 +136,7 @@ try{
         assert(page.url().endsWith('#touch'));
         if(!live && width===1440)await page.screenshot({path:path.join(dest,'touch.png')});
      }
-     if(!live && [1440,390].includes(width) && ['','library/','annotations/','help/','download/'].includes(name)){
+     if(!live && [1440,390].includes(width) && ['','features/','library/','annotations/','help/','download/'].includes(name)){
         await page.evaluate(()=>{document.activeElement.blur();window.scrollTo(0,0)});
         await page.screenshot({path:path.join(dest,(name.slice(0,-1)||'home')+'-'+width+'.png')});
      }
